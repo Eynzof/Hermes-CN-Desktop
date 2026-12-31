@@ -393,9 +393,9 @@ describe("ComputerUseRoute", () => {
 
     // macOS hard-blocked combos + default no_overlay = true
     const guardTags = screen.getByTestId("computer-use-guard-tags").textContent;
-    expect(guardTags).toContain("Cmd+Ctrl+Q");
-    expect(guardTags).toContain("Cmd+Shift+Q");
-    expect(guardTags).toContain("Cmd+Shift+Backspace");
+    expect(guardTags).toContain("⌃⌘Q");
+    expect(guardTags).toContain("⌘⇧Q");
+    expect(guardTags).toContain("⌘⇧Backspace");
     expect(screen.getByTestId("computer-use-no-overlay-toggle").getAttribute("aria-checked")).toBe("true");
 
     // Grant permissions triggers POST /api/tools/computer-use/permissions/grant

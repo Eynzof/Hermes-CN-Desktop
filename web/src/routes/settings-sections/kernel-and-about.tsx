@@ -30,7 +30,7 @@ import { useCommunityFeed } from "@/hooks/use-community-feed";
 import { useAboutConfig } from "@/hooks/use-about-config";
 import { redact, redactSummary } from "@/lib/debug-redact";
 import { openExternalUrl } from "@/lib/external-links";
-import { detectHostOS } from "@/lib/runtime";
+import { getShortcutHint } from "@/lib/shortcut-registry";
 import { versionLabel } from "@/lib/build-info";
 import { showsUpdateIndicator, updateStatusLabel } from "@/lib/software-update";
 import { platformStateLabel } from "@/lib/background-service";
@@ -360,8 +360,7 @@ export function AboutSection({ showHeading = true }: SettingsSectionProps) {
 
   // Developer mode ships enabled; the shortcut to open devtools follows the
   // platform's browser convention (registered in web/src/lib/tauri-bridge.ts).
-  const devtoolsShortcut =
-    detectHostOS() === "macos" ? "F12 或 ⌘ + ⌥ + I" : "F12 或 Ctrl + Shift + I";
+  const devtoolsShortcut = getShortcutHint("app.devtools");
   const uiVersion = versionLabel(updateState.currentVersion);
   const rawKernelVersion = runtimeInfo?.current?.kernelVersion ?? status?.version;
   const kernelVersion = rawKernelVersion ? versionLabel(rawKernelVersion) : null;

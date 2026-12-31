@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -63,17 +64,15 @@ export function SessionContextMenu({
       }
       onClose();
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "workbench-session-context-menu", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="workbench-session-context-menu"]',
+      handler: () => { onClose(); return true; },
+    });
     window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown, true);
+      unbindEscape();
     };
   }, [onClose, open]);
 

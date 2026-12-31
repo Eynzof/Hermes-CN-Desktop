@@ -13,8 +13,12 @@ import {
 
 describe("isOpenFindShortcut", () => {
   it("matches Cmd+F and Ctrl+F", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     expect(isOpenFindShortcut({ key: "f", metaKey: true })).toBe(true);
+    expect(isOpenFindShortcut({ key: "f", ctrlKey: true })).toBe(false);
+    platform.mockReturnValue("Win32");
     expect(isOpenFindShortcut({ key: "F", ctrlKey: true })).toBe(true);
+    platform.mockRestore();
   });
 
   it("ignores modified or IME composing events", () => {
@@ -34,8 +38,12 @@ describe("findBarKeyAction", () => {
   });
 
   it("routes Cmd/Ctrl+G and Escape regardless of input focus", () => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     expect(findBarKeyAction({ key: "g", metaKey: true }, { inInput: false })).toBe("next");
+    expect(findBarKeyAction({ key: "g", ctrlKey: true })).toBeNull();
+    platform.mockReturnValue("Win32");
     expect(findBarKeyAction({ key: "G", ctrlKey: true, shiftKey: true }, { inInput: false })).toBe("previous");
+    platform.mockRestore();
     expect(findBarKeyAction({ key: "Escape" }, { inInput: false })).toBe("close");
     expect(findBarKeyAction({ key: "Escape", metaKey: true }, { inInput: true })).toBeNull();
   });

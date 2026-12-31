@@ -1,3 +1,4 @@
+import { formatShortcut } from "@/lib/shortcut-keys";
 import { useMemo, useState } from "react";
 import { formatOperationError } from "@/lib/error-normalizer";
 import { useAtomValue } from "jotai";
@@ -644,7 +645,7 @@ export function BackgroundRoute() {
               <div className={s.settingRowHead}>
                 <div className={s.settingLabel}>关闭主窗口与退出行为</div>
                 <p className={s.settingSub}>
-                  默认保持后台常驻，确保关掉窗口或按 {hostOs === "macos" ? "⌘Q" : "×"} 不会意外中断飞书、微信、钉钉、QQ 与定时任务。
+                  默认保持后台常驻，确保关掉窗口或按 {hostOs === "macos" ? formatShortcut("Q", { os: hostOs }) : "×"} 不会意外中断飞书、微信、钉钉、QQ 与定时任务。
                 </p>
               </div>
               <div className={s.behaviorGrid} role="radiogroup" aria-label="关闭主窗口行为">

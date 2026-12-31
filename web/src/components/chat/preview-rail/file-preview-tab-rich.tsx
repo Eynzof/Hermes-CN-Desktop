@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   ChatCollapseIcon,
@@ -214,15 +215,15 @@ export function MermaidCanvasView({ title, source, compact = false }: MermaidCan
 
   useEffect(() => {
     if (!fullscreen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      setFullscreen(false);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return registerEscapeHandler({
+      id: "mermaid-preview-canvas.fullscreen", priority: 85, capture: true, allowInEditable: true,
+      overlay: '[data-testid="mermaid-preview-canvas"][data-fullscreen="true"]',
+      handler: (event) => {
+        event.stopImmediatePropagation();
+        setFullscreen(false);
+        return true;
+      },
+    });
   }, [fullscreen]);
 
   const handleExportSvg = async () => {

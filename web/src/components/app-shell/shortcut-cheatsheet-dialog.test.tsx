@@ -73,8 +73,13 @@ describe("ShortcutCheatsheetDialog (1.14)", () => {
 
       const dialog = screen.getByTestId("shortcut-cheatsheet-dialog");
       expect(within(dialog).getByText("全局导航")).toBeTruthy();
-      expect(within(dialog).getByText("对话与阅读")).toBeTruthy();
-      expect(within(dialog).getByText("面板与视图")).toBeTruthy();
+      expect(within(dialog).getByText("对话与输入")).toBeTruthy();
+      expect(within(dialog).getByText("预览与终端")).toBeTruthy();
+      expect(within(dialog).getByText("编辑器与看板")).toBeTruthy();
+      for (const chord of ["⌘⇧W", "⌘⇧A", "⌘.", "⌘L", "⌘/", "⌘F", "⌘B", "⌘⇧C", "⌘J", "⌘↓", "⌘U", "⌘⇧E"]) {
+        expect(within(dialog).getAllByText(chord).length).toBeGreaterThan(0);
+      }
+      expect(dialog.textContent).not.toContain("Ctrl+");
       expect(within(dialog).getByText("⌘N")).toBeTruthy();
       expect(within(dialog).getByText("⌘\\")).toBeTruthy();
       expect(screen.getByTestId("shortcut-send-preference").textContent).toContain("Enter 发送");
@@ -94,6 +99,10 @@ describe("ShortcutCheatsheetDialog (1.14)", () => {
         </JotaiProvider>,
       );
 
+      for (const chord of ["Ctrl+Shift+W", "Ctrl+Shift+A", "Ctrl+.", "Ctrl+L", "Ctrl+/", "Ctrl+F", "Ctrl+B", "Ctrl+J"]) {
+        expect(within(dialog).getAllByText(chord).length).toBeGreaterThan(0);
+      }
+      expect(dialog.textContent).not.toMatch(/[⌘⌥⌃⇧]/);
       expect(within(dialog).getByText("Ctrl+N")).toBeTruthy();
       expect(within(dialog).getByText("Ctrl+\\")).toBeTruthy();
       expect(screen.getByTestId("shortcut-send-preference").textContent).toContain("Ctrl+Enter 发送");

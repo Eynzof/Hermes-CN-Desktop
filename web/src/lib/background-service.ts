@@ -1,3 +1,4 @@
+import { formatShortcut } from "@/lib/shortcut-keys";
 import type {
   BackgroundGatewayStatus,
   BackgroundSettings,
@@ -23,7 +24,7 @@ export interface CloseBehaviorOption {
 }
 
 export function getCloseBehaviorOptions(hostOs: HostOS = "macos"): readonly CloseBehaviorOption[] {
-  const quitKey = hostOs === "macos" ? "⌘Q" : "退出快捷键";
+  const quitKey = hostOs === "macos" ? formatShortcut("Q", { os: hostOs }) : "退出快捷键";
   return [
     {
       value: "keep-background",

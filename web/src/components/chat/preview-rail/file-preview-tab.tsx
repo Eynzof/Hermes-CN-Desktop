@@ -1,3 +1,4 @@
+import { getShortcutHint, registerGlobalShortcut } from "@/lib/shortcut-registry";
 import {
   Fragment,
   lazy,
@@ -25,7 +26,7 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { useFsList } from "@/hooks/use-fs-list";
 import { classifyOperationError, formatOperationError } from "@/lib/error-normalizer";
-import { detectHostOS, type FilePreview } from "@/lib/runtime";
+import { type FilePreview } from "@/lib/runtime";
 import {
   buildBreadcrumbs,
   formatBytes,
@@ -461,7 +462,6 @@ function FileViewer({
   const hasWriteBridge = typeof window.hermesDesktop?.writeWorkspaceFile === "function";
   const canOpenExternally = typeof window.hermesDesktop?.openWorkspacePath === "function";
   const canEdit = canEditClassification(classification, hasWriteBridge);
-  const isMac = detectHostOS() === "macos";
   const languageLabel = useMemo(() => editorLanguageLabel(path), [path]);
 
   const isMarkdownText = classification?.kind === "text" && classification.isMarkdown;
@@ -525,19 +525,15 @@ function FileViewer({
   // typable field (including the search bar input) has focus.
   useEffect(() => {
     if (!canEdit || editing) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "e" || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isTypableElement(document.activeElement)) return;
-      const root = readViewRef.current;
-      const focusWithin = Boolean(
-        root && document.activeElement && root.contains(document.activeElement),
-      );
-      if (!hoverRef.current && !focusWithin) return;
-      event.preventDefault();
-      beginEditRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return registerGlobalShortcut({
+      actionId: "editor.edit",
+      handler: () => {
+        if (isTypableElement(document.activeElement)) return false;
+        if (!hoverRef.current && !readViewRef.current?.contains(document.activeElement)) return false;
+        beginEditRef.current();
+        return true;
+      },
+    });
   }, [canEdit, editing]);
 
   const cancelEdit = useCallback(async () => {
@@ -922,7 +918,7 @@ function FileViewer({
                 data-variant="primary"
                 onClick={() => void saveEdit()}
                 disabled={!dirty || saving}
-                title={isMac ? "保存（⌘S）" : "保存（Ctrl+S）"}
+                title={"保存（" + getShortcutHint("editor.save") + "）"}
               >
                 {saving ? <LoadingIndicator size="xs" /> : null}
                 保存

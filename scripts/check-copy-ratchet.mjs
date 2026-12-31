@@ -136,22 +136,6 @@ function insideCodeTag(node) {
   return false;
 }
 
-function isOsBranchedShortcut(node, lines, lineIdx0) {
-  // Allow explicit OS conditionals like `isMac ? "⌘..." : "Ctrl+..."` or dedicated shortcut tables.
-  let cur = node.parent;
-  while (cur) {
-    if (ts.isConditionalExpression(cur)) {
-      const condText = cur.condition.getText();
-      if (/(?:isMac|macos|darwin|platform|hostOS|isApple)/i.test(condText)) {
-        return true;
-      }
-    }
-    cur = cur.parent;
-  }
-  const line = lines[lineIdx0] ?? "";
-  return /(?:isMac|macos|darwin|Ctrl\+)/i.test(line);
-}
-
 /**
  * Scan one TS/TSX file and return structured finding counts by rule category.
  */
@@ -164,15 +148,18 @@ export function scanTsFile(relPath, source, allowlist = new Set()) {
     httpStatusRegex: [],
     pureAsciiUi: [],
   };
-  if (IGNORED_PATH_RE.test(file)) return findings;
+  const ignoreCopy = IGNORED_PATH_RE.test(file);
+  const checkShortcuts = file.startsWith("web/src/") &&
+    !/(?:\.(?:test|spec|generated)\.|\/(?:__tests__|tests)\/)/.test(file) &&
+    !/^web\/src\/lib\/(?:shortcut-keys|keymap)\.ts$/.test(file);
+  if (ignoreCopy && !checkShortcuts) return findings;
 
   const lines = source.split("\n");
   const isUiSurface =
-    file.startsWith("web/src/routes/") || file.startsWith("web/src/components/");
-  const isShortcutLib = file === "web/src/lib/shortcut-keys.ts";
+    !ignoreCopy && (file.startsWith("web/src/routes/") || file.startsWith("web/src/components/"));
 
   // 1. ^HTTP \d regex check across web/src & packages
-  if (file.startsWith("web/src/") || file.startsWith("packages/")) {
+  if (!ignoreCopy && (file.startsWith("web/src/") || file.startsWith("packages/"))) {
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (/^\s*(?:\/\/|\/\*|\*)/.test(line) || hasCopyAllow(lines, i)) continue;
@@ -195,7 +182,7 @@ export function scanTsFile(relPath, source, allowlist = new Set()) {
   }
 
   // 3. AST-based scans for user-facing strings (banned terms, raw ⌘, pure-ASCII UI prose)
-  if (!isUiSurface) return findings;
+  if (!isUiSurface && !checkShortcuts) return findings;
 
   const scriptKind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind);
@@ -203,16 +190,16 @@ export function scanTsFile(relPath, source, allowlist = new Set()) {
   function checkLiteralText(text, node, isJsxOrUiProp) {
     if (!text) return;
     const lineIdx0 = lineNumberAt(sf, node.getStart(sf));
-    if (hasCopyAllow(lines, lineIdx0)) return;
+    // Applies even to OS ternaries, interpolated strings, fixtures and copy-allow lines.
+    if (checkShortcuts && /[⌘⌥⌃⇧]|\bCtrl\s*\+/i.test(text)) {
+      findings.rawCommandGlyph.push({ line: lineIdx0 + 1, sample: text.trim().slice(0, 100) });
+    }
+    if (!isUiSurface || hasCopyAllow(lines, lineIdx0)) return;
 
     for (const term of BANNED_USER_TERMS) {
       if (text.includes(term)) {
         findings.bannedTerms.push({ line: lineIdx0 + 1, term, sample: text.trim().slice(0, 100) });
       }
-    }
-
-    if (!isShortcutLib && text.includes("⌘") && !isOsBranchedShortcut(node, lines, lineIdx0)) {
-      findings.rawCommandGlyph.push({ line: lineIdx0 + 1, sample: text.trim().slice(0, 100) });
     }
 
     if (isJsxOrUiProp && !insideCodeTag(node) && isPureAsciiProse(text, allowlist)) {
@@ -522,7 +509,7 @@ export function compareAgainstBaseline(buckets, baseline, details = null) {
   const violations = [];
   const rules = [
     ["bannedTerms", "banned developer/internal term in user-facing copy (see docs/copy/glossary.yaml)"],
-    ["rawCommandGlyph", "hardcoded macOS `⌘` glyph (use modKey/formatShortcut from web/src/lib/shortcut-keys.ts)"],
+    ["rawCommandGlyph", "hardcoded platform shortcut (use modKey/formatShortcut from web/src/lib/shortcut-keys.ts)"],
     ["rawErrMessage", "raw err.message/String(err) rendered in UI (use domain-scoped error formatter)"],
     ["httpStatusRegex", "brittle HTTP status regex on error.message (use structured HttpError/httpStatusOf)"],
     ["pureAsciiUi", "untranslated pure-ASCII prose in JSX/UI prop (localize or add `// copy-allow: <reason>`)"],

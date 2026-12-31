@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useEffect, useState } from "react";
 import {
   ChatEditIcon,
@@ -168,6 +169,7 @@ export function MoaFlowEditor({
                 value={renameDraft}
                 onChange={(event) => setRenameDraft(event.target.value)}
                 onKeyDown={(event) => {
+                  if (isImeComposingKeyboardEvent(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                     commitRename();

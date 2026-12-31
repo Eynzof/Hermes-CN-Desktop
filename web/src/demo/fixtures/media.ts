@@ -92,20 +92,20 @@ export function formatSessionMarkdown(options: ExportMarkdownOptions): string {
   "web/src/components/chat/export-shortcut.ts": `import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 
 export interface ExportShortcutOptions {
+  matches: (event: KeyboardEvent) => boolean;
   onTrigger: () => void;
   disabled?: () => boolean;
 }
 
-/** Register Mod+Shift+E to open the Markdown conversation export dialog. */
+/** Example: configure an export shortcut without overriding built-in actions. */
 export function registerConversationExportShortcut(options: ExportShortcutOptions): () => void {
   return registerGlobalShortcut({
     id: "chat.export-markdown",
+    allowInEditable: false,
     priority: 40,
     handler(event) {
       if (options.disabled?.()) return false;
-      const mod = event.metaKey || event.ctrlKey;
-      if (!mod || !event.shiftKey || event.altKey) return false;
-      if (event.key.toLowerCase() !== "e") return false;
+      if (!options.matches(event)) return false;
       event.preventDefault();
       options.onTrigger();
       return true;
@@ -227,19 +227,20 @@ index 0000000..4482ac1
 +import { registerGlobalShortcut } from "@/lib/shortcut-registry";
 +
 +export interface ExportShortcutOptions {
++  matches: (event: KeyboardEvent) => boolean;
 +  onTrigger: () => void;
 +  disabled?: () => boolean;
 +}
 +
++/** Example: configure an export shortcut without overriding built-in actions. */
 +export function registerConversationExportShortcut(options: ExportShortcutOptions): () => void {
 +  return registerGlobalShortcut({
 +    id: "chat.export-markdown",
++    allowInEditable: false,
 +    priority: 40,
 +    handler(event) {
 +      if (options.disabled?.()) return false;
-+      const mod = event.metaKey || event.ctrlKey;
-+      if (!mod || !event.shiftKey || event.altKey) return false;
-+      if (event.key.toLowerCase() !== "e") return false;
++      if (!options.matches(event)) return false;
 +      event.preventDefault();
 +      options.onTrigger();
 +      return true;

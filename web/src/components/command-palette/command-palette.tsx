@@ -1,3 +1,4 @@
+import { shortcutCheatsheetOpenAtom } from "@/stores/sidebar-collapse";
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useAtom, useSetAtom } from "jotai";
 import { useQueries } from "@tanstack/react-query";
@@ -50,9 +51,9 @@ import {
   tokenizeHighlightedSnippet,
   type CommandPaletteCategoryTab,
 } from "@/lib/command-palette-fts";
-import { isCommandPaletteShortcut } from "@/lib/command-palette-shortcut";
-import { detectHostOS, runtime } from "@/lib/runtime";
-import { isImeComposingEvent, registerGlobalShortcut } from "@/lib/shortcut-registry";
+import { PaletteShortcut, usePaletteShortcuts } from "./palette-shortcuts";
+import { runtime } from "@/lib/runtime";
+import { getShortcutHint, isImeComposingEvent } from "@/lib/shortcut-registry";
 import { fetchJSON } from "@/lib/transport";
 import {
   readSessionGroupingState,
@@ -219,27 +220,7 @@ export function CommandPalette() {
   const gatewayRestart = useGatewayRestartAction();
   const escapeHandlerRef = useRef<(() => boolean) | null>(null);
 
-  useEffect(() => {
-    return registerGlobalShortcut({
-      id: "command-palette.toggle",
-      priority: 100,
-      handler: (event) => {
-        if (isCommandPaletteShortcut(event, detectHostOS())) {
-          event.preventDefault();
-          setOpen((current) => !current);
-          return true;
-        }
-        if (open && event.key === "Escape") {
-          event.preventDefault();
-          if (escapeHandlerRef.current?.()) {
-            return true;
-          }
-          setOpen(false);
-          return true;
-        }
-      },
-    });
-  }, [open, setOpen]);
+  usePaletteShortcuts(open, setOpen, escapeHandlerRef);
 
   // Keep the query-bearing palette body unmounted while closed so cold start
   // never eagerly fetches 200 sessions, skills, and artifact capabilities.
@@ -292,6 +273,7 @@ function CommandPaletteBody({
   const navigate = useNavigate();
   const location = useLocation();
   const demoSnapshot = useDemoModeSnapshot();
+  const showShortcuts = useSetAtom(shortcutCheatsheetOpenAtom);
   const setActiveSessionId = useSetAtom(activeSessionIdAtom);
   const activeProfile = useActiveProfileName();
   const profileDisplay = useProfileDisplayResolver();
@@ -522,7 +504,9 @@ function CommandPaletteBody({
     close();
     recordFeatureUsed("chat_cmd_k");
     if (action.type === "action") {
-      if (action.actionId === "restart-gateway") {
+      if (action.actionId === "show-shortcuts") {
+        showShortcuts(true);
+      } else if (action.actionId === "restart-gateway") {
         void onRestartGateway();
       } else if (action.actionId === "enter-demo-mode") {
         trackDemoModeEntryClick();
@@ -563,7 +547,7 @@ function CommandPaletteBody({
     filesFetching ? "文件" : "",
   ].filter(Boolean).join("、");
 
-  const toggleShortcutLabel = detectHostOS() === "macos" ? "⌘K" : "Ctrl+K";
+  const toggleShortcutLabel = getShortcutHint("command-palette.toggle");
 
   return (
     <Dialog.Root open onOpenChange={onOpenChange}>
@@ -571,6 +555,7 @@ function CommandPaletteBody({
         <Dialog.Overlay className={s.overlay} />
         <Dialog.Content
           className={s.content}
+          data-command-palette="true"
           aria-describedby={undefined}
           onEscapeKeyDown={(event) => {
             event.preventDefault();
@@ -775,6 +760,7 @@ function CommandPaletteBody({
                               <span className={s.itemSub}>{item.subtitle}</span>
                             ) : null}
                           </span>
+                          {item.shortcut && <PaletteShortcut id={item.shortcut} />}
                         </Command.Item>
                       );
                     })}

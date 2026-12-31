@@ -1,3 +1,7 @@
+import { sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
+import { ariaShortcut } from "@/lib/keymap";
+import { SidebarToggle } from "./sidebar-toggle";
+import { getShortcutHint } from "@/lib/shortcut-registry";
 import { memo, useEffect, useRef } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import {
@@ -17,7 +21,6 @@ import {
 } from "@/components/notifications/notifications-inbox-state";
 import { ProfileSelector } from "@/components/sidebar/profile-selector";
 import { useNotificationControls } from "@/lib/notification-dnd";
-import { detectHostOS } from "@/lib/runtime";
 import { HelpMenu } from "./help-menu";
 import { useShellToolbarSlot } from "./shell-toolbar-slot-context";
 import s from "./shell-floating-toolbar.module.css";
@@ -40,9 +43,9 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
   const nextTheme = isDarkTheme ? "light-modern" : "dark-modern";
   const ThemeIcon = isDarkTheme ? UiSunIcon : UiMoonIcon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
-  const isMac = detectHostOS() === "macos";
-  const searchShortcut = isMac ? "⌘K" : "Ctrl+K";
-  const inboxShortcut = isMac ? "⌘⇧I" : "Ctrl+Shift+I";
+  const collapsed = useAtomValue(sidebarCollapsedAtom);
+  const searchShortcut = getShortcutHint("command-palette.toggle");
+  const inboxShortcut = getShortcutHint("notifications-inbox.toggle");
   const urgentPulse = inboxBadge.badgeMode === "urgent" && !dndControls.dndActive;
   const urgentCountText = inboxBadge.urgentCount > 99 ? "99+" : String(inboxBadge.urgentCount);
   const bellLabel = dndControls.dndActive
@@ -86,11 +89,13 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
         aria-label="全局快捷工具"
         data-no-drag
       >
+        {collapsed ? <SidebarToggle className={s.iconBtn} /> : null}
         <button
           type="button"
           className={s.iconBtn}
           data-testid="floating-command-palette-trigger"
           onClick={openCommandPalette}
+          aria-keyshortcuts={ariaShortcut("command-palette.toggle")}
           title={`搜索命令、对话或文件 (${searchShortcut})`}
           aria-label={`搜索命令、对话或文件 (${searchShortcut})`}
           data-no-drag
@@ -107,6 +112,7 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
           data-urgent-pulse={urgentPulse ? "true" : "false"}
           data-dnd={dndControls.dndActive ? "true" : "false"}
           onClick={toggleInbox}
+          aria-keyshortcuts={ariaShortcut("notifications-inbox.toggle")}
           title={inboxOpen ? undefined : bellLabel}
           aria-label={bellLabel}
           aria-expanded={inboxOpen}

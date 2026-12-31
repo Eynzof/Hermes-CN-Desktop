@@ -99,6 +99,39 @@ afterEach(() => {
   delete (globalThis as any).window;
 });
 
+it("installs an OS-exclusive capture listener and prevents only handled DevTools shortcuts", async () => {
+  const listen = vi.fn();
+  window.addEventListener = listen;
+  await installTauriBridge();
+  const registrations = listen.mock.calls.filter(([name]) => name === "keydown");
+  expect(registrations).toHaveLength(1);
+  const [, keydown, options] = registrations[0]!;
+  expect(options).toEqual({ capture: true });
+  mockInvoke.mockClear();
+  try {
+    for (const platform of ["MacIntel", "Win32", "Linux"]) {
+      vi.stubGlobal("navigator", { platform });
+      const send = (key: string, modifiers: KeyboardEventInit = {}) => {
+        const preventDefault = vi.fn();
+        keydown({ ...modifiers, key, preventDefault });
+        return preventDefault.mock.calls.length;
+      };
+      const mac = platform === "MacIntel";
+      const mod = mac ? { metaKey: true } : { ctrlKey: true };
+      expect(send("I", { ctrlKey: true, shiftKey: true })).toBe(mac ? 0 : 1);
+      expect(send("i", { metaKey: true, altKey: true })).toBe(mac ? 1 : 0);
+      expect(send("A", { ...mod, shiftKey: true })).toBe(0);
+      expect(send("F12", { keyCode: 229 })).toBe(0);
+      expect(send("F12", { isComposing: true })).toBe(0);
+      expect(send("F12", { shiftKey: true })).toBe(0);
+      expect(send("F12")).toBe(1);
+    }
+    await vi.waitFor(() => expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "toggle_devtools")).toHaveLength(6));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 describe("isTauriDevMode", () => {
   it("flushes session state and closes the old gateway before changing the backend", async () => {
     await installTauriBridge();

@@ -1,3 +1,7 @@
+import { useImeComposition } from "@/hooks/use-ime-composition";
+import { formatChord } from "@/lib/shortcut-keys";
+import { hasBlockingOverlay } from "@/lib/shortcut-registry";
+import { useFindShortcuts } from "./use-find-shortcuts";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import {
   ChatSearchIcon,
@@ -33,10 +37,8 @@ export function FindBar({
   onClose,
 }: FindBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const imeComposingRef = useRef(false);
-  const imeEndTimerRef = useRef<number | undefined>(undefined);
+  const { imeComposingRef, handleCompositionStart, handleCompositionEnd } = useImeComposition();
 
-  useEffect(() => () => window.clearTimeout(imeEndTimerRef.current), []);
 
   useEffect(() => {
     if (!open) return;
@@ -49,22 +51,7 @@ export function FindBar({
     return () => window.cancelAnimationFrame(frame);
   }, [open, focusNonce]);
 
-  // Global ⌘G / ⌘⇧G / Esc while FindBar is open (even when focus left the input).
-  useEffect(() => {
-    if (!open) return;
-    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.target === inputRef.current) return;
-      const action = findBarKeyAction(event, { inInput: false });
-      if (!action) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (action === "close") onClose();
-      else if (action === "next") onNext();
-      else onPrevious();
-    };
-    window.addEventListener("keydown", onWindowKeyDown, true);
-    return () => window.removeEventListener("keydown", onWindowKeyDown, true);
-  }, [onClose, onNext, onPrevious, open]);
+  useFindShortcuts(open, inputRef, onClose, onNext, onPrevious);
 
   if (!open) return null;
 
@@ -73,6 +60,7 @@ export function FindBar({
   const noMatches = hasQuery && totalMatches === 0;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (hasBlockingOverlay()) return;
     const action = findBarKeyAction(event, {
       inInput: true,
       trackedComposing: imeComposingRef.current,
@@ -100,16 +88,8 @@ export function FindBar({
         value={query}
         onChange={(event) => onQueryChange(event.target.value)}
         onKeyDown={handleKeyDown}
-        onCompositionStart={() => {
-          window.clearTimeout(imeEndTimerRef.current);
-          imeComposingRef.current = true;
-        }}
-        onCompositionEnd={() => {
-          window.clearTimeout(imeEndTimerRef.current);
-          imeEndTimerRef.current = window.setTimeout(() => {
-            imeComposingRef.current = false;
-          }, 0);
-        }}
+        onCompositionStart={handleCompositionStart}
+        onCompositionEnd={handleCompositionEnd}
         placeholder="查找当前对话内容…"
         aria-label="查找当前对话内容"
         spellCheck={false}
@@ -132,7 +112,7 @@ export function FindBar({
         onClick={onPrevious}
         disabled={totalMatches === 0}
         aria-label="上一处匹配"
-        title="上一处（Shift+Enter）"
+        title={"上一处（" + formatChord("Shift+Enter") + "）"}
       >
         <CtrlChevronUpIcon size={16} aria-hidden="true" />
       </button>

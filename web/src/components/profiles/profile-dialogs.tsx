@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useMemo, useState } from "react";
 import { Button, Field, Input, Select, Textarea } from "@hermes/shared-ui";
 import { CtrlChevronDownIcon, CtrlChevronRightIcon } from "@hermes/icons";
@@ -372,6 +373,7 @@ export function ProfileRenameDialog({
           autoFocus
           disabled={rename.isPending}
           onKeyDown={(e) => {
+            if (isImeComposingKeyboardEvent(e)) return;
             if (e.key === "Enter") submit();
           }}
         />

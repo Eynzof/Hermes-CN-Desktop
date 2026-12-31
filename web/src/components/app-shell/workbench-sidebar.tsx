@@ -1,3 +1,4 @@
+import { useArchiveUndoShortcut } from "@/hooks/use-archive-undo-shortcut";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
@@ -5,7 +6,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { CtrlPlusIcon, NavAgentIcon } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
 import { useMoaPresetNames } from "@/hooks/use-moa-config";
-import { shouldTriggerArchiveUndoShortcut } from "@/stores/archive-undo";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { gatewayActiveSessionsAtom } from "@/stores/gateway-active-sessions";
 import { resolveSessionRosterBadge, subagentRosterByKeyAtom } from "@/stores/subagent-roster";
@@ -438,20 +438,10 @@ export function WorkbenchSidebar({
   const { pendingById: pendingArchiveById, pendingIds: pendingArchiveIds, scheduleArchive, cancelArchive, cancelLatestArchive } =
     usePendingArchiveQueue({ onCommit: handleCommitPendingArchive, liveSessionIds });
 
-  // Allow ⌘Z / Ctrl+Z to cancel the most recent in-place pending archive while outside editable inputs.
-  const hasPendingArchive = pendingArchiveIds.size > 0;
-  useEffect(() => {
-    if (!hasPendingArchive) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!shouldTriggerArchiveUndoShortcut(event)) return;
-      if (cancelLatestArchive()) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [cancelLatestArchive, hasPendingArchive]);
+  const pendingTimes = Array.from(pendingArchiveById.values())
+    .filter((entry) => entry.phase === "countdown")
+    .map((entry) => entry.startedAt);
+  useArchiveUndoShortcut(pendingTimes.length ? Math.max(...pendingTimes) : undefined, cancelLatestArchive);
 
   const handleScheduleArchive = useCallback((row: SessionSummary) => {
     const key = sessionRowKey(row);

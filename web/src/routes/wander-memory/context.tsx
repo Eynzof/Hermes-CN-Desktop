@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 // ─────────────────────────────────────────────────────────────────────────────
 // routes/wander-memory/context.tsx — #/wander-memory/context: prompt-injection
 // block preview (§6.5). Ported from WanderMemory
@@ -46,6 +47,7 @@ function ContextPage() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposingKeyboardEvent(e)) return;
             if (e.key === "Enter") void run();
           }}
           placeholder="query…"

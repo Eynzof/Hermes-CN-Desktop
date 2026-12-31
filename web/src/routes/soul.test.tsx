@@ -44,6 +44,7 @@ function renderRoute(initialEntries: string[] = ["/soul"], qc?: QueryClient) {
 const textarea = () => screen.getByLabelText("人格内容") as HTMLTextAreaElement;
 
 beforeEach(() => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   resetSoulStoresForTests();
   backend = createMemoryBackend();
   setSoulStoreBackendForTests(backend);
@@ -62,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   setSoulStoreBackendForTests(null);
 });

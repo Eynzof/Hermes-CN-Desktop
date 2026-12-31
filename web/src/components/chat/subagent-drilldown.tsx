@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { CtrlChevronLeftIcon, CtrlChevronRightIcon } from "@hermes/icons";
+import { Button } from "@hermes/shared-ui";
 import { useSubagentControl } from "@/hooks/use-gateway";
 import { useSubagentTranscript } from "@/hooks/use-subagent-transcript";
 import { formatTokens } from "@/lib/format";
@@ -311,21 +312,18 @@ export function SubagentDrilldown({
     if (!activeItem) return;
     return registerGlobalShortcut({
       id: "subagent-drilldown.step",
+      actionId: "chat.subagent",
       priority: 25,
-      allowInEditable: false,
       handler: (event) => {
-        if (event.metaKey || event.ctrlKey || event.altKey) return false;
-        if (event.key !== "[" && event.key !== "]") return false;
         if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) {
           return false;
         }
-        if (hasBlockingOverlay()) return false;
-        if (event.key === "[" && currentIdx > 0) {
+        if ((event.key === "[" || event.code === "BracketLeft") && currentIdx > 0) {
           event.preventDefault();
           stepBy(-1);
           return true;
         }
-        if (event.key === "]" && currentIdx >= 0 && currentIdx < ordered.length - 1) {
+        if ((event.key === "]" || event.code === "BracketRight") && currentIdx >= 0 && currentIdx < ordered.length - 1) {
           event.preventDefault();
           stepBy(1);
           return true;
@@ -573,8 +571,9 @@ export function SubagentDrilldown({
                   aria-label={isRunning ? "给此子任务插话纠偏" : "继续向此子任务追问"}
                   disabled={!canControl || busy || (isRunning && steerBlocked)}
                 />
-                <button
+                <Button
                   type="submit"
+                  variant="plain"
                   className={s.submitBtn}
                   data-testid="drilldown-composer-submit"
                   disabled={
@@ -585,7 +584,7 @@ export function SubagentDrilldown({
                   }
                 >
                   {isRunning ? "插话纠偏" : "继续对话"}
-                </button>
+                </Button>
               </form>
 
               {notice || (isRunning && steerBlocked) ? (

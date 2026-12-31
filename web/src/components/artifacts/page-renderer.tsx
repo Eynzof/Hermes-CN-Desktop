@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChatCollapseIcon,
@@ -358,16 +359,15 @@ export function PageRenderer({
   // Escape exits fullscreen mode before bubbling to outer rail shortcuts.
   useEffect(() => {
     if (!fullscreen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      setFullscreen(false);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    return registerEscapeHandler({
+      id: "page-renderer-root.fullscreen", priority: 85, capture: true, allowInEditable: true,
+      overlay: '[data-testid="page-renderer-root"][data-fullscreen="true"]',
+      handler: (event) => {
+        event.stopImmediatePropagation();
+        setFullscreen(false);
+        return true;
+      },
+    });
   }, [fullscreen]);
 
   const resolvePageRelativeAsset = useCallback(

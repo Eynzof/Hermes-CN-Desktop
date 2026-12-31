@@ -1,3 +1,4 @@
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { PendingRouteView } from "@hermes/protocol";
 import { LoadingIndicator } from "@hermes/shared-ui";
@@ -277,13 +278,14 @@ export function AttachmentTray({
 
   useEffect(() => {
     if (!lightbox) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setLightboxId(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return registerEscapeHandler({
+      id: "attachment.dismiss", priority: 85, allowInEditable: true,
+      overlay: '[data-testid="attachment-lightbox"]',
+      handler: () => {
+        setLightboxId(null);
+        return true;
+      },
+    });
   }, [lightbox]);
 
   const hasPasted = Boolean(pastedTexts?.length);

@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SearchResult, SessionSummary } from "@hermes/protocol";
 import { readRecentPaletteQueries } from "@/lib/command-palette-fts";
+import { shortcutCheatsheetOpenAtom } from "@/stores/sidebar-collapse";
 import { activeSessionIdAtom, commandPaletteOpenAtom } from "@/stores/ui";
 
 beforeAll(() => {
@@ -103,11 +104,15 @@ vi.mock("@/hooks/use-gateway-restart", () => ({
     reset: vi.fn(),
   }),
 }));
+vi.mock("@/lib/host-os", async (original) => ({
+  ...await original<typeof import("@/lib/host-os")>(),
+  detectHostOS: () => state.hostOs,
+}));
+
 vi.mock("@/lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/runtime")>();
   return {
     ...actual,
-    detectHostOS: () => state.hostOs,
     runtime: {
       ...actual.runtime,
       isAttached: () => state.isAttached,
@@ -204,6 +209,21 @@ describe("CommandPalette H243 overhaul + Monoid 0.3 FTS5", () => {
 
     expect(state.restartGateway).toHaveBeenCalledTimes(1);
     expect(store.get(commandPaletteOpenAtom)).toBe(false);
+  });
+
+  it.each([
+    ["macos", "快捷键", "⌘/"], ["windows", "shortcut", "Ctrl+/"],
+  ] as const)("opens keyboard help from a searchable command with a %s badge", (os, query, hint) => {
+    state.hostOs = os;
+    renderPalette();
+    fireEvent.change(screen.getByPlaceholderText(/搜索/), { target: { value: query } });
+    const item = screen.getByText("打开快捷键速查表").closest("[cmdk-item]")!;
+    expect(item.querySelector("kbd")?.textContent).toBe(hint);
+    if (os === "windows") expect(document.body.textContent).not.toMatch(/[⌘⌥⌃⇧]/);
+    fireEvent.click(item);
+    expect(store.get(commandPaletteOpenAtom)).toBe(false);
+    expect(store.get(shortcutCheatsheetOpenAtom)).toBe(true);
+    store.set(shortcutCheatsheetOpenAtom, false);
   });
 
   it("adapts footer shortcut hint to host OS (⌘K on macOS, Ctrl+K on Windows)", () => {

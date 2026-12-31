@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { createStore } from "jotai";
+import { themeAtom } from "@hermes/shared-ui";
+import { registerInterfaceScaleShortcut } from "@/lib/interface-scale";
 import { describe, expect, it, vi } from "vitest";
 import { createTerminalKeyEventHandler, type TerminalShortcutCallbacks } from "./terminal-shortcuts";
 
@@ -95,7 +98,39 @@ describe("terminal-shortcuts arbitration (V2.1)", () => {
     expect(winCallbacks.onZoom).toHaveBeenNthCalledWith(3, "reset");
   });
 
-  it("handles ⌘F/Ctrl+F search, Ctrl+W shell passthrough, macOS ⌘W multi-tab close, and IME bypass", () => {
+  it.each(["windows", "linux"] as const)("preserves shell Ctrl+W and consumes only Ctrl+Shift+W on %s", (hostOS) => {
+    const callbacks = createCallbacks({ hostOS, getTabCount: () => 2 });
+    const handler = createTerminalKeyEventHandler(callbacks);
+    expect(handler(makeKeyEvent({ key: "w", ctrlKey: true }))).toBe(true);
+    const close = makeKeyEvent({ key: "W", ctrlKey: true, shiftKey: true });
+    expect(handler(close)).toBe(false);
+    expect(close.defaultPrevented).toBe(true);
+    expect(callbacks.onCloseActiveTab).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["macos", "windows", "linux"] as const)("keeps the last shell and routes clipboard and palette keys on %s", (hostOS) => {
+    const mac = hostOS === "macos";
+    const mod = mac ? { metaKey: true } : { ctrlKey: true };
+    const callbacks = createCallbacks({ hostOS, getTabCount: () => 1, hasSelection: () => true });
+    const handler = createTerminalKeyEventHandler(callbacks);
+    const close = makeKeyEvent({ ...mod, key: "W", shiftKey: true });
+    expect(handler(close)).toBe(false);
+    expect(close.defaultPrevented).toBe(true);
+    expect(callbacks.onCloseActiveTab).not.toHaveBeenCalled();
+    const palette = makeKeyEvent({ ...mod, key: "P", shiftKey: true });
+    expect(handler(palette)).toBe(false);
+    expect(palette.defaultPrevented).toBe(false);
+    expect(handler(makeKeyEvent({ ...mod, key: "c", shiftKey: !mac }))).toBe(false);
+    expect(callbacks.onCopySelection).toHaveBeenCalledOnce();
+    expect(handler(makeKeyEvent({ ...mod, key: "v", shiftKey: !mac }))).toBe(false);
+    expect(callbacks.onPaste).toHaveBeenCalledOnce();
+    expect(handler(makeKeyEvent({ ...mod, key: "a" }))).toBe(!mac);
+    expect(callbacks.onSelectAll).toHaveBeenCalledTimes(mac ? 1 : 0);
+    expect(handler(makeKeyEvent({ ...mod, key: "Unidentified", code: "NumpadAdd" }))).toBe(false);
+    expect(callbacks.onZoom).toHaveBeenCalledWith("in");
+  });
+
+  it("handles ⌘F/Ctrl+F search, Ctrl+W shell passthrough, macOS ⌘⇧W multi-tab close, and IME bypass", () => {
     const callbacks = createCallbacks({ hostOS: "macos", getTabCount: () => 2 });
     const handler = createTerminalKeyEventHandler(callbacks);
 
@@ -107,7 +142,8 @@ describe("terminal-shortcuts arbitration (V2.1)", () => {
     expect(handler(ctrlW)).toBe(true);
     expect(callbacks.onCloseActiveTab).not.toHaveBeenCalled();
 
-    const cmdW = makeKeyEvent({ key: "w", metaKey: true });
+    expect(handler(makeKeyEvent({ key: "w", metaKey: true }))).toBe(true);
+    const cmdW = makeKeyEvent({ key: "w", metaKey: true, shiftKey: true });
     expect(handler(cmdW)).toBe(false);
     expect(cmdW.defaultPrevented).toBe(true);
     expect(callbacks.onCloseActiveTab).toHaveBeenCalledTimes(1);
@@ -121,4 +157,35 @@ describe("terminal-shortcuts arbitration (V2.1)", () => {
     expect(handler(ime229)).toBe(true);
     expect(callbacks.onZoom).not.toHaveBeenCalled();
   });
+});
+
+it.each(["windows", "macos"] as const)("delivers desktop zoom to xterm before app scaling on %s", (hostOS) => {
+  const mac = hostOS === "macos";
+  const mod = mac ? { metaKey: true } : { ctrlKey: true };
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue(mac ? "MacIntel" : "Win32");
+  vi.stubGlobal("__HERMES_RUNTIME__", { platform: "tauri" });
+  const input = document.createElement("textarea");
+  input.className = "xterm-helper-textarea";
+  document.body.append(input);
+  const store = createStore();
+  const original = store.get(themeAtom);
+  store.set(themeAtom, { ...original, scale: "md" });
+  const unbind = registerInterfaceScaleShortcut(store);
+  const callbacks = createCallbacks({ hostOS });
+  input.addEventListener("keydown", createTerminalKeyEventHandler(callbacks));
+  try {
+    for (const key of ["+", "-", "0"]) {
+      const event = makeKeyEvent({ ...mod, key, shiftKey: key === "+" });
+      expect(input.dispatchEvent(event)).toBe(false);
+      expect(store.get(themeAtom).scale).toBe("md");
+    }
+    expect(vi.mocked(callbacks.onZoom!).mock.calls).toEqual([["in"], ["out"], ["reset"]]);
+    expect(window.dispatchEvent(makeKeyEvent({ key: "=", ...mod }))).toBe(false);
+    expect(store.get(themeAtom).scale).toBe("lg");
+  } finally {
+    input.remove();
+    unbind();
+    platform.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

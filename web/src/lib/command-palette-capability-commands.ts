@@ -352,6 +352,7 @@ export const SYSTEM_PALETTE_COMMANDS: readonly CommandPaletteItem[] = [
   },
   {
     id: "command-settings",
+    shortcut: "nav.settings",
     group: "commands",
     label: "常规设置",
     subtitle: "偏好设置 · 对话显示、发送快捷键与输入偏好",

@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 export interface ImeKeyLike {
   isComposing?: boolean;
   key?: string;
@@ -6,7 +7,7 @@ export interface ImeKeyLike {
 
 /** True when a keyboard event belongs to an active CJK / IME composition step. */
 export function isImeKeyEvent(event: ImeKeyLike): boolean {
-  return event.isComposing === true || event.key === "Process" || event.keyCode === 229;
+  return isImeComposingKeyboardEvent(event);
 }
 
 export interface TerminalImeGuard {

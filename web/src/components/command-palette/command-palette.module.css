@@ -438,3 +438,14 @@
   white-space: nowrap;
   border: 0;
 }
+
+.shortcut {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: inherit;
+  white-space: nowrap;
+}

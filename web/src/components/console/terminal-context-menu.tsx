@@ -1,5 +1,5 @@
+import { registerEscapeHandler, getShortcutHint } from "@/lib/shortcut-registry";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { detectHostOS } from "@/lib/runtime";
 import s from "./terminal-context-menu.module.css";
 
 export interface TerminalContextMenuState {
@@ -61,28 +61,24 @@ export function TerminalContextMenu({
       }
       onClose();
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
+    const unbindEscape = registerEscapeHandler({
+      id: "terminal-context-menu", priority: 90, capture: true, allowInEditable: true,
+      overlay: '[data-testid="terminal-context-menu"]',
+      handler: () => { onClose(); return true; },
+    });
     const handleWindowBlur = () => onClose();
 
     window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("blur", handleWindowBlur);
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown, true);
+      unbindEscape();
       window.removeEventListener("blur", handleWindowBlur);
     };
   }, [position, onClose]);
 
   if (!position) return null;
 
-  const isMac = detectHostOS() === "macos";
   const runAndClose = (fn: () => void) => {
     onClose();
     fn();
@@ -113,7 +109,7 @@ export function TerminalContextMenu({
         onClick={() => runAndClose(onCopy)}
       >
         <span>复制</span>
-        <span className={s.shortcut}>{isMac ? "⌘C" : "Ctrl+C"}</span>
+        <span className={s.shortcut}>{getShortcutHint("terminal.copy")}</span>
       </button>
 
       {onCopyAskAssistant ? (
@@ -137,7 +133,7 @@ export function TerminalContextMenu({
         onClick={() => runAndClose(onPaste)}
       >
         <span>粘贴</span>
-        <span className={s.shortcut}>{isMac ? "⌘V" : "Ctrl+Shift+V"}</span>
+        <span className={s.shortcut}>{getShortcutHint("terminal.paste")}</span>
       </button>
 
       <div className={s.separator} role="separator" />
@@ -150,7 +146,7 @@ export function TerminalContextMenu({
         onClick={() => runAndClose(onFind)}
       >
         <span>查找</span>
-        <span className={s.shortcut}>{isMac ? "⌘F" : "Ctrl+F"}</span>
+        <span className={s.shortcut}>{getShortcutHint("terminal.find")}</span>
       </button>
 
       <button
@@ -161,7 +157,7 @@ export function TerminalContextMenu({
         onClick={() => runAndClose(onClear)}
       >
         <span>清屏</span>
-        <span className={s.shortcut}>{isMac ? "⌘K" : ""}</span>
+        <span className={s.shortcut}>{getShortcutHint("terminal.clear")}</span>
       </button>
 
       <div className={s.separator} role="separator" />

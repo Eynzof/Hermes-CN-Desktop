@@ -1,3 +1,4 @@
+import { useTimelineShortcuts } from "./use-timeline-shortcuts";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, Ref } from "react";
 import type { SessionUsageResult } from "@hermes/protocol";
@@ -368,11 +369,11 @@ export function MessageTimeline({
 
   useImperativeHandle(jumpRef, () => () => showLatestTurn(false), [showLatestTurn]);
   useImperativeHandle(pinRef, () => pinToFollowTarget, [pinToFollowTarget]);
-
   const handleJumpToLatest = useCallback(() => {
     showLatestTurn(true);
     containerRef.current?.focus({ preventScroll: true });
   }, [showLatestTurn]);
+  useTimelineShortcuts(active, messages, handleJumpToLatest);
 
   useTimelineAutoTts({
     active,

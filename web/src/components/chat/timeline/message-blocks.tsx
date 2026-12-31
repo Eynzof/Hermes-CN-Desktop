@@ -1,3 +1,4 @@
+import { matchesAction } from "@/lib/keymap";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { atom, useAtomValue } from "jotai";
@@ -627,31 +628,7 @@ export function MessageBlocks({
   return <>{items}</>;
 }
 
-function trimOuterBlankLines(value: string): string {
-  return value.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, "");
-}
-function hasVisibleCopyText(value: string): boolean { return !/^[ \t\n\r\f]*$/.test(value); }
-
-export function getCopyableText(message: ChatMessage): string | undefined {
-  if (message.blocks?.length) {
-    const parts = message.blocks
-      .filter((block): block is Extract<typeof block, { type: "text" }> => block.type === "text")
-      .map((block) => trimOuterBlankLines(block.text))
-      .filter(hasVisibleCopyText);
-    return parts.length > 0 ? parts.join("\n\n") : undefined;
-  }
-  if (!message.text) return undefined;
-  const cleaned = trimOuterBlankLines(message.text);
-  return hasVisibleCopyText(cleaned) ? cleaned : undefined;
-}
-
-export function getReadableText(message: ChatMessage): string | undefined {
-  if (message.blocks?.length) {
-    const text = message.blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n\n").trim();
-    return text || undefined;
-  }
-  return message.text?.trim() || undefined;
-}
+export { getCopyableText, getReadableText } from "./message-copy-text";
 
 export function RichCopyButton({ message, collapsible = false }: { message: ChatMessage; collapsible?: boolean }) {
   const mediaProfile = useContext(MediaProfileContext);
@@ -767,7 +744,7 @@ export function InlineUserEditBox({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isImeComposingKeyEvent(event, imeComposingRef.current)) return;
     if (event.key === "Escape") { escDiscard.handleEscapeKeyDown(event, imeComposingRef.current); return; }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) { event.preventDefault(); submitDraft(); }
+    if (matchesAction("editor.submit", event) && canSubmit) { event.preventDefault(); submitDraft(); }
   };
   return (
     <div className={s.inlineEditBox} data-find-ignore="true" data-inline-editor="true">

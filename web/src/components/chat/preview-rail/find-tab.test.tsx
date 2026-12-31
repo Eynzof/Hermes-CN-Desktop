@@ -34,6 +34,12 @@ describe("FindTab Escape handling with inline editors (P1-7)", () => {
 
     const timeline = screen.getByTestId("timeline-focus-target");
     timeline.focus();
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    document.body.append(modal);
+    fireEvent.keyDown(timeline, { key: "Escape" });
+    expect(onEscape).not.toHaveBeenCalled();
+    modal.remove();
     fireEvent.keyDown(timeline, { key: "Escape" });
     expect(onEscape).toHaveBeenCalledTimes(1);
   });

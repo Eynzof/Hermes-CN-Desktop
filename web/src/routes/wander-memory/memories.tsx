@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 // ─────────────────────────────────────────────────────────────────────────────
 // routes/wander-memory/memories.tsx — #/wander-memory/memories: inventory +
 // search + add + delete (§6.2). Ported from WanderMemory
@@ -220,6 +221,7 @@ function MemoriesPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposingKeyboardEvent(e)) return;
               if (e.key === "Enter") void doSearch();
             }}
             placeholder="search memories… (empty query lists the full inventory)"

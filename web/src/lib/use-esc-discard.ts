@@ -1,3 +1,4 @@
+import { isImeComposingKeyboardEvent } from "./shortcut-keys";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /** 有未保存草稿改动时，二次 Esc 确认放弃的时间窗口（毫秒）。 */
@@ -22,13 +23,7 @@ export function isImeComposingKeyEvent(
   event: Pick<EscapeKeyEventLike, "isComposing" | "keyCode" | "nativeEvent">,
   composingFlag = false,
 ): boolean {
-  return Boolean(
-    composingFlag ||
-      event.isComposing ||
-      event.nativeEvent?.isComposing ||
-      event.keyCode === 229 ||
-      event.nativeEvent?.keyCode === 229,
-  );
+  return composingFlag || isImeComposingKeyboardEvent(event);
 }
 
 export interface UseEscDiscardOptions {

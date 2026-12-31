@@ -1,3 +1,4 @@
+import { formatChord, formatShortcut, isImeComposingKeyboardEvent } from "./shortcut-keys";
 import { detectHostOS, type HostOS } from "./runtime";
 
 export type ComposerSubmitShortcut = "enter" | "ctrl-enter";
@@ -16,7 +17,7 @@ export function shouldSubmitComposerKey(
   shortcut: ComposerSubmitShortcut = "enter",
   hostOS: HostOS = detectHostOS(),
 ): boolean {
-  if (keyState.isComposing || keyState.altKey || keyState.key !== "Enter") return false;
+  if (isImeComposingKeyboardEvent(keyState) || keyState.altKey || keyState.key !== "Enter") return false;
 
   if (shortcut === "ctrl-enter") {
     return !keyState.shiftKey && Boolean(keyState.ctrlKey || (hostOS === "macos" && keyState.metaKey));
@@ -26,11 +27,11 @@ export function shouldSubmitComposerKey(
 }
 
 export function composerModifiedEnterLabel(hostOS: HostOS = detectHostOS()): string {
-  return hostOS === "macos" ? "⌘/Ctrl+Enter" : "Ctrl+Enter";
+  return formatShortcut("Enter", { os: hostOS });
 }
 
 export function composerSubmitShortcutHint(shortcut: ComposerSubmitShortcut = "enter", hostOS: HostOS = detectHostOS()): string {
   return shortcut === "ctrl-enter"
     ? `${composerModifiedEnterLabel(hostOS)} 发送；Enter 换行`
-    : "Enter 发送；Shift+Enter 换行";
+    : "Enter 发送；" + formatChord("Shift+Enter", hostOS) + " 换行";
 }

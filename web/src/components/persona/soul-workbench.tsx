@@ -1,3 +1,6 @@
+import { useEditorSaveShortcut } from "@/hooks/use-editor-save-shortcut";
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { isImeComposingKeyboardEvent } from "@/lib/shortcut-keys";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -10,7 +13,7 @@ import {
 import { Button } from "@hermes/shared-ui";
 import type { SoulEditor } from "@/hooks/use-soul-editor";
 import { SOUL_CHAR_LIMIT } from "@/hooks/use-soul";
-import { formatChars, formatSoulTime, isMacLike } from "@/lib/soul-format";
+import { formatChars, formatSoulTime } from "@/lib/soul-format";
 import { SOUL_SOURCE_LABELS, type SoulPresetMeta, type SoulVersionMeta } from "@/lib/soul-store";
 import {
   SoulConfirmDialog,
@@ -85,7 +88,7 @@ export function SoulWorkbench({
   const savedContent = baseline?.content ?? "";
   const over = text.length > SOUL_CHAR_LIMIT;
   const canSave = dirty && !conflict && !pendingDraft && busy === null;
-  const shortcut = isMacLike() ? "⌘S" : "Ctrl+S";
+  const shortcut = getShortcutHint("editor.save");
 
   const handleSave = async () => {
     const result = await editor.save(note);
@@ -93,15 +96,7 @@ export function SoulWorkbench({
   };
 
   // ⌘S / Ctrl+S：只在本编辑器挂载时生效，顺手拦住浏览器的「保存网页」。
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "s") return;
-      event.preventDefault();
-      void handleSave();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
+  useEditorSaveShortcut(handleSave);
 
   /** 有未保存改动时先确认，再执行会替换编辑器内容的动作。 */
   const guardDirty = (title: string, confirmLabel: string, action: () => Promise<unknown>) => {
@@ -404,6 +399,7 @@ export function SoulWorkbench({
             disabled={!dirty}
             onChange={(event) => setNote(event.target.value)}
             onKeyDown={(event) => {
+              if (isImeComposingKeyboardEvent(event)) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 void handleSave();

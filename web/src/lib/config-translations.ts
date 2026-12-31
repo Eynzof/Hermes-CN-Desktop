@@ -201,7 +201,7 @@ export const configFieldTranslations: Record<string, string> = {
   "voice.auto_tts": "自动朗读（TTS）",
   "voice.beep_enabled": "启用提示音",
   "voice.max_recording_seconds": "最大录音时长（秒）",
-  "voice.record_key": "录音快捷键",
+  "voice.record_key": "录音快捷键（仅命令行终端模式生效）",
   "voice.silence_duration": "静音判定时长（秒）",
   "voice.silence_threshold": "静音阈值",
 

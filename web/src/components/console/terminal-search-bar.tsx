@@ -1,3 +1,4 @@
+import { formatChord } from "@/lib/shortcut-keys";
 import { useEffect, useRef, useState } from "react";
 import {
   CtrlArrowDownIcon,
@@ -140,7 +141,7 @@ export function TerminalSearchBar({
         type="button"
         className={s.iconBtn}
         data-testid="terminal-search-prev"
-        title="上一个匹配 (Shift+Enter)"
+        title={"上一个匹配（" + formatChord("Shift+Enter") + "）"}
         aria-label="上一个匹配"
         disabled={!term}
         onClick={() => onSearchPrevious({ term, caseSensitive, regex })}

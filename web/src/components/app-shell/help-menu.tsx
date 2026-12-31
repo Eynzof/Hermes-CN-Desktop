@@ -1,3 +1,6 @@
+import { shortcutCheatsheetOpenAtom } from "@/stores/sidebar-collapse";
+import { getShortcutHint } from "@/lib/shortcut-registry";
+import { useSetAtom } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ChatPlayIcon,
@@ -38,6 +41,7 @@ export interface HelpMenuProps {
 
 export function HelpMenu({ triggerClassName }: HelpMenuProps) {
   const navigate = useNavigate();
+  const showShortcuts = useSetAtom(shortcutCheatsheetOpenAtom);
   const location = useLocation();
   const demoSnapshot = useDemoModeSnapshot();
   const { openCommandPalette } = useCommandPalette();
@@ -130,6 +134,14 @@ export function HelpMenu({ triggerClassName }: HelpMenuProps) {
             <span className={s.menuItemLabel}>快捷操作与指令速查</span>
             <DropdownMenu.Shortcut className={s.menuShortcut}>
               {shortcuts.search}
+            </DropdownMenu.Shortcut>
+          </DropdownMenu.Item>
+
+          <DropdownMenu.Item className={s.menuItem} onSelect={() => showShortcuts(true)}>
+            <DocChecklistIcon size={16} aria-hidden="true" />
+            <span className={s.menuItemLabel}>快捷键速查表</span>
+            <DropdownMenu.Shortcut className={s.menuShortcut}>
+              {getShortcutHint("nav.shortcuts-cheatsheet")}
             </DropdownMenu.Shortcut>
           </DropdownMenu.Item>
 

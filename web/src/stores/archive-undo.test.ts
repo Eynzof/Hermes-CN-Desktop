@@ -81,9 +81,13 @@ describe("archive-undo store", () => {
     const modalButton = document.createElement("button");
     modal.appendChild(modalButton);
 
-    expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, target: div }, div)).toBe(true);
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, target: div }, div)).toBe(false);
     expect(shouldTriggerArchiveUndoShortcut({ key: "Z", ctrlKey: true, target: div }, div)).toBe(true);
     // Shift+Cmd+Z is redo, not undo
+    platform.mockReturnValue("MacIntel");
+    expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, target: div }, div)).toBe(true);
+    expect(shouldTriggerArchiveUndoShortcut({ key: "z", ctrlKey: true, target: div }, div)).toBe(false);
     expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, shiftKey: true, target: div }, div)).toBe(false);
     // IME guard
     expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, isComposing: true, target: div }, div)).toBe(false);
@@ -92,5 +96,6 @@ describe("archive-undo store", () => {
     expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, target: div }, textarea)).toBe(false);
     expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, target: editable }, div)).toBe(false);
     expect(shouldTriggerArchiveUndoShortcut({ key: "z", metaKey: true, target: modalButton }, modalButton)).toBe(false);
+    platform.mockRestore();
   });
 });

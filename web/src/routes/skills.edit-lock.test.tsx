@@ -207,8 +207,10 @@ describe("SkillsRoute in-page SKILL.md editor & anti-agent-overwrite lock", () =
     expect(screen.getByText("未保存修改")).toBeTruthy();
 
     // Trigger Cmd+S twice rapidly -> only 1 PUT fires, save button stays disabled while saving
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     fireEvent.keyDown(textarea, { key: "s", metaKey: true });
     fireEvent.keyDown(textarea, { key: "s", metaKey: true });
+    platform.mockRestore();
 
     await waitFor(() => {
       expect(state.updateContentMutateAsync).toHaveBeenCalledTimes(1);
