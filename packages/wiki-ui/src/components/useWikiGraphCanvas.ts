@@ -95,6 +95,7 @@ interface SimState {
   colors: GraphThemeColors;
   w: number;
   h: number;
+  hudInsets: HudInsets;
   animTime: number;
   breatheUntilMs: number;
   physicsAccum: number;
@@ -196,6 +197,7 @@ export function useWikiGraphCanvas({
     colors: readGraphThemeColors(null),
     w: 800,
     h: 560,
+    hudInsets: { top: 56, bottom: 72 },
     animTime: 0,
     breatheUntilMs: Date.now() + breatheWindowForNodeCount(dataset.nodes.length),
     physicsAccum: 0,
@@ -361,7 +363,7 @@ export function useWikiGraphCanvas({
         reducedMotion: prefersReducedMotion(),
         animTime: st.animTime,
         comets: st.comets,
-        hudInsets: measureStageHudInsets(stage, st.h),
+        hudInsets: st.hudInsets,
       });
     };
 
@@ -395,6 +397,36 @@ export function useWikiGraphCanvas({
       st.breatheUntilMs = Date.now() + breatheWindowForNodeCount(st.nodes.length);
     };
 
+    const observedHudEls = new Set<Element>();
+    const hudRo =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            const next = measureStageHudInsets(stage, st.h);
+            if (
+              Math.abs(next.top - st.hudInsets.top) > 0.5 ||
+              Math.abs(next.bottom - st.hudInsets.bottom) > 0.5
+            ) {
+              st.hudInsets = next;
+              dirtyDraw = true;
+              schedule();
+            }
+          })
+        : null;
+    const observeHudElements = () => {
+      if (!hudRo) return;
+      for (const selector of [".wk-graph-toolbar", ".wk-bottom-dock"]) {
+        const el = stage.querySelector(selector);
+        if (el && !observedHudEls.has(el)) {
+          observedHudEls.add(el);
+          hudRo.observe(el);
+        }
+      }
+    };
+    const syncHudInsets = () => {
+      observeHudElements();
+      st.hudInsets = measureStageHudInsets(stage, st.h);
+    };
+
     const resize = () => {
       const rect = stage.getBoundingClientRect();
       const newW = Math.max(1, rect.width || 800);
@@ -408,6 +440,7 @@ export function useWikiGraphCanvas({
       }
       st.w = newW;
       st.h = newH;
+      syncHudInsets();
       const bw = Math.round(newW * dpr);
       const bh = Math.round(newH * dpr);
       if (canvas.width !== bw || canvas.height !== bh) {
@@ -422,6 +455,7 @@ export function useWikiGraphCanvas({
     };
 
     const fitView = (animate = false) => {
+      syncHudInsets();
       applyFitView(
         st.cam,
         st.nodes,
@@ -430,7 +464,7 @@ export function useWikiGraphCanvas({
         Boolean(selectedRef.current),
         animate,
         prefersReducedMotion(),
-        measureStageHudInsets(stage, st.h),
+        st.hudInsets,
       );
       dirtyDraw = true;
       schedule();
@@ -662,6 +696,8 @@ export function useWikiGraphCanvas({
       cancelAnimationFrame(rafId);
       detachInteractions();
       ro?.disconnect();
+      hudRo?.disconnect();
+      observedHudEls.clear();
       mo?.disconnect();
       mq?.removeEventListener?.("change", onMq);
       document.removeEventListener("visibilitychange", onVisibilityChange);

@@ -800,6 +800,42 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       }),
     ).toEqual({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
 
+    // Top-edge clipped case (zoneRect.top < scrollBounds.top && zoneRect.bottom <= scrollBounds.bottom)
+    // where minY > maxY: must fall back to zoneRect bounds so trailing item never crosses zoneRect.bottom.
+    const topClippedZone: ClientRect = {
+      top: -80,
+      bottom: 80,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 160,
+    };
+    const topClippedSlot: ClientRect = {
+      top: 40,
+      bottom: 80,
+      left: 0,
+      right: 72,
+      width: 72,
+      height: 40,
+    };
+    const topClippedModifier = createRestrictRailDragToZoneModifier(() => topClippedZone);
+    expect(
+      topClippedModifier({
+        ...baseArgs,
+        draggingNodeRect: topClippedSlot,
+        scrollableAncestorRects: [tinyNavRect],
+        transform: { x: 40, y: 120, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
+    expect(
+      topClippedModifier({
+        ...baseArgs,
+        draggingNodeRect: topClippedSlot,
+        scrollableAncestorRects: [tinyNavRect],
+        transform: { x: 40, y: -200, scaleX: 1, scaleY: 1 },
+      }),
+    ).toEqual({ x: 0, y: -120, scaleX: 1, scaleY: 1 });
+
     // Live mounted modifier uses the rendered [data-rail-zone="shortcuts"] DOM element
     const zoneEl = document.querySelector('[data-rail-zone="shortcuts"]') as HTMLElement;
     vi.spyOn(zoneEl, "getBoundingClientRect").mockReturnValue(zoneRect as DOMRect);

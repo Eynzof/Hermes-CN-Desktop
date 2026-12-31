@@ -532,12 +532,11 @@
   }
 
   .wk-cold-start-card {
-    top: 8px;
     bottom: 88px;
     width: calc(100% - 16px);
     max-height: calc(100% - 96px);
-    padding: 12px;
-    gap: 8px;
+    padding: 8px 12px;
+    gap: 4px;
     overflow-y: auto;
   }
 
@@ -545,12 +544,24 @@
     font-size: var(--h-font-size-md);
   }
 
+  .wk-cold-sub {
+    line-height: 1.4;
+  }
+
+  .wk-seed-grid {
+    gap: 4px;
+  }
+
   .wk-seed-btn {
-    padding: 8px;
+    padding: 4px 8px;
   }
 
   .wk-seed-btn .wk-muted-meta {
     white-space: nowrap;
     flex-shrink: 0;
+  }
+
+  .wk-cold-foot {
+    padding-top: 0;
   }
 }

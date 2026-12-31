@@ -152,7 +152,15 @@ export function createRestrictRailDragToZoneModifier(
     if (draggingNodeRect && bounds) {
       const minY = bounds.top - draggingNodeRect.top;
       const maxY = bounds.bottom - draggingNodeRect.bottom;
-      y = minY <= maxY ? Math.min(Math.max(y, minY), maxY) : minY;
+      if (minY <= maxY) {
+        y = Math.min(Math.max(y, minY), maxY);
+      } else if (zoneRect) {
+        const zoneMinY = zoneRect.top - draggingNodeRect.top;
+        const zoneMaxY = zoneRect.bottom - draggingNodeRect.bottom;
+        y = zoneMinY <= zoneMaxY ? Math.min(Math.max(y, zoneMinY), zoneMaxY) : zoneMinY;
+      } else {
+        y = minY;
+      }
     }
     return { ...transform, x: 0, y };
   };

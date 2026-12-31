@@ -99,5 +99,45 @@ describe("wiki-canvas-camera hudInsets & narrow viewport styles", () => {
     expect(block).toContain(".wk-graph-toolbar");
     expect(block).toContain(".wk-cold-start-card");
     expect(block).toContain("overflow-y: auto");
+    expect(block).not.toMatch(/\.wk-cold-start-card\s*\{[^}]*\btop:\s*8px;/);
+    expect(block).toMatch(/\.wk-cold-start-card\s*\{[^}]*bottom:\s*88px;/);
+    expect(block).toMatch(/\.wk-cold-start-card\s*\{[^}]*max-height:\s*calc\(100%\s*-\s*96px\);/);
+  });
+
+  it("fits 2-node and 5-node star-map dots and labels within real 390x844 stage dimensions (340x332)", () => {
+    const w = 340;
+    const h = 332;
+    const hudInsets = { top: 92, bottom: 80 };
+    const twoNodes = [makeNode("a", 0, -176), makeNode("b", 119, 130)];
+    const fiveNodes = [
+      makeNode("n0", 0, -176),
+      makeNode("n1", 119, 130),
+      makeNode("n2", -175, -18),
+      makeNode("n3", 132, -116),
+      makeNode("n4", -12, 175),
+    ];
+
+    for (const nodes of [twoNodes, fiveNodes]) {
+      const cam = emptyCam();
+      applyFitView(cam, nodes, w, h, false, false, true, hudInsets);
+      for (const n of nodes) {
+        const sy = n.y * cam.scale + cam.y;
+        expect(sy - n.radius).toBeGreaterThanOrEqual(hudInsets.top);
+        expect(sy + n.radius + 21).toBeLessThanOrEqual(h - hudInsets.bottom);
+      }
+    }
+  });
+
+  it("keeps draw() free of DOM queries and layout reads in useWikiGraphCanvas", () => {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/useWikiGraphCanvas.ts"),
+      "utf8",
+    );
+    const drawBlock = src.match(/const draw = \(\) => \{[\s\S]*?\n    \};/)?.[0] ?? "";
+    expect(drawBlock).not.toBe("");
+    expect(drawBlock).not.toContain("measureStageHudInsets");
+    expect(drawBlock).not.toContain("querySelector");
+    expect(drawBlock).not.toContain("getBoundingClientRect");
+    expect(drawBlock).toContain("st.hudInsets");
   });
 });
