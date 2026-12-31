@@ -150,20 +150,20 @@ function createStagedTree(root, manifestData, extraFiles = {}) {
   return { bundledDir, stagedDir, stagedManifest };
 }
 
-test("real pinned-plugin-wheels.json passes strict schema validation and pins Wander Memory v0.2.0", () => {
+test("real pinned-plugin-wheels.json passes strict schema validation and pins Wander Memory v0.2.1", () => {
   const manifest = loadPinnedManifest(DEFAULT_MANIFEST_PATH);
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.wheels.length, 1);
   const wheel = manifest.wheels[0];
   assert.equal(wheel.id, "wander_memory_core");
-  assert.equal(wheel.version, "0.2.0");
-  assert.equal(wheel.filename, "wander_memory_core-0.2.0-py3-none-any.whl");
+  assert.equal(wheel.version, "0.2.1");
+  assert.equal(wheel.filename, "wander_memory_core-0.2.1-py3-none-any.whl");
   assert.equal(
     wheel.url,
-    "https://github.com/Eynzof/Wander-Memory/releases/download/v0.2.0/wander_memory_core-0.2.0-py3-none-any.whl",
+    "https://github.com/Eynzof/Wander-Memory/releases/download/v0.2.1/wander_memory_core-0.2.1-py3-none-any.whl",
   );
-  assert.equal(wheel.size, 74386);
-  assert.equal(wheel.sha256, "ea8b487f06442ebb6a0bfbe60bb5d256f4adbfeb3ad48fa2104f57a3ecf32919");
+  assert.equal(wheel.size, 75178);
+  assert.equal(wheel.sha256, "66ed7d3165ab038a667f97647697ed22e84e7cefb93cc643f9f7f9993c24a3ee");
   assert.deepEqual(wheel.expectedPlugins, ["wander_memory_core", "wander_wiki"]);
   assert.deepEqual(wheel.expectedBootstrap, {
     module: "wander_memory_core.installer",
@@ -172,8 +172,8 @@ test("real pinned-plugin-wheels.json passes strict schema validation and pins Wa
   });
   assert.equal(wheel.license, "PolyForm-Noncommercial-1.0.0");
   assert.equal(wheel.sourceRepo, "Eynzof/Wander-Memory");
-  assert.equal(wheel.sourceTag, "v0.2.0");
-  assert.equal(wheel.sourceCommit, "0f4fb34b6a3905d3877444d1f2bbc0db1e6a0c49");
+  assert.equal(wheel.sourceTag, "v0.2.1");
+  assert.equal(wheel.sourceCommit, "59d8c84ce4b1cb96bf542f8c9c6fb3cd3f82f23c");
 });
 
 test("validatePinnedManifest rejects non-HTTPS URLs, latest URLs, credentials, bad filenames, and duplicates", () => {

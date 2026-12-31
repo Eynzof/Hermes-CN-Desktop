@@ -3,11 +3,11 @@
   "wheels": [
     {
       "id": "wander_memory_core",
-      "version": "0.2.0",
-      "filename": "wander_memory_core-0.2.0-py3-none-any.whl",
-      "url": "https://github.com/Eynzof/Wander-Memory/releases/download/v0.2.0/wander_memory_core-0.2.0-py3-none-any.whl",
-      "size": 74386,
-      "sha256": "ea8b487f06442ebb6a0bfbe60bb5d256f4adbfeb3ad48fa2104f57a3ecf32919",
+      "version": "0.2.1",
+      "filename": "wander_memory_core-0.2.1-py3-none-any.whl",
+      "url": "https://github.com/Eynzof/Wander-Memory/releases/download/v0.2.1/wander_memory_core-0.2.1-py3-none-any.whl",
+      "size": 75178,
+      "sha256": "66ed7d3165ab038a667f97647697ed22e84e7cefb93cc643f9f7f9993c24a3ee",
       "expectedPlugins": [
         "wander_memory_core",
         "wander_wiki"
@@ -21,8 +21,8 @@
       },
       "license": "PolyForm-Noncommercial-1.0.0",
       "sourceRepo": "Eynzof/Wander-Memory",
-      "sourceTag": "v0.2.0",
-      "sourceCommit": "0f4fb34b6a3905d3877444d1f2bbc0db1e6a0c49"
+      "sourceTag": "v0.2.1",
+      "sourceCommit": "59d8c84ce4b1cb96bf542f8c9c6fb3cd3f82f23c"
     }
   ]
 }
