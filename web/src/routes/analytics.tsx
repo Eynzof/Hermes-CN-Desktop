@@ -5,8 +5,10 @@ import { Button, LoadingState, PageTabs, type PageTabItem } from "@hermes/shared
 import { SectionShell } from "./section-shell";
 import { ContentActionStrip } from "@/components/page-layout/content-action-strip";
 import { useAnalytics } from "@/hooks/use-analytics";
+import { useActiveProfileName, useProfiles } from "@/hooks/use-profiles";
 import { useRuntimeInfo } from "@/hooks/use-runtime-update";
 import { useStatus } from "@/hooks/use-status";
+import { sessionRoute } from "@/lib/session-profile";
 import {
   buildAnalyticsPerformanceViewModel,
   buildAnalyticsViewModel,
@@ -477,6 +479,21 @@ function AnalyticsLoading() {
 export function AnalyticsRoute() {
   const [days, setDays] = useState(30);
   const [searchParams, setSearchParams] = useSearchParams();
+  const activeProfile = useActiveProfileName();
+  const profilesQuery = useProfiles();
+  const profileNames = useMemo(() => {
+    const unique = Array.from(
+      new Set((profilesQuery.data ?? []).map((p) => p.name.trim()).filter(Boolean)),
+    );
+    if (unique.length <= 1) return unique;
+    if (!unique.includes(activeProfile)) unique.unshift(activeProfile);
+    return unique;
+  }, [activeProfile, profilesQuery.data]);
+  const [profileOverride, setProfileOverride] = useState<string | null>(null);
+  const selectedProfile =
+    profileOverride && profileNames.includes(profileOverride) ? profileOverride : activeProfile;
+  const selectedProfileLabel = selectedProfile === "default" ? "默认档案" : selectedProfile;
+  const showProfileScope = profileNames.length > 1 || selectedProfile !== "default";
   const activeTab = parseAnalyticsTab(searchParams.get("tab"));
   const setActiveTab = (next: AnalyticsTab) => {
     recordFeatureUsed("analytics_local");
@@ -488,10 +505,15 @@ export function AnalyticsRoute() {
   const [turnStats, setTurnStats] = useState<UiTurnStats[]>([]);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsReloadKey, setStatsReloadKey] = useState(0);
-  const query = useAnalytics(days);
+  const query = useAnalytics(days, selectedProfile);
   const { data: status } = useStatus();
   const { data: runtimeInfo } = useRuntimeInfo();
   const navigate = useNavigate();
+  const openSession = (id: string) => navigate(sessionRoute(id, selectedProfile));
+
+  useEffect(() => {
+    setProfileOverride(null);
+  }, [activeProfile]);
   const currentKernelVersion = runtime.isManaged()
     ? runtimeInfo?.current?.runtimeVersion ?? runtimeInfo?.current?.kernelVersion ?? status?.version ?? null
     : status?.version ?? null;
@@ -548,11 +570,28 @@ export function AnalyticsRoute() {
           className={s.actionStrip}
           lead={
             vm
-              ? `统计范围：最近 ${vm.periodDays} 天 · 包含 Token 用量、对话分布、缓存命中率与模型性能。`
-              : "按时间范围查看 Token 用量、对话分布、缓存命中率与模型性能。"
+              ? `统计范围：${showProfileScope ? `档案「${selectedProfileLabel}」· ` : ""}最近 ${vm.periodDays} 天 · 包含 Token 用量、对话分布、缓存命中率与模型性能。`
+              : `${showProfileScope ? `当前档案「${selectedProfileLabel}」· ` : ""}按时间范围查看 Token 用量、对话分布、缓存命中率与模型性能。`
           }
           actions={(
             <>
+              {profileNames.length > 1 ? (
+                <select
+                  className={s.profileSelect}
+                  aria-label="按档案筛选"
+                  value={selectedProfile}
+                  onChange={(event) => {
+                    recordFeatureUsed("analytics_local");
+                    setProfileOverride(event.target.value);
+                  }}
+                >
+                  {profileNames.map((name) => (
+                    <option key={name} value={name}>
+                      {name === "default" ? "默认档案" : name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <PeriodSwitch days={days} onChange={(next) => { recordFeatureUsed("analytics_local"); setDays(next); }} />
               <Button
                 variant="outline"
@@ -609,7 +648,11 @@ export function AnalyticsRoute() {
               <SysAnalyticsIcon size={24} />
               <div>
                 <strong>这段时间还没有用量</strong>
-                <p>开始对话后，这里会显示 Token 用量、API 调用、缓存和模型性能。</p>
+                <p>
+                  {showProfileScope
+                    ? `当前档案「${selectedProfileLabel}」在最近 ${vm.periodDays} 天内暂无记录，可切换右上角档案或开始对话后查看。`
+                    : "开始对话后，这里会显示 Token 用量、API 调用、缓存和模型性能。"}
+                </p>
               </div>
             </div>
           ) : (
@@ -624,11 +667,11 @@ export function AnalyticsRoute() {
                   <ModelTokenChart models={vm.models} />
                 </div>
 
-                <TopSessionsTable sessions={vm.topSessions} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
+                <TopSessionsTable sessions={vm.topSessions} onOpen={openSession} />
                 <DailyTable daily={vm.daily} />
               </>
             ) : perf ? (
-              <PerformancePanel perf={perf} turnStats={turnStats} statsLoading={statsLoading} onOpen={(id) => navigate(`/tasks/${encodeURIComponent(id)}`)} />
+              <PerformancePanel perf={perf} turnStats={turnStats} statsLoading={statsLoading} onOpen={openSession} />
             ) : null
           )
         ) : null}

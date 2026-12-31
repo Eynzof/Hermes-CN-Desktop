@@ -66,6 +66,7 @@ vi.mock("@/hooks/use-ui-update", () => ({
 
 vi.mock("@/lib/use-confirm", () => ({
   useConfirm: () => ({ confirm: vi.fn(async () => true) }),
+  useOptionalConfirm: () => ({ confirm: vi.fn(async () => true) }),
 }));
 
 vi.mock("@/lib/runtime", () => ({

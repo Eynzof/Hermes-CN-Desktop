@@ -1,5 +1,6 @@
 import type { ComposerAttachment } from "@/components/chat/composer-types";
 import { fileNameFromPath } from "@/lib/composer-prompt";
+import { emitFileExportSaved, saveExportFile } from "@/lib/file-export";
 import { readFileDataUrl } from "@/lib/transport";
 import { uploadGroupAttachment } from "./client";
 
@@ -282,15 +283,13 @@ export async function saveGroupAttachment(name: string, dataBase64: string): Pro
   if (save) {
     const result = await save({ fileName: name, contentBase64: dataBase64 });
     if (!result.ok && !result.canceled) throw new Error(result.error || "没能保存");
+    if (result.ok && !result.canceled) {
+      emitFileExportSaved({ mode: "desktop", fileName: name, savedPath: result.path ?? name });
+    }
     return result.ok;
   }
-  const url = URL.createObjectURL(new Blob([base64ToBytes(dataBase64) as BlobPart], { type: "application/octet-stream" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-  return true;
+  const saved = await saveExportFile(name, dataBase64, "application/octet-stream");
+  return saved !== null;
 }
 
 /** 消息里引用的附件（从日志读出来的）。 */

@@ -6,7 +6,10 @@ import { createStore, Provider } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE } from "@/lib/subagent-rpc";
 import { gwConnectionAtom } from "@/stores/chat";
-import { subagentDrilldownLayoutAtom } from "@/stores/subagent-drilldown-layout";
+import {
+  SUBAGENT_DRILLDOWN_LAYOUT_KEY,
+  subagentDrilldownLayoutAtom,
+} from "@/stores/subagent-drilldown-layout";
 import type { SubagentProgress } from "@/stores/subagents";
 
 const controlMocks = vi.hoisted(() => ({
@@ -84,8 +87,10 @@ afterEach(() => {
 });
 
 describe("SubagentDrilldown (Layer 3)", () => {
-  it("supports back button, Esc close (respecting overlays), sibling stepper + [/] shortcuts disabled in inputs, and persisted canvas/drawer toggle", async () => {
+  it("supports back button, Esc close (respecting overlays), sibling stepper + [/] shortcuts disabled in inputs, and locks to full-width canvas without drawer toggle", async () => {
+    window.localStorage.setItem(SUBAGENT_DRILLDOWN_LAYOUT_KEY, "drawer");
     const store = makeOpenStore();
+    store.set(subagentDrilldownLayoutAtom, "drawer");
     rpcMocks.requestSubagentTranscript.mockResolvedValue({
       session_id: "sess-1",
       subagent_id: "sa-err",
@@ -120,15 +125,13 @@ describe("SubagentDrilldown (Layer 3)", () => {
 
     // Triage order: sa-err (1/3), sa-run (2/3), sa-done (3/3)
     expect(screen.getByTestId("drilldown-sibling-pos").textContent).toBe("2 / 3");
+    // Always renders full-width canvas even if legacy persisted storage had "drawer",
+    // and no longer renders the drawer/canvas layout toggle button.
     expect(screen.getByTestId("subagent-drilldown").getAttribute("data-layout")).toBe("canvas");
-
-    // Toggle layout to wide drawer and back.
-    const layoutBtn = screen.getByTestId("drilldown-layout-toggle");
-    expect(layoutBtn.textContent).toBe("切右侧宽抽屉");
-    fireEvent.click(layoutBtn);
-    expect(screen.getByTestId("subagent-drilldown").getAttribute("data-layout")).toBe("drawer");
-    expect(store.get(subagentDrilldownLayoutAtom)).toBe("drawer");
-    expect(layoutBtn.textContent).toBe("切画布全宽");
+    expect(screen.queryByTestId("drilldown-layout-toggle")).toBeNull();
+    expect(screen.queryByText("切右侧宽抽屉")).toBeNull();
+    expect(screen.queryByText("切画布全宽")).toBeNull();
+    window.localStorage.removeItem(SUBAGENT_DRILLDOWN_LAYOUT_KEY);
 
     // Click sibling stepper next/prev buttons.
     fireEvent.click(screen.getByRole("button", { name: "上一条子会话" }));
@@ -290,7 +293,15 @@ describe("SubagentDrilldown (Layer 3)", () => {
       "再核对指数退避上限是否合理",
     );
 
-    // H250 ToolDiffView rendered inside tool rail
+    // H307-5: structured tool calls use main-chat <ToolChain> (collapsed summary, NO per-tool bordered cards)
+    expect(screen.queryByTestId("drilldown-tool-step")).toBeNull();
+    const toolSummaryBtn = screen.getByRole("button", { name: /修改了文件/ });
+    expect(toolSummaryBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toolSummaryBtn);
+    const editRowBtn = screen.getByRole("button", { name: /^修改文件/ });
+    fireEvent.click(editRowBtn);
+
+    // H250 ToolDiffView rendered inside expanded ToolTrace detail card
     const diffView = screen.getByTestId("tool-diff-view");
     expect(diffView.textContent).toContain("let poll = 800;");
     expect(diffView.textContent).toContain("let poll = 120;");
@@ -857,11 +868,13 @@ describe("SubagentDrilldown (Layer 3)", () => {
     expect(userBubble.textContent).toContain("用户补充");
     expect(userBubble.textContent).not.toContain("委托输入");
 
-    // P2-4: long single-line tool output (>1200 chars) clamps with char-count expand toggle.
-    const expandToolBtn = screen.getByRole("button", { name: /展开全部 \(1500 字符\)/ });
+    // P2-4 & H307-5: long single-line tool output (>1200 chars) inside main-chat ToolTrace clamps with char-count expand toggle.
+    fireEvent.click(screen.getByRole("button", { name: /运行了终端命令/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^运行命令/ }));
+    const expandToolBtn = screen.getByRole("button", { name: /展开全部（共 1500 字符）/ });
     expect(expandToolBtn).toBeTruthy();
     fireEvent.click(expandToolBtn);
-    expect(screen.getByRole("button", { name: "收起" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起输出" })).toBeTruthy();
 
     // P2-5: Escape inside composer input calls preventDefault + stopPropagation & blurs.
     const input = screen.getByTestId("drilldown-composer-input") as HTMLInputElement;
@@ -1124,5 +1137,156 @@ describe("SubagentDrilldown (Layer 3)", () => {
     expect(doneText).not.toContain("切换兄弟");
     expect(doneText).toContain("继续对话将恢复完整上下文与原工作目录");
     expect(doneText).toContain("切换同批子任务");
+  });
+
+  it("H307-5: merges consecutive tool rows into one main-chat ToolChain and surfaces error tool status visibly", async () => {
+    const store = makeOpenStore();
+    rpcMocks.requestSubagentTranscript.mockResolvedValue({
+      session_id: "sess-1",
+      subagent_id: "sa-tools",
+      available: true,
+      running: false,
+      next_cursor: null,
+      reset: false,
+      rows: [
+        {
+          row_id: 1,
+          role: "tool",
+          row_kind: "message",
+          name: "read_file",
+          tool_call_id: "tc-1",
+          args: { path: "web/src/routes/analytics.tsx" },
+          content: JSON.stringify({ content: "export function AnalyticsRoute() {}" }),
+        },
+        {
+          row_id: 2,
+          role: "tool",
+          row_kind: "message",
+          name: "terminal",
+          tool_call_id: "tc-2",
+          args: { command: "pnpm test" },
+          content: JSON.stringify({ error: "vitest exited with 1", exit_code: 1 }),
+        },
+      ],
+    });
+
+    render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-tools"
+          subagents={[makeSubagent({ id: "sa-tools", status: "failed", summary: "测试未通过" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("drilldown-tool-rail")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("drilldown-tool-step")).toBeNull();
+    // Collapsed group summary shows 2 tools and surfaces failed tool alert immediately
+    const summaryBtn = screen.getByRole("button", { name: /运行了 2 个工具/ });
+    expect(summaryBtn).toBeTruthy();
+    expect(screen.getByText(/vitest exited with 1/)).toBeTruthy();
+
+    fireEvent.click(summaryBtn);
+    expect(screen.getByRole("button", { name: /^读取文件/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^运行命令/ })).toBeTruthy();
+  });
+
+  it("H307-R2 P2-3: anchors tool-group React key to stable tool_id so expanded state does not shift across loadMore prepends", async () => {
+    const store = makeOpenStore();
+    rpcMocks.requestSubagentTranscript
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-key",
+        available: true,
+        running: false,
+        next_cursor: "cur-1",
+        reset: false,
+        rows: [
+          {
+            row_id: 20,
+            role: "tool",
+            row_kind: "message",
+            name: "read_file",
+            tool_call_id: "tc-recent-1",
+            args: { path: "web/src/recent.ts" },
+            content: JSON.stringify({ content: "recent" }),
+          },
+          {
+            row_id: 21,
+            role: "tool",
+            row_kind: "message",
+            name: "read_file",
+            tool_call_id: "tc-recent-2",
+            args: { path: "web/src/recent2.ts" },
+            content: JSON.stringify({ content: "recent2" }),
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        session_id: "sess-1",
+        subagent_id: "sa-key",
+        available: true,
+        running: false,
+        next_cursor: null,
+        reset: false,
+        rows: [
+          {
+            row_id: 10,
+            role: "tool",
+            row_kind: "message",
+            name: "terminal",
+            tool_call_id: "tc-old-1",
+            args: { command: "echo old-1" },
+            content: JSON.stringify({ output: "old-1", exit_code: 0 }),
+          },
+          {
+            row_id: 11,
+            role: "tool",
+            row_kind: "message",
+            name: "terminal",
+            tool_call_id: "tc-old-2",
+            args: { command: "echo old-2" },
+            content: JSON.stringify({ output: "old-2", exit_code: 0 }),
+          },
+          {
+            row_id: 12,
+            role: "assistant",
+            row_kind: "message",
+            text: "早期分析说明",
+          },
+        ],
+      });
+
+    render(
+      <Provider store={store}>
+        <SubagentDrilldown
+          activeId="sa-key"
+          subagents={[makeSubagent({ id: "sa-key", status: "completed" })]}
+          sessionId="sess-1"
+          ownerProfile="default"
+          onSelectSubagent={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </Provider>,
+    );
+
+    // Expand the recent tool group (2 reads) before loading earlier history.
+    const recentSummary = await screen.findByRole("button", { name: /2 次读取文件/ });
+    fireEvent.click(recentSummary);
+    expect(screen.getByText(/web\/src\/recent\.ts/)).toBeTruthy();
+
+    // Prepend earlier history (an earlier terminal group + assistant message).
+    fireEvent.click(screen.getByTestId("drilldown-load-more"));
+    await screen.findByText("早期分析说明");
+
+    // Recent read_file group MUST stay expanded, while newly prepended older terminal group starts collapsed.
+    expect(screen.getByText(/web\/src\/recent\.ts/)).toBeTruthy();
+    expect(screen.queryByText(/echo old-1/)).toBeNull();
   });
 });

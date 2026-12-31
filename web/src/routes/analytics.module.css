@@ -9,6 +9,18 @@
   margin-bottom: 0;
 }
 
+.profileSelect {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  max-width: 160px;
+}
+
 .periodSwitch {
   display: inline-flex;
   align-items: center;

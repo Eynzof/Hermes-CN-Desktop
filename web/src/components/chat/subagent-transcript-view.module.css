@@ -234,7 +234,12 @@
   white-space: pre-wrap;
 }
 
-/* ── 1px Vertical Tool Rail ──────────────────────────────────────────────── */
+/* ── Main-chat aligned ToolTrace container & legacy stream fallback rail ── */
+
+.toolTraceWrap {
+  min-width: 0;
+  width: 100%;
+}
 
 .toolRail {
   display: flex;
@@ -247,108 +252,6 @@
 
 .toolRail[data-error="true"] {
   border-left-color: var(--h-err-border);
-}
-
-.toolStep {
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-sm);
-  background: var(--h-bg-pane);
-  overflow: hidden;
-}
-
-.toolStep[data-error="true"] {
-  border-color: var(--h-err-border);
-}
-
-.toolStepHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--h-bg-soft);
-  border-bottom: 1px solid var(--h-line-soft);
-  font-size: 12px;
-}
-
-.toolStepLead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.toolName {
-  flex: 0 0 auto;
-  font-family: var(--h-font-mono);
-  font-weight: 600;
-  color: var(--h-text);
-}
-
-.toolStep[data-error="true"] .toolName {
-  color: var(--h-err);
-}
-
-.toolArg {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--h-font-mono);
-  font-size: 11.5px;
-  color: var(--h-text-3);
-}
-
-.toolStepActions {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.toolExpandBtn {
-  border: 0;
-  border-radius: var(--h-radius-xs);
-  background: transparent;
-  padding: 0 4px;
-  color: var(--h-text-3);
-  font-family: var(--h-font-ui);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.toolExpandBtn:hover {
-  background: var(--h-fill-subtle);
-  color: var(--h-text);
-}
-
-.toolBody {
-  margin: 0;
-  padding: 8px 12px;
-  background: var(--h-bg-code);
-  color: var(--h-text-2);
-  font-family: var(--h-font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.toolBody[data-error="true"] {
-  color: var(--h-err);
-}
-
-.toolErrorBar {
-  padding: 8px 12px;
-  border-top: 1px solid var(--h-err-border);
-  background: var(--h-err-soft);
-  color: var(--h-err);
-  font-family: var(--h-font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
 }
 
 .streamStepRow {

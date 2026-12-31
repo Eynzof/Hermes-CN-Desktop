@@ -12,6 +12,7 @@ import {
 import { LoadingIndicator, LoadingState } from "@hermes/shared-ui";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useLogs } from "@/hooks/use-logs";
+import { emitFileExportSaved, saveTextExport } from "@/lib/file-export";
 import {
   DEFAULT_LOGS_QUERY,
   LOG_COMPONENT_OPTIONS,
@@ -77,19 +78,6 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
-function downloadInBrowser(fileName: string, content: string, format: LogExportFormat): void {
-  const type = format === "jsonl" ? "application/x-ndjson;charset=utf-8" : "text/plain;charset=utf-8";
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = fileName;
-  anchor.rel = "noreferrer";
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
 export function LogsRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const query = useMemo(() => parseLogsSearchParams(searchParams), [searchParams]);
@@ -107,7 +95,9 @@ export function LogsRoute() {
   const visibleLines = useMemo(() => filterLogLines(rawLines, query.q), [rawLines, query.q]);
   const visibleSignature = useMemo(() => visibleLines.join("\n"), [visibleLines]);
   const lastUpdated = logs.dataUpdatedAt ? new Date(logs.dataUpdatedAt).toLocaleTimeString("zh-CN") : "—";
-  const hasDesktopExport = typeof window !== "undefined" && Boolean(window.hermesDesktop?.exportLogSnapshot);
+  const hasDesktopExport =
+    typeof window !== "undefined" &&
+    Boolean(window.hermesDesktop?.exportLogSnapshot || window.hermesDesktop?.saveArtifactExport);
 
   const patchQuery = useCallback((patch: Partial<LogsQueryState>, replace = false) => {
     const current = parseLogsSearchParams(searchParams);
@@ -191,17 +181,29 @@ export function LogsRoute() {
         } else if (!result.ok) {
           throw new Error(result.error ?? "导出日志失败");
         } else {
+          const savedTarget = result.path ?? fileName;
+          emitFileExportSaved({ mode: "desktop", fileName, savedPath: savedTarget });
           setExportState({
             tone: "normal",
-            message: `已导出 ${formatBytes(result.bytes)}：${result.path ?? fileName}`,
+            message: `已保存至 ${savedTarget}（${formatBytes(result.bytes)}）`,
           });
         }
       } else {
-        downloadInBrowser(fileName, content, format);
-        setExportState({
-          tone: "normal",
-          message: `已下载 ${format.toUpperCase()} 文件（${formatBytes(new Blob([content]).size)}）：${fileName}`,
-        });
+        const mime =
+          format === "jsonl" ? "application/x-ndjson;charset=utf-8" : "text/plain;charset=utf-8";
+        const hasNativeSave = typeof window.hermesDesktop?.saveArtifactExport === "function";
+        const saved = await saveTextExport(fileName, content, mime);
+        if (saved === null) {
+          setExportState({ tone: "normal", message: "已取消导出。" });
+        } else {
+          const byteSize = new TextEncoder().encode(content).byteLength;
+          setExportState({
+            tone: "normal",
+            message: hasNativeSave
+              ? `已保存至 ${saved}（${formatBytes(byteSize)}）`
+              : `已开始下载 ${fileName}（${formatBytes(byteSize)}，请到浏览器默认下载目录查看）`,
+          });
+        }
       }
     } catch (error) {
       setExportState({

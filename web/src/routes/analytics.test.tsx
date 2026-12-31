@@ -16,12 +16,23 @@ interface MockQueryState {
 }
 
 let analyticsQuery: MockQueryState;
+let analyticsCalls: Array<[number | undefined, string | null | undefined]> = [];
+let activeProfileName = "default";
+let mockProfiles: Array<{ name: string }> = [];
 let statusData: { version?: string } | undefined;
 let runtimeInfoData: { current?: { runtimeVersion?: string; kernelVersion?: string } } | undefined;
 let managedMode = true;
 
 vi.mock("@/hooks/use-analytics", () => ({
-  useAnalytics: () => analyticsQuery,
+  useAnalytics: (days?: number, profile?: string | null) => {
+    analyticsCalls.push([days, profile]);
+    return analyticsQuery;
+  },
+}));
+
+vi.mock("@/hooks/use-profiles", () => ({
+  useActiveProfileName: () => activeProfileName,
+  useProfiles: () => ({ data: mockProfiles }),
 }));
 
 vi.mock("@/hooks/use-status", () => ({
@@ -67,6 +78,9 @@ function renderAnalytics() {
 
 beforeEach(() => {
   managedMode = true;
+  analyticsCalls = [];
+  activeProfileName = "default";
+  mockProfiles = [];
   statusData = { version: EXPECTED_BACKEND_VERSION };
   runtimeInfoData = { current: { runtimeVersion: `${EXPECTED_BACKEND_VERSION}-cn.13`, kernelVersion: EXPECTED_BACKEND_VERSION } };
   analyticsQuery = {
@@ -359,5 +373,38 @@ describe("AnalyticsRoute", () => {
     fireEvent.click(screen.getByRole("tab", { name: "用量概览" }));
     expect(screen.getByRole("link", { name: "用量概览" }).getAttribute("data-active")).toBe("true");
     expect(screen.getByRole("tab", { name: "用量概览" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("H307-2: shows active profile scope and profile switcher in multi-profile mode", () => {
+    activeProfileName = "default";
+    mockProfiles = [{ name: "default" }, { name: "chief-of-staff" }];
+    analyticsQuery.data = AnalyticsResponse.parse({
+      daily: [],
+      by_model: [],
+      totals: {
+        total_input: 0,
+        total_output: 0,
+        total_tokens: 0,
+        total_cache_read: 0,
+        total_cache_write: 0,
+        total_reasoning: 0,
+        total_sessions: 0,
+        total_api_calls: 0,
+      },
+      comparison: { previous_totals: {} },
+      period_days: 30,
+    });
+
+    renderAnalytics();
+
+    expect(screen.getByText(/统计范围：档案「默认档案」/)).toBeTruthy();
+    const select = screen.getByLabelText("按档案筛选") as HTMLSelectElement;
+    expect(select.value).toBe("default");
+    expect(analyticsCalls.at(-1)).toEqual([30, "default"]);
+
+    fireEvent.change(select, { target: { value: "chief-of-staff" } });
+    expect(select.value).toBe("chief-of-staff");
+    expect(screen.getByText(/统计范围：档案「chief-of-staff」/)).toBeTruthy();
+    expect(analyticsCalls.at(-1)).toEqual([30, "chief-of-staff"]);
   });
 });

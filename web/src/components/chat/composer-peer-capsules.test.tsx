@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE } from "@/lib/subagent-rpc";
 import type { SubagentProgress } from "@/stores/subagents";
 import type { ComposerTelemetryProps } from "./composer-types";
 
@@ -211,19 +210,15 @@ describe("ComposerPeerCapsules & ComposerSubagentPopover (H272 v3)", () => {
     expect(screen.getByText("已请求停止 2 个子会话…")).toBeTruthy();
   });
 
-  it("renders calm muted done pill and shows graceful degradation hint on unsupported subagent.continue", async () => {
-    controlMocks.continueSubagent.mockResolvedValueOnce({
-      status: "rejected",
-      subagent_id: "done-1",
-      error: SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE,
-      unsupported: true,
-    });
+  it("H307-4: renders calm muted done pill and omits inline continue form for finished or failed subagents (directing users to full detail view)", async () => {
+    const onOpenDetail = vi.fn();
 
     render(
       <ComposerPeerCapsules
         telemetry={makeTelemetry()}
         subagents={{
           sessionId: "sess-1",
+          onOpenSubagentDetail: onOpenDetail,
           subagents: [
             makeSubagent({ id: "done-1", goal: "基准组 A", status: "completed", summary: "完成" }),
             makeSubagent({ id: "done-2", goal: "实验组 B", status: "completed", summary: "完成" }),
@@ -240,14 +235,13 @@ describe("ComposerPeerCapsules & ComposerSubagentPopover (H272 v3)", () => {
     expect(subCapsule.textContent).not.toContain("运行");
 
     fireEvent.click(subCapsule);
-    const continueInput = screen.getByLabelText("续聊指令");
-    fireEvent.change(continueInput, { target: { value: "补充一下 P95 延迟" } });
-    fireEvent.click(screen.getByRole("button", { name: "续聊" }));
+    expect(screen.queryByLabelText("续聊指令")).toBeNull();
+    expect(screen.queryByLabelText("从断点继续指令")).toBeNull();
+    expect(screen.queryByRole("button", { name: "续聊" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "从断点继续" })).toBeNull();
 
-    await waitFor(() => {
-      expect(controlMocks.continueSubagent).toHaveBeenCalledWith("done-1", "补充一下 P95 延迟");
-    });
-    expect(screen.getByText(SUBAGENT_CONTINUE_UNSUPPORTED_MESSAGE)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开完整对话 ↗" }));
+    expect(onOpenDetail).toHaveBeenCalledWith("done-1");
   });
 
   it("enforces strict mutual exclusion between Subagent popover and Context popover", async () => {
@@ -392,5 +386,16 @@ describe("ComposerPeerCapsules & ComposerSubagentPopover (H272 v3)", () => {
     );
     expect(peerCss).toMatch(/\.peerRow\s*\{[^}]*flex-wrap:\s*wrap;/s);
     expect(peerCss).toMatch(/\.peerRow\s*\{[^}]*max-width:\s*100%;/s);
+
+    // H307-7: anchor composer top backdrop scrim near composer box lip when peer capsules float above.
+    const detailCss = fs.readFileSync(
+      path.resolve(process.cwd(), "src/routes/detail.module.css"),
+      "utf8",
+    );
+    expect(detailCss).toContain('[data-testid="composer-peer-capsules"]');
+    expect(detailCss).not.toContain('[data-testid="composer-telemetry-ear"]');
+    expect(detailCss).toMatch(
+      /composer-peer-capsules[\s\S]*?\.composerBackdrop\s*\{[^}]*top:\s*20px;/s,
+    );
   });
 });

@@ -166,12 +166,10 @@ export function useDetailSubagents({
       subagents,
       activeDetailId: activeTarget?.id ?? null,
       onOpenSubagentDetail: openSubagentDetail,
-      onSubagentContinued,
     }),
     [
       activeTarget?.id,
       gatewaySessionId,
-      onSubagentContinued,
       openSubagentDetail,
       ownerProfile,
       subagents,
