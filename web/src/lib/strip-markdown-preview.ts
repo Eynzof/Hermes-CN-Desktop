@@ -26,6 +26,41 @@ function isWhitespaceChar(ch: string | undefined): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
 }
 
+/**
+ * 严格 1:1 保持 UTF-16 长度不变的 ASCII 小写转换（仅将 `0x41..0x5A` 转为 `0x61..0x7A`）。
+ * 避免 `String.prototype.toLowerCase()` 对变长 Unicode 字符（如 `İ` U+0130 -> `i\u0307`）展开
+ * 导致 `lower` 与原文下标错位。
+ */
+function toAsciiLower(value: string): string {
+  const len = value.length;
+  let firstUpper = -1;
+  for (let i = 0; i < len; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x41 && code <= 0x5a) {
+      firstUpper = i;
+      break;
+    }
+  }
+  if (firstUpper === -1) return value;
+
+  const chunkSize = 8192;
+  const buf = new Uint16Array(Math.min(len - firstUpper, chunkSize));
+  const chunks: string[] = firstUpper > 0 ? [value.slice(0, firstUpper)] : [];
+  let pos = firstUpper;
+  while (pos < len) {
+    const count = Math.min(chunkSize, len - pos);
+    for (let i = 0; i < count; i += 1) {
+      const code = value.charCodeAt(pos + i);
+      buf[i] = code >= 0x41 && code <= 0x5a ? code | 0x20 : code;
+    }
+    chunks.push(
+      String.fromCharCode(...(count === buf.length ? buf : buf.subarray(0, count))),
+    );
+    pos += count;
+  }
+  return chunks.join("");
+}
+
 function skipWhitespace(text: string, start: number, end: number = text.length): number {
   let i = start;
   while (i < end && isWhitespaceChar(text[i])) i += 1;
@@ -140,7 +175,7 @@ function isTruncatedImageTail(
 }
 
 function stripHermesUiProtocolBlocks(normalized: string): string {
-  const lower = normalized.toLowerCase();
+  const lower = toAsciiLower(normalized);
   const trimmedEnd = findTrimmedEnd(normalized);
   const firstNonWs = skipWhitespace(normalized, 0, trimmedEnd);
   if (firstNonWs >= trimmedEnd) return "";

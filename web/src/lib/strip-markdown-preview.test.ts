@@ -158,11 +158,72 @@ describe("stripMarkdownPreview", () => {
     );
   });
 
+  it("preserves exact UTF-16 indices around variable-length lowercase Unicode chars like İ (U+0130)", () => {
+    // Single and multiple İ before a complete [Hermes UI Image] block
+    expect(
+      stripMarkdownPreview(
+        "İ [Hermes UI Image]\nname=a.png\n[/Hermes UI Image] 1234567890",
+      ),
+    ).toBe("İ 1234567890");
+    expect(
+      stripMarkdownPreview(
+        "İİİİİ [Hermes UI Image]\nname=a.png\n[/Hermes UI Image] 1234567890",
+      ),
+    ).toBe("İİİİİ 1234567890");
+    expect(
+      stripMarkdownPreview(
+        "İİİİİ [Hermes UI Workspace]\nworkspace=/demo\n[/Hermes UI Workspace] 保留后缀",
+      ),
+    ).toBe("İİİİİ 保留后缀");
+
+    // İ inside [Hermes UI Workspace] and [Hermes UI Image] blocks must not swallow trailing text
+    expect(
+      stripMarkdownPreview(
+        "[Hermes UI Workspace]\nworkspace=/İİİİİ\n[/Hermes UI Workspace] 保留全部中文后缀",
+      ),
+    ).toBe("保留全部中文后缀");
+    expect(
+      stripMarkdownPreview(
+        "[Hermes UI Image]\nname=İstanbul_İzmir.png\ndescription:\nİçerik açıklaması\n[/Hermes UI Image] 保留全部中文后缀",
+      ),
+    ).toBe("保留全部中文后缀");
+
+    // İ between two protocol blocks
+    expect(
+      stripMarkdownPreview(
+        "[Hermes UI Workspace]\nworkspace=/İstanbul\n[/Hermes UI Workspace]\nİİİİİ 中间正文\n[Hermes UI Image]\nname=İzmir.png\n[/Hermes UI Image]\n结尾全部保留",
+      ),
+    ).toBe("İİİİİ 中间正文 结尾全部保留");
+
+    // İ before truncated unclosed protocol blocks
+    expect(
+      stripMarkdownPreview(
+        "İİİİİ [Hermes UI Image] name=İstanbul.png description: [User at...",
+      ),
+    ).toBe("İİİİİ");
+    expect(
+      stripMarkdownPreview(
+        "İİİİİ [Hermes UI Workspace] workspace=/İİİİİ instruction=The user selec...",
+      ),
+    ).toBe("İİİİİ");
+
+    // İ inside missing-leading-bracket block and in ordinary prose mentioning the tag
+    expect(
+      stripMarkdownPreview(
+        "Hermes UI Image] name=İstanbul_İzmir.png [/Hermes UI Image] 保留全部后缀",
+      ),
+    ).toBe("保留全部后缀");
+    expect(
+      stripMarkdownPreview("İİİİİ 讨论 [Hermes UI Image] 实现细节"),
+    ).toBe("İİİİİ 讨论 [Hermes UI Image] 实现细节");
+  });
+
   it("handles huge repeated unclosed protocol tags and spaces in linear O(N) time (< 50ms) (P2-04)", () => {
     const cases = [
       `${"[Hermes UI Image]".repeat(20_000)}${" ".repeat(50_000)}`,
       `${"[Hermes UI Workspace]".repeat(20_000)}${" ".repeat(50_000)}`,
       `${"[Hermes UI Image]".repeat(20_000)}${" ".repeat(50_000)}x`,
+      `${"İ".repeat(20_000)}${"[Hermes UI Image]".repeat(20_000)}${" ".repeat(50_000)}`,
     ];
 
     for (const input of cases) {
