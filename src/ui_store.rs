@@ -70,6 +70,8 @@ pub struct UiStoreRemoveKvInput {
 pub struct UiTurnStats {
     pub id: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(default)]
     pub gateway_session_id: Option<String>,
     #[serde(default)]
@@ -130,6 +132,8 @@ pub struct UiTurnStats {
 #[serde(rename_all = "camelCase")]
 pub struct UiTurnStatsQuery {
     pub session_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -141,6 +145,8 @@ pub struct UiTurnStatsWindowQuery {
     pub all_profiles: bool,
     pub min_allowed_ms: Option<i64>,
     pub after_id: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -808,6 +814,7 @@ fn row_to_turn_stats(row: &rusqlite::Row<'_>) -> rusqlite::Result<UiTurnStats> {
     Ok(UiTurnStats {
         id: row.get("id")?,
         session_id: row.get("session_id")?,
+        profile: None,
         gateway_session_id: row.get("gateway_session_id")?,
         client_message_id: row.get("client_message_id")?,
         backend_message_id: row.get("backend_message_id")?,
@@ -1492,6 +1499,7 @@ mod tests {
             UiTurnStats {
                 id: "ts-1".into(),
                 session_id: "rest-1".into(),
+                profile: None,
                 gateway_session_id: Some("gw-1".into()),
                 client_message_id: None,
                 backend_message_id: None,

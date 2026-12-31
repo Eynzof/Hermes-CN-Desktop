@@ -173,16 +173,25 @@ export function contextItemTitle(item: Pick<ContextInventoryItem, "kind" | "name
   }
 }
 
-/** 这一项在哪个页面管理；别的档案的对话只有技能页能直接打开那个档案。 */
+/** 这一项在哪个页面管理；跨档案的对话只有技能页能直接打开对应档案。 */
 export function contextItemRoute(
   item: Pick<ContextInventoryItem, "kind" | "name">,
   profile?: string,
+  activeProfile?: string,
 ): string | null {
+  const normalizedProfile = profile?.trim() || undefined;
+  const normalizedActive = activeProfile?.trim() || undefined;
+  const isCrossProfile = Boolean(
+    normalizedProfile && (!normalizedActive || normalizedProfile !== normalizedActive),
+  );
   if (item.kind === "skill") {
-    const query = new URLSearchParams({ skill: item.name, ...(profile ? { profile } : {}) });
+    const query = new URLSearchParams({
+      skill: item.name,
+      ...(normalizedProfile && isCrossProfile ? { profile: normalizedProfile } : {}),
+    });
     return `/skills?${query.toString()}`;
   }
-  if (profile) return null;
+  if (isCrossProfile) return null;
   switch (item.kind) {
     case "mcp_server": return `/mcp?server=${encodeURIComponent(item.name)}`;
     case "memory": return "/memory?tab=entries";

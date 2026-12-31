@@ -360,31 +360,30 @@ pub fn is_valid_profile_name(name: &str) -> bool {
 /// Returns `true` for host-level routes where ambient `X-Hermes-Profile` must
 /// not synthesize a sibling-profile query selector or native ticket target.
 pub fn is_host_level_route(path_or_url: &str, _method: Option<&str>) -> bool {
-    let raw_path = if let Ok(url) = url::Url::parse(path_or_url) {
-        url.path().to_string()
-    } else {
-        path_or_url
-            .split(['?', '#'])
-            .next()
-            .unwrap_or(path_or_url)
-            .to_string()
-    };
-    let path = raw_path.trim_end_matches('/');
-    path == "/api/profiles"
-        || path.starts_with("/api/profiles/")
-        || path == "/api/webapp-access"
-        || path.starts_with("/api/webapp-access/")
-        || path.starts_with("/api/webapp/")
-        || path == "/api/shutdown"
-        || path == "/api/gateway"
-        || path.starts_with("/api/gateway/")
-        || path == "/api/gateway-connections"
-        || path.starts_with("/api/gateway-connections/")
-        || path == "/api/hermes/update"
-        || path == "/api/plugins/kanban/dispatch/freeze"
-        || path == "/api/plugins/kanban/dispatch/unfreeze"
-        || path == "/api/config/schema"
-        || path == "/api/config/defaults"
+    let raw = parse_route_url(path_or_url).map(|u| u.path().to_string());
+    let fallback = path_or_url.split(['?', '#']).next().unwrap_or(path_or_url);
+    let path = raw.as_deref().unwrap_or(fallback).trim_end_matches('/');
+    const TREES: &[&str] = &[
+        "/api/profiles",
+        "/api/webapp-access",
+        "/api/gateway",
+        "/api/gateway-connections",
+        "/api/network-proxy",
+        "/api/network/proxy",
+    ];
+    const EXACT: &[&str] = &[
+        "/api/shutdown",
+        "/api/hermes/update",
+        "/api/config/schema",
+        "/api/config/defaults",
+        "/api/plugins/kanban/dispatch/freeze",
+        "/api/plugins/kanban/dispatch/unfreeze",
+    ];
+    path.starts_with("/api/webapp/")
+        || EXACT.contains(&path)
+        || TREES
+            .iter()
+            .any(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
 }
 
 /// Resolve the target profile name for a native REST grant from the URL, JSON

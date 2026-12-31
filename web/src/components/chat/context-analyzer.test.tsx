@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { createStore, Provider as JotaiProvider } from "jotai";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextInventoryResult } from "@hermes/protocol";
+import { activeProfileAtom } from "@/stores/ui";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -266,5 +268,58 @@ describe("ContextAnalyzer", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it("unlocks MCP/memory links for same-profile sessions and shows a clear Chinese hint for cross-profile sessions", async () => {
+    mocks.state = {
+      status: "ready",
+      detailed: true,
+      sessionId: "s",
+      data: ContextInventoryResult.parse({
+        ...data,
+        groups: [
+          { id: "mcp", tokens: 80, items: [{ id: "mcp:github", kind: "mcp_server", name: "github", tokens: 80, has_text: true }] },
+          { id: "memory", tokens: 40, items: [{ id: "memory:main", kind: "memory", name: "MEMORY.md", tokens: 40, has_text: true }] },
+        ],
+      }),
+    };
+
+    const sameStore = createStore();
+    sameStore.set(activeProfileAtom, "master");
+    act(() => root.render(
+      <JotaiProvider store={sameStore}>
+        <MemoryRouter>
+          <ContextAnalyzer
+            inspector={{ key: "master:s", resolveSession: async () => "s", profile: "master" }}
+            busy={false}
+            fallback={<b>简单占用</b>}
+          />
+          <Path />
+        </MemoryRouter>
+      </JotaiProvider>,
+    ));
+    await click("MCP 工具");
+    expect(host.querySelector('[data-testid="context-cross-profile-hint"]')).toBeNull();
+    await click("打开「MCP · github」所在的页面");
+    expect(host.querySelector("output")!.textContent).toBe("/mcp?server=github");
+
+    const crossStore = createStore();
+    crossStore.set(activeProfileAtom, "master");
+    act(() => root.render(
+      <JotaiProvider store={crossStore}>
+        <MemoryRouter>
+          <ContextAnalyzer
+            inspector={{ key: "default:s", resolveSession: async () => "s", profile: "default" }}
+            busy={false}
+            fallback={<b>简单占用</b>}
+          />
+          <Path />
+        </MemoryRouter>
+      </JotaiProvider>,
+    ));
+    expect(host.querySelector('[data-testid="context-cross-profile-hint"]')?.textContent).toContain(
+      "默认档案",
+    );
+    expect(button("打开「MCP · github」所在的页面")).toBeUndefined();
   });
 });

@@ -26,6 +26,7 @@ import {
 const CONFIG_SEARCH_PREVIEW_LIMIT = 50;
 
 export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
+  const profile = useActiveProfileName();
   const { data: config } = useConfig();
   const { data: schema } = useConfigSchema();
   const saveConfig = useSaveConfig();
@@ -127,7 +128,7 @@ export function ConfigSection({ showHeading = true }: SettingsSectionProps) {
       <div ref={fieldListRef} style={{ marginTop: 8 }}>
         {visibleFields.map(([key, field]) => (
           <ConfigFieldRow
-            key={key}
+            key={`${profile}:${key}`}
             fieldKey={key}
             field={field}
             value={getNestedValue(config, key)}

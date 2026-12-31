@@ -447,7 +447,7 @@ const tauriBridge = {
     return invokeCommand("ui_store_record_turn_stats", { input });
   },
 
-  async uiStoreGetTurnStats(input: { sessionId: string }): Promise<UiTurnStats[]> {
+  async uiStoreGetTurnStats(input: { sessionId: string; profile?: string }): Promise<UiTurnStats[]> {
     return invokeCommand("ui_store_get_turn_stats", { input });
   },
 

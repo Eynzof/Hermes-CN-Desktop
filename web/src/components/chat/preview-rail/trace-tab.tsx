@@ -250,7 +250,7 @@ export function TraceTab({
 
       {subView === "logs" ? (
         <div className={s.logsWrap} data-testid="trace-process-logs-pane">
-          <LogsTab />
+          <LogsTab profile={ownerProfile} />
         </div>
       ) : view.spans.length === 0 ? (
         <div className={s.emptyPane} data-testid="trace-empty-state">

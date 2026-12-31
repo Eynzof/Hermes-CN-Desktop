@@ -81,6 +81,8 @@ export interface EmbeddedTerminalHandle {
 
 export interface EmbeddedTerminalProps {
   purpose?: TerminalPurpose;
+  /** Optional explicit owner profile (passed to Rust `terminal_start`). */
+  profile?: string;
   /** Attach to an already-running backend PTY session instead of spawning a new one. */
   existingTerminalId?: string | null;
   /** Whether this tab is currently visible & active (triggers fit/focus on activation). */
@@ -107,6 +109,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
   function EmbeddedTerminal(
     {
       purpose = "shell",
+      profile,
       existingTerminalId = null,
       active = true,
       tabCount = 1,
@@ -469,6 +472,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
           cols: dims.cols,
           rows: dims.rows,
           appearance: callbacksRef.current.appearance,
+          ...(profile?.trim() ? { profile: profile.trim() } : {}),
         };
         streamCleanup = startAndAttachTerminalStream({
           input: startInput,
@@ -511,7 +515,7 @@ export const EmbeddedTerminal = forwardRef<EmbeddedTerminalHandle, EmbeddedTermi
       };
       // Palette & fontSize hot-swap via setters; callbacks live in callbacksRef.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [mountAttachId, purpose, showBanner, sendInput]);
+    }, [mountAttachId, profile, purpose, showBanner, sendInput]);
 
     const handleDragEnter = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
       const types = Array.from(event.dataTransfer?.types ?? []);

@@ -7,6 +7,7 @@ const LazyTerminalWorkspace = lazy(() => import("./terminal-workspace"));
 export interface GlobalTerminalDockProps {
   variant?: "console" | "rail";
   fallbackHomePath?: string | null;
+  profile?: string;
 }
 
 /**
@@ -16,6 +17,7 @@ export interface GlobalTerminalDockProps {
 export function GlobalTerminalDock({
   variant = "console",
   fallbackHomePath = null,
+  profile,
 }: GlobalTerminalDockProps) {
   return (
     <Suspense
@@ -25,7 +27,11 @@ export function GlobalTerminalDock({
         </div>
       }
     >
-      <LazyTerminalWorkspace variant={variant} fallbackHomePath={fallbackHomePath} />
+      <LazyTerminalWorkspace
+        variant={variant}
+        fallbackHomePath={fallbackHomePath}
+        profile={profile}
+      />
     </Suspense>
   );
 }

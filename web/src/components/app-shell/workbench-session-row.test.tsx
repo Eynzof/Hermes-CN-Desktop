@@ -592,4 +592,89 @@ describe("WorkbenchSessionRow", () => {
     fireEvent.click(moreBtn);
     expect(onOpenMenu).toHaveBeenCalledWith(sess, 224, 632, 604);
   });
+
+  it("H320 Item 6: keeps non-default profile badge visible in standard mode without hide-on-hover and renders compact avatar when provided", () => {
+    const sess = makeSession({ id: "sess-master-1", title: "多档案测试会话" });
+    const { container, rerender } = render(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={true}
+        summary="已完成分析"
+        displayMode="standard"
+        profileLabel="马库斯"
+        profileSlug="master"
+        profileAvatarAgent={{ name: "master", label: "马库斯", hasAvatar: false, blob: "amber" }}
+        pinned={false}
+        allowQuickArchive
+        onClick={vi.fn()}
+        onQuickArchive={vi.fn()}
+      />,
+    );
+
+    const badge = container.querySelector('[data-profile-badge="true"]') as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(badge.textContent).toBe("马库斯");
+    expect(badge.getAttribute("title")).toBe("档案 马库斯 (master)");
+    // Standard mode keeps profile badge on Row 2 (bottomRight), NEVER hidden on hover/focus.
+    expect(badge.getAttribute("data-hide-on-hover")).toBeNull();
+    expect(badge.closest('[data-hide-on-hover="true"]')).toBeNull();
+    expect(badge.querySelector('[data-profile-badge-avatar="true"]')).not.toBeNull();
+
+    // Compact mode also renders the compact badge + mini-avatar.
+    rerender(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="已完成分析"
+        displayMode="compact"
+        profileLabel="马库斯"
+        profileSlug="master"
+        profileAvatarAgent={{ name: "master", label: "马库斯", hasAvatar: false, blob: "amber" }}
+        pinned={false}
+        allowQuickArchive
+        onClick={vi.fn()}
+        onQuickArchive={vi.fn()}
+      />,
+    );
+    const compactBadge = container.querySelector('[data-profile-badge="true"]') as HTMLElement;
+    expect(compactBadge).not.toBeNull();
+    expect(compactBadge.textContent).toBe("马库斯");
+    expect(compactBadge.querySelector('[data-profile-badge-avatar="true"]')).not.toBeNull();
+
+    // Canonical Bot Chat keeps its Bot avatar & 「常驻」 badge and never renders a duplicate profile badge.
+    rerender(
+      <WorkbenchSessionRow
+        session={sess}
+        visualState={completedVisual}
+        active={false}
+        summary="常驻对话"
+        displayMode="standard"
+        profileLabel="马库斯"
+        profileSlug="master"
+        botAgent={{
+          name: "master",
+          isDefault: false,
+          displayName: "马库斯",
+          handle: "master",
+          label: "马库斯",
+          model: "",
+          provider: "",
+          hasAvatar: false,
+          uiMeta: null,
+          revisions: {},
+          meta: {},
+          blob: undefined,
+          hidden: false,
+          description: "",
+          canonical: null,
+        }}
+        pinned={false}
+        onClick={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-bot-badge="true"]')?.textContent).toBe("常驻");
+    expect(container.querySelector('[data-profile-badge="true"]')).toBeNull();
+  });
 });

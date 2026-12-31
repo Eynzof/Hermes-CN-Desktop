@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { fetchJSON } from "@/lib/transport";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { withProfileQuery } from "@/lib/session-profile";
@@ -12,9 +12,10 @@ export function useLogs(
   lines = 200,
   level?: string,
   component?: string,
-  { live = false }: { live?: boolean } = {},
+  { live = false, profile: profileOverride }: { live?: boolean; profile?: string | null } = {},
 ) {
-  const profile = useActiveProfileName();
+  const activeProfile = useActiveProfileName();
+  const profile = profileOverride?.trim() || activeProfile;
   return useQuery<LogsResponse>({
     queryKey: ["logs", profile, file, lines, level, component],
     queryFn: ({ signal }) => {
@@ -29,6 +30,7 @@ export function useLogs(
     },
     staleTime: 5_000,
     refetchInterval: live ? LIVE_LOGS_INTERVAL_MS : false,
-    placeholderData: keepPreviousData,
+    placeholderData: (previousData, previousQuery) =>
+      previousQuery?.queryKey?.[1] === profile ? previousData : undefined,
   });
 }

@@ -228,11 +228,13 @@ export interface UiTurnStatsWindowQuery {
   allProfiles?: boolean;
   minAllowedMs?: number;
   afterId?: string;
+  profile?: string;
 }
 
 export interface UiTurnStats {
   id: string;
   sessionId: string;
+  profile?: string;
   gatewaySessionId?: string;
   clientMessageId?: string;
   backendMessageId?: number;
@@ -344,11 +346,13 @@ export interface TerminalStartInput {
   rows?: number;
   initialInput?: string;
   appearance?: "light" | "dark";
+  profile?: string;
 }
 
 export interface TerminalOpenExternalInput {
   purpose?: "shell" | "gatewaySetup" | "gatewayStatus";
   cwd?: string;
+  profile?: string;
 }
 
 export interface TerminalStartResult {
@@ -562,7 +566,7 @@ declare global {
       uiStoreSetKv?(input: { key: string; value: unknown; profile?: string }): Promise<boolean>;
       uiStoreRemoveKv?(input: { key: string; profile?: string }): Promise<boolean>;
       uiStoreRecordTurnStats?(input: UiTurnStats): Promise<boolean>;
-      uiStoreGetTurnStats?(input: { sessionId: string }): Promise<UiTurnStats[]>;
+      uiStoreGetTurnStats?(input: { sessionId: string; profile?: string }): Promise<UiTurnStats[]>;
       uiStoreGetTurnStatsWindow?(input: UiTurnStatsWindowQuery): Promise<UiTurnStats[]>;
       uiStoreRecordEvent?(input: UiEventInput): Promise<boolean>;
       desktopNotify?(input: DesktopNotifyInput): Promise<DesktopNotifyResult>;

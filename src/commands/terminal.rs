@@ -49,6 +49,9 @@ pub struct TerminalStartInput {
     /// Negotiated once, when the PTY starts. Older callers omit this field.
     #[serde(default)]
     pub appearance: Option<String>,
+    /// Optional explicit owner profile (e.g. session preview rail). Defaults to active profile.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -99,6 +102,9 @@ pub struct TerminalCloseInput {
 pub struct TerminalOpenExternalInput {
     pub purpose: Option<String>,
     pub cwd: Option<String>,
+    /// Optional explicit owner profile (e.g. session preview rail). Defaults to active profile.
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -132,26 +138,53 @@ struct TerminalContext {
     api_base_url: String,
 }
 
+fn resolve_terminal_context(
+    state: &AppState,
+    feature: &str,
+    requested_profile: Option<&str>,
+) -> Result<TerminalContext, String> {
+    let requested = requested_profile.map(str::trim).filter(|p| !p.is_empty());
+    let inner = state
+        .inner
+        .lock()
+        .map_err(|e| crate::error::AppError::from(e).to_string())?;
+    crate::connection::require_local_filesystem(inner.connection_mode, feature)
+        .map_err(|e| e.to_string())?;
+    let (profile, hermes_home) = match requested {
+        None => (inner.current_profile.clone(), inner.hermes_home.clone()),
+        Some(profile) if profile == inner.current_profile => {
+            (inner.current_profile.clone(), inner.hermes_home.clone())
+        }
+        Some(profile) => {
+            if !crate::profile_name::is_valid_profile_name(profile) {
+                return Err(format!("档案名称无效：{profile}"));
+            }
+            super::profiles::require_profile(&inner, profile).map_err(|e| e.to_string())?;
+            if inner.hermes_home_base.trim().is_empty() {
+                return Err(format!("尚未设置数据目录，无法打开档案「{profile}」的终端"));
+            }
+            let target = super::profiles::profile_hermes_home(&inner.hermes_home_base, profile);
+            if profile != "default" && !target.is_dir() {
+                return Err(format!("找不到档案目录：{}", target.display()));
+            }
+            (profile.to_string(), target.to_string_lossy().into_owned())
+        }
+    };
+    Ok(TerminalContext {
+        hermes_home,
+        hermes_home_base: inner.hermes_home_base.clone(),
+        profile,
+        api_base_url: inner.api_base_url.clone(),
+    })
+}
+
 #[tauri::command]
 pub async fn terminal_start(
     app: AppHandle,
     state: State<'_, AppState>,
     input: TerminalStartInput,
 ) -> Result<TerminalStartResult, String> {
-    let context = {
-        let inner = state
-            .inner
-            .lock()
-            .map_err(|e| crate::error::AppError::from(e).to_string())?;
-        crate::connection::require_local_filesystem(inner.connection_mode, "本机终端")
-            .map_err(|e| e.to_string())?;
-        TerminalContext {
-            hermes_home: inner.hermes_home.clone(),
-            hermes_home_base: inner.hermes_home_base.clone(),
-            profile: inner.current_profile.clone(),
-            api_base_url: inner.api_base_url.clone(),
-        }
-    };
+    let context = resolve_terminal_context(&state, "本机终端", input.profile.as_deref())?;
 
     tauri::async_runtime::spawn_blocking(move || terminal_start_impl(app, context, input))
         .await
@@ -250,20 +283,7 @@ pub async fn terminal_open_external(
     state: State<'_, AppState>,
     input: TerminalOpenExternalInput,
 ) -> Result<TerminalOpenExternalResult, String> {
-    let context = {
-        let inner = state
-            .inner
-            .lock()
-            .map_err(|e| crate::error::AppError::from(e).to_string())?;
-        crate::connection::require_local_filesystem(inner.connection_mode, "本机外部终端")
-            .map_err(|e| e.to_string())?;
-        TerminalContext {
-            hermes_home: inner.hermes_home.clone(),
-            hermes_home_base: inner.hermes_home_base.clone(),
-            profile: inner.current_profile.clone(),
-            api_base_url: inner.api_base_url.clone(),
-        }
-    };
+    let context = resolve_terminal_context(&state, "本机外部终端", input.profile.as_deref())?;
 
     tauri::async_runtime::spawn_blocking(move || external::open(context, input))
         .await
@@ -1284,5 +1304,63 @@ mod tests {
             .to_string();
         assert_eq!(env_vars.get("PATH"), Some(&expected));
         assert!(!env_vars.contains_key("HERMES_MANAGED_RUNTIME"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn resolve_terminal_context_respects_explicit_owner_profile_and_rejects_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().to_string_lossy().to_string();
+        let master = dir.path().join("profiles").join("master");
+        let work = dir.path().join("profiles").join("work");
+        fs::create_dir_all(&master).unwrap();
+        fs::create_dir_all(&work).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.hermes_home_base = base.clone();
+            inner.hermes_home = master.to_string_lossy().to_string();
+            inner.current_profile = "master".to_string();
+            inner.api_base_url = "http://127.0.0.1:9120".to_string();
+        }
+
+        // Omitted profile falls back to active profile ("master").
+        let fallback = resolve_terminal_context(&state, "本机终端", None).unwrap();
+        assert_eq!(fallback.profile, "master");
+        assert_eq!(fallback.hermes_home, master.to_string_lossy());
+
+        // Explicit default profile resolves root hermes_home and HERMES_PROFILE=default.
+        let default_ctx = resolve_terminal_context(&state, "本机终端", Some("default")).unwrap();
+        assert_eq!(default_ctx.profile, "default");
+        assert_eq!(default_ctx.hermes_home, base);
+        let default_env = build_terminal_env(&default_ctx, None, "/bin/zsh").unwrap();
+        assert_eq!(
+            default_env.get("HERMES_PROFILE").map(String::as_str),
+            Some("default")
+        );
+        assert_eq!(
+            default_env.get("HERMES_HOME").map(String::as_str),
+            Some(base.as_str())
+        );
+
+        // Explicit sibling named profile resolves profiles/<name>.
+        let work_ctx = resolve_terminal_context(&state, "本机外部终端", Some("work")).unwrap();
+        assert_eq!(work_ctx.profile, "work");
+        assert_eq!(work_ctx.hermes_home, work.to_string_lossy());
+        let work_env = build_terminal_env(&work_ctx, None, "/bin/zsh").unwrap();
+        assert_eq!(
+            work_env.get("HERMES_PROFILE").map(String::as_str),
+            Some("work")
+        );
+        assert_eq!(
+            work_env.get("HERMES_HOME").map(String::as_str),
+            Some(work.to_string_lossy().as_ref())
+        );
+
+        // Traversal or nonexistent profile fails closed.
+        assert!(resolve_terminal_context(&state, "本机终端", Some("../escape")).is_err());
+        assert!(resolve_terminal_context(&state, "本机终端", Some("ghost")).is_err());
     }
 }

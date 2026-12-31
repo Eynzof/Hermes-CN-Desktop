@@ -17,6 +17,7 @@ import { useFeatureEnabled } from "@/hooks/use-feature-enabled";
 import { useWorkbenchFrozenLists } from "@/hooks/use-hover-frozen-order";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useProfileDisplayResolver } from "@/hooks/use-profile-display";
+import { DEFAULT_PROFILE_SLUG } from "@/lib/profile-display";
 import {
   useAllProfilesSessions, useArchiveSession, useDeleteSessions, useUnarchiveSession,
 } from "@/hooks/use-sessions";
@@ -582,12 +583,24 @@ export function WorkbenchSidebar({
     [profile, unarchiveSession.mutate],
   );
 
+  const hasMultipleProfiles = useMemo(() => {
+    const slugs = new Set<string>([DEFAULT_PROFILE_SLUG]);
+    if (profile) slugs.add(profile);
+    for (const bot of profileDisplay.bots) {
+      const slug = bot.profile?.trim() || bot.name?.trim();
+      if (slug) slugs.add(slug);
+    }
+    for (const sess of mergedSessions) slugs.add(ownerOf(sess));
+    return slugs.size >= 2;
+  }, [mergedSessions, ownerOf, profile, profileDisplay.bots]);
+
   const renderRow = (sess: SessionSummary, opts: RenderRowOptions = {}) => {
     const visualState = visualStateOf(sess);
     const owner = ownerOf(sess);
     const botAgent = botAgentBySessionId.get(sess.id);
-    const crossProfile = owner !== profile;
-    const ownerDisplay = crossProfile ? profileDisplay.resolve(owner) : null;
+    const showNonDefaultProfile =
+      hasMultipleProfiles && !botAgent && owner !== DEFAULT_PROFILE_SLUG;
+    const ownerDisplay = showNonDefaultProfile ? profileDisplay.resolve(owner) : null;
     const isActive = isSessionActiveStatus(visualState.status);
     return (
       <WorkbenchSessionRow
@@ -600,7 +613,8 @@ export function WorkbenchSidebar({
         folderName={folderNameOf(sess)}
         groupedUnderFolder={opts.groupedUnderFolder}
         profileLabel={ownerDisplay?.label}
-        profileSlug={crossProfile ? owner : undefined}
+        profileSlug={showNonDefaultProfile ? owner : undefined}
+        profileAvatarAgent={ownerDisplay?.avatarAgent}
         botAgent={botAgent}
         pinned={isSessionPinned(sess.id, owner, pinnedSessionIds)}
         unread={isSessionUnread(sess)}

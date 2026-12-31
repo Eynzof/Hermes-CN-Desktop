@@ -141,7 +141,7 @@ pub async fn ui_store_record_turn_stats(
     state: State<'_, AppState>,
     input: UiTurnStats,
 ) -> AppResult<bool> {
-    let home = hermes_home(&state)?;
+    let home = resolve_kv_home(&state, input.profile.as_deref())?;
     run_blocking(move || {
         ui_store::record_turn_stats(&home, input)?;
         Ok(true)
@@ -154,7 +154,7 @@ pub async fn ui_store_get_turn_stats(
     state: State<'_, AppState>,
     input: UiTurnStatsQuery,
 ) -> AppResult<Vec<UiTurnStats>> {
-    let home = hermes_home(&state)?;
+    let home = resolve_kv_home(&state, input.profile.as_deref())?;
     run_blocking(move || ui_store::get_turn_stats(&home, &input.session_id)).await
 }
 
@@ -170,7 +170,7 @@ pub async fn ui_store_get_turn_stats_window(
         })
         .await;
     }
-    let home = hermes_home(&state)?;
+    let home = resolve_kv_home(&state, input.profile.as_deref())?;
     run_blocking(move || {
         ui_store::get_turn_stats_between(&home, input.since_ms, input.until_ms, input.limit)
     })
@@ -270,5 +270,62 @@ mod tests {
         assert_eq!(home_base.as_deref(), Some(base.as_str()));
         assert_eq!(profile, "beta");
         assert_eq!(gen, 10);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn turn_stats_resolve_explicit_owner_profile_db_instead_of_active_profile() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().to_string_lossy().to_string();
+        let master = dir.path().join("profiles").join("master");
+        std::fs::create_dir_all(&master).unwrap();
+
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home_base = base.clone();
+            inner.hermes_home = master.to_string_lossy().to_string();
+            inner.current_profile = "master".to_string();
+        }
+
+        // Write turn stats for a default-profile session while active profile is "master".
+        let default_stat = UiTurnStats {
+            id: "sess-1:turn-1".to_string(),
+            session_id: "sess-1".to_string(),
+            profile: Some("default".to_string()),
+            tokens_total: Some(420),
+            ..Default::default()
+        };
+        let target_home = resolve_kv_home(&state, default_stat.profile.as_deref()).unwrap();
+        assert_eq!(target_home, base);
+        ui_store::record_turn_stats(&target_home, default_stat).unwrap();
+
+        // Reading with explicit profile="default" finds it; active ("master") DB stays unpolluted.
+        let default_query = UiTurnStatsQuery {
+            session_id: "sess-1".to_string(),
+            profile: Some("default".to_string()),
+        };
+        let default_rows = ui_store::get_turn_stats(
+            &resolve_kv_home(&state, default_query.profile.as_deref()).unwrap(),
+            &default_query.session_id,
+        )
+        .unwrap();
+        assert_eq!(default_rows.len(), 1);
+        assert_eq!(default_rows[0].tokens_total, Some(420));
+
+        let active_query = UiTurnStatsQuery {
+            session_id: "sess-1".to_string(),
+            profile: None,
+        };
+        let active_rows = ui_store::get_turn_stats(
+            &resolve_kv_home(&state, active_query.profile.as_deref()).unwrap(),
+            &active_query.session_id,
+        )
+        .unwrap();
+        assert!(active_rows.is_empty());
+
+        // Invalid/nonexistent profile fails closed.
+        assert!(resolve_kv_home(&state, Some("../escape")).is_err());
+        assert!(resolve_kv_home(&state, Some("ghost")).is_err());
     }
 }

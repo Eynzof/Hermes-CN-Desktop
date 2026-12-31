@@ -30,7 +30,14 @@ const openWorkspacePathSpy = vi.fn(async () => ({
   body: "",
 }));
 let startSeq = 1;
+const openExternalSpy = vi.fn(async (_input?: unknown) => ({
+  ok: true,
+  terminal: "Terminal",
+  cwd: "/Users/test/runtime/hermes-home",
+  command: "zsh",
+}));
 let mountedIds: Array<string | null | undefined> = [];
+let mountedProfiles: Array<string | undefined> = [];
 let mockAttachPayload: Partial<{
   hermesHome: string | null;
   hermesBin: string | null;
@@ -60,12 +67,7 @@ vi.mock("@/lib/terminal-bridge", () => ({
       closeSpy(...args);
       return Promise.resolve(true);
     },
-    openExternal: vi.fn(async () => ({
-      ok: true,
-      terminal: "Terminal",
-      cwd: "/Users/test/runtime/hermes-home",
-      command: "zsh",
-    })),
+    openExternal: (input?: unknown) => openExternalSpy(input),
   },
   writeTerminalClipboardText: vi.fn(async () => true),
 }));
@@ -73,10 +75,11 @@ vi.mock("@/lib/terminal-bridge", () => ({
 vi.mock("./embedded-terminal", () => ({
   EmbeddedTerminal: forwardRef<EmbeddedTerminalHandle, EmbeddedTerminalProps>(
     function MockEmbeddedTerminal(
-      { onSession, onAttached, onStatusChange, existingTerminalId },
+      { onSession, onAttached, onStatusChange, existingTerminalId, profile },
       ref,
     ) {
       mountedIds.push(existingTerminalId);
+      mountedProfiles.push(profile);
       const assignedId = existingTerminalId ?? `term-mock-${startSeq++}`;
       useEffect(() => {
         onStatusChange?.("ready");
@@ -95,7 +98,7 @@ vi.mock("./embedded-terminal", () => ({
             terminalId: assignedId,
             cwd: "/Users/test/runtime/hermes-home",
             shell: "/bin/zsh",
-            profile: "default",
+            profile: profile ?? "default",
             hermesHome: "/Users/test/runtime/hermes-home",
             hermesBin: "/Users/test/runtime/desktop-bin/hermes",
             hermesReady: true,
@@ -134,6 +137,8 @@ beforeEach(() => {
   openWorkspacePathSpy.mockClear();
   startSeq = 1;
   mountedIds = [];
+  mountedProfiles = [];
+  openExternalSpy.mockClear();
   mockAttachPayload = null;
   window.hermesDesktop = {
     ...(window.hermesDesktop ?? {}),
@@ -442,5 +447,25 @@ describe("TerminalWorkspace unified /console & right-rail surface (V2.1)", () =>
     expect(css).not.toMatch(/\.dock\[data-mode="maximized"\]/);
     expect(css).not.toMatch(/\.resizeHandle\b/);
     expect(css).not.toMatch(/\.dock\[data-resizing="true"\]/);
+  });
+
+  it("H320 Item 2: rail TerminalWorkspace forwards explicit ownerProfile to EmbeddedTerminal and openExternal", async () => {
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter>
+          <TerminalWorkspace variant="rail" profile="work" />
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => expect(mountedProfiles).toContain("work"));
+    expect(screen.queryByTestId("terminal-profile-mismatch-banner")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("terminal-external-btn"));
+    await waitFor(() => expect(openExternalSpy).toHaveBeenCalled());
+    expect(openExternalSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ purpose: "shell", profile: "work" }),
+    );
   });
 });

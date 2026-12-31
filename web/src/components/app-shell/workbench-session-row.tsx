@@ -11,7 +11,7 @@ import {
   resolveModelBrand,
 } from "@hermes/icons";
 import type { SessionSummary } from "@hermes/protocol";
-import { AgentAvatar } from "@/components/bots/agent-avatar";
+import { AgentAvatar, type AvatarAgent } from "@/components/bots/agent-avatar";
 import type { BlobMotionState } from "@/components/bots/blob-avatar";
 import type { Agent } from "@/lib/bots/roster";
 import { formatMoaPresetLabel, isMoaSession } from "@/lib/moa-display";
@@ -45,9 +45,10 @@ export interface WorkbenchSessionRowProps {
   folderName?: string;
   /** When true, the row sits under a collapsible folder header so folderName stays sr-only. */
   groupedUnderFolder?: boolean;
-  /** Cross-profile tag: localized display label & underlying slug. */
+  /** Non-default profile tag: localized display label, underlying slug, and optional avatar. */
   profileLabel?: string;
   profileSlug?: string;
+  profileAvatarAgent?: AvatarAgent;
   /** When this row represents a Bot canonical chat, display its avatar, label and「常驻」badge. */
   botAgent?: Agent;
   pinned: boolean;
@@ -85,6 +86,7 @@ function WorkbenchSessionRowInner({
   groupedUnderFolder = false,
   profileLabel,
   profileSlug,
+  profileAvatarAgent,
   botAgent,
   pinned,
   unread = false,
@@ -134,7 +136,7 @@ function WorkbenchSessionRowInner({
 
   const hasVisibleFolder = Boolean(folderName && !groupedUnderFolder);
   const showProfileTag = Boolean(!botAgent && profileLabel);
-  const hasRestTopMeta = Boolean(hasVisibleFolder || showProfileTag || botAgent);
+  const hasRestTopMeta = Boolean(hasVisibleFolder || botAgent);
   const showQuickUnarchive = Boolean(session.archived && onUnarchive && !actionsDisabled);
   const showQuickArchive = Boolean(
     !session.archived && allowQuickArchive && onQuickArchive && !actionsDisabled,
@@ -347,6 +349,23 @@ function WorkbenchSessionRowInner({
     </div>
   );
 
+  const renderProfileTag = (hideOnHover: boolean) =>
+    showProfileTag ? (
+      <span
+        className={r.profileTag}
+        data-profile-badge="true"
+        data-hide-on-hover={hideOnHover ? "true" : undefined}
+        title={profileTitle}
+      >
+        {profileAvatarAgent ? (
+          <span className={r.profileTagAvatar} data-profile-badge-avatar="true" aria-hidden="true">
+            <AgentAvatar agent={profileAvatarAgent} size={12} tier="static" state="idle" />
+          </span>
+        ) : null}
+        <span className={r.profileTagText}>{profileLabel}</span>
+      </span>
+    ) : null;
+
   const renderBrandSlot = (hideOnHover: boolean) =>
     session.model ? (
       <span
@@ -528,15 +547,9 @@ function WorkbenchSessionRowInner({
               >
                 <span className={r.botTagText}>常驻</span>
               </span>
-            ) : showProfileTag ? (
-              <span
-                className={r.profileTag}
-                data-hide-on-hover={hasTopActions ? "true" : undefined}
-                title={profileTitle}
-              >
-                {profileLabel}
-              </span>
-            ) : null}
+            ) : (
+              renderProfileTag(hasTopActions)
+            )}
             {renderBrandSlot(hasTopActions)}
             {hasTopActions ? renderTopActions() : null}
           </div>
@@ -615,10 +628,6 @@ function WorkbenchSessionRowInner({
                 >
                   <span className={r.botTagText}>常驻</span>
                 </span>
-              ) : showProfileTag ? (
-                <span className={r.profileTag} title={profileTitle}>
-                  {profileLabel}
-                </span>
               ) : null}
             </span>
           ) : null}
@@ -630,7 +639,7 @@ function WorkbenchSessionRowInner({
           {hasTopActions ? renderTopActions() : null}
         </div>
 
-        {/* Row 2: Non-clickable semantic status icon + summary + clean model brand icon */}
+        {/* Row 2: Non-clickable semantic status icon + summary + non-default profile badge + model icon */}
         <div className={r.bottomLine}>
           <div className={r.bottomLeft}>
             <WorkbenchSessionStatusIcon
@@ -647,6 +656,7 @@ function WorkbenchSessionRowInner({
           </div>
 
           <div className={r.bottomRight}>
+            {renderProfileTag(false)}
             <SessionRosterBadge badge={subagentBadge} />
             {renderBrandSlot(false)}
           </div>
@@ -747,6 +757,11 @@ function areWorkbenchSessionRowPropsEqual(
     prev.groupedUnderFolder === next.groupedUnderFolder &&
     prev.profileLabel === next.profileLabel &&
     prev.profileSlug === next.profileSlug &&
+    prev.profileAvatarAgent?.name === next.profileAvatarAgent?.name &&
+    prev.profileAvatarAgent?.label === next.profileAvatarAgent?.label &&
+    prev.profileAvatarAgent?.hasAvatar === next.profileAvatarAgent?.hasAvatar &&
+    prev.profileAvatarAgent?.blob === next.profileAvatarAgent?.blob &&
+    prev.profileAvatarAgent?.avatarDataUrl === next.profileAvatarAgent?.avatarDataUrl &&
     prev.botAgent === next.botAgent &&
     prev.pinned === next.pinned &&
     prev.unread === next.unread &&

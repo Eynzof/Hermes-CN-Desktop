@@ -21,10 +21,10 @@ const FILE_LABELS: Record<LogFileOption, string> = {
 // filter/classify helpers from lib/logs-viewer with local state, so it doesn't
 // touch the detail URL. The standalone /logs route remains the full-featured
 // viewer (level/component filters, export, redaction).
-export function LogsTab() {
+export function LogsTab({ profile }: { profile?: string | null } = {}) {
   const [file, setFile] = useState<LogFileOption>(DEFAULT_LOGS_QUERY.file);
   const [search, setSearch] = useState("");
-  const logs = useLogs(file, DEFAULT_LOGS_QUERY.lines);
+  const logs = useLogs(file, DEFAULT_LOGS_QUERY.lines, undefined, undefined, { profile });
   const viewportRef = useRef<HTMLDivElement>(null);
 
   const rawLines = logs.data?.lines ?? [];

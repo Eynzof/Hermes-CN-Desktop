@@ -76,6 +76,7 @@ const LazyCodeEditor = lazy(() =>
 
 interface FilePreviewTabProps {
   sessionId: string;
+  ownerProfile?: string;
   workspaceRoot: string;
   filePath: string | null;
   onSelectFile: (path: string | null) => void;
@@ -99,9 +100,15 @@ const BROWSER_MIN_HEIGHT = 72;
 const BROWSER_MIN_BOTTOM = 120;
 const SPLITTER_HEIGHT = 8;
 
-export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFile }: FilePreviewTabProps) {
+export function FilePreviewTab({
+  sessionId,
+  ownerProfile,
+  workspaceRoot,
+  filePath,
+  onSelectFile,
+}: FilePreviewTabProps) {
   const generation = useProfileSwitchGeneration();
-  const profile = sessionProfileOf(sessionId) ?? launchProfile();
+  const profile = ownerProfile?.trim() || sessionProfileOf(sessionId) || launchProfile();
   const persistentId = resolvePersistentSessionId(sessionId) ?? sessionId;
   const [dir, setDir] = useState(workspaceRoot);
   // Switching to another file resets the editor and would silently drop an
@@ -124,7 +131,7 @@ export function FilePreviewTab({ sessionId, workspaceRoot, filePath, onSelectFil
     setDir(workspaceRoot);
   }, [workspaceRoot]);
 
-  const list = useFsList(dir, { enabled: Boolean(dir) });
+  const list = useFsList(dir, { enabled: Boolean(dir), profile });
   const entryActions = useFileEntryActions({ workspaceRoot });
   const entries = useMemo(() => {
     const items = list.data?.entries ?? [];

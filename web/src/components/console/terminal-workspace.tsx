@@ -49,6 +49,8 @@ export interface TerminalWorkspaceProps {
   variant: "console" | "rail";
   /** Optional fallback workspace/home path from `/api/status` or active chat workspace. */
   fallbackHomePath?: string | null;
+  /** Optional explicit owner profile (e.g. session preview rail). Defaults to activeProfile. */
+  profile?: string;
 }
 
 function readIsWideViewport(): boolean {
@@ -59,9 +61,11 @@ function readIsWideViewport(): boolean {
 export default function TerminalWorkspace({
   variant,
   fallbackHomePath = null,
+  profile,
 }: TerminalWorkspaceProps) {
   const store = useStore();
   const activeProfile = useActiveProfileName();
+  const targetProfile = profile?.trim() || activeProfile;
   const { config: themeConfig } = useTheme();
 
   const discoveryState = useAtomValue(terminalDiscoveryStateAtom);
@@ -151,19 +155,19 @@ export default function TerminalWorkspace({
   // 2. Ensure at least one default shell tab exists once discovery settles.
   useEffect(() => {
     if (discoveryState !== "done" || pendingLaunch || tabs.length > 0) return;
-    const initial = createTabFromPurpose("shell", activeProfile);
+    const initial = createTabFromPurpose("shell", targetProfile);
     setTabs((prev) => (prev.length > 0 ? prev : [initial]));
     setActiveTabId((prev) => prev ?? initial.id);
-  }, [activeProfile, discoveryState, pendingLaunch, setActiveTabId, setTabs, tabs.length]);
+  }, [discoveryState, pendingLaunch, setActiveTabId, setTabs, tabs.length, targetProfile]);
 
   // 3. Handle deep-link launch requests (e.g. `/console?run=gateway-setup`).
   useEffect(() => {
     if (!pendingLaunch) return;
     setPendingLaunch(null);
-    const nextTab = createTabFromPurpose(pendingLaunch.purpose, activeProfile);
+    const nextTab = createTabFromPurpose(pendingLaunch.purpose, targetProfile);
     setTabs((prev) => [...prev, nextTab]);
     setActiveTabId(nextTab.id);
-  }, [activeProfile, pendingLaunch, setActiveTabId, setPendingLaunch, setTabs]);
+  }, [pendingLaunch, setActiveTabId, setPendingLaunch, setTabs, targetProfile]);
 
   // Re-fit active terminal when command sidebar toggles or active tab switches.
   useEffect(() => {
@@ -208,12 +212,12 @@ export default function TerminalWorkspace({
 
   const createNewTab = useCallback(
     (purpose: TerminalPurpose = "shell") => {
-      const next = createTabFromPurpose(purpose, activeProfile);
+      const next = createTabFromPurpose(purpose, targetProfile);
       setTabs((prev) => [...prev, next]);
       setActiveTabId(next.id);
       setBannerNotice(null);
     },
-    [activeProfile, setActiveTabId, setTabs],
+    [setActiveTabId, setTabs, targetProfile],
   );
 
   const closeTab = useCallback(
@@ -229,7 +233,7 @@ export default function TerminalWorkspace({
 
       const remaining = tabs.filter((item) => item.id !== tabId);
       if (remaining.length === 0) {
-        const fresh = createTabFromPurpose("shell", activeProfile);
+        const fresh = createTabFromPurpose("shell", targetProfile);
         setTabs([fresh]);
         setActiveTabId(fresh.id);
         return;
@@ -242,7 +246,7 @@ export default function TerminalWorkspace({
         setActiveTabId(fallback.id);
       }
     },
-    [activeProfile, activeTabId, setActiveTabId, setTabs, tabs],
+    [activeTabId, setActiveTabId, setTabs, tabs, targetProfile],
   );
 
   const restartTab = useCallback(
@@ -266,19 +270,24 @@ export default function TerminalWorkspace({
         exitCode: null,
         truncated: false,
         error: null,
-        profile: activeProfile,
+        profile: targetProfile,
         generation: prev.generation + 1,
       }));
     },
-    [activeProfile, tabs, updateTab],
+    [tabs, targetProfile, updateTab],
   );
 
   const openExternal = useCallback(
     (tab?: TerminalTabState | null) => {
       if (!terminalBridge.isSupported()) return;
       setBannerNotice(null);
+      const externalProfile = tab?.profile || targetProfile;
       void terminalBridge
-        .openExternal({ purpose: "shell", cwd: tab?.cwd ?? undefined })
+        .openExternal({
+          purpose: "shell",
+          cwd: tab?.cwd ?? undefined,
+          ...(externalProfile ? { profile: externalProfile } : {}),
+        })
         .then((result) => {
           recordFeatureUsed("pe_console");
           showToast(`已在系统终端（${result.terminal}）打开`);
@@ -290,7 +299,7 @@ export default function TerminalWorkspace({
           });
         });
     },
-    [showToast],
+    [showToast, targetProfile],
   );
 
   const handleInsertCommand = useCallback(
@@ -338,8 +347,8 @@ export default function TerminalWorkspace({
 
   const showProfileMismatch =
     Boolean(activeTab?.profile) &&
-    Boolean(activeProfile) &&
-    activeTab?.profile !== activeProfile;
+    Boolean(targetProfile) &&
+    activeTab?.profile !== targetProfile;
   const isActiveTabReady = activeTab?.status === "ready";
   const resolvedHomePath = activeTab?.hermesHome || fallbackHomePath || null;
 
@@ -356,7 +365,7 @@ export default function TerminalWorkspace({
           <TerminalTabStrip
             tabs={tabs}
             activeTabId={activeTab?.id ?? null}
-            activeProfile={activeProfile}
+            activeProfile={targetProfile}
             onSelectTab={setActiveTabId}
             onCloseTab={closeTab}
             onRenameTab={renameTab}
@@ -549,14 +558,16 @@ export default function TerminalWorkspace({
           data-testid="terminal-profile-mismatch-banner"
         >
           <span>
-            当前标签运行在档案「{activeTab?.profile}」，当前应用已切换至「{activeProfile}」。
+            {profile?.trim()
+              ? `当前标签运行在档案「${activeTab?.profile}」，此对话属于档案「${targetProfile}」。`
+              : `当前标签运行在档案「${activeTab?.profile}」，当前应用已切换至「${targetProfile}」。`}
           </span>
           <button
             type="button"
             className={s.noticeAction}
             onClick={() => createNewTab("shell")}
           >
-            在当前档案新建标签
+            {profile?.trim() ? "在该档案新建标签" : "在当前档案新建标签"}
           </button>
         </div>
       ) : null}
@@ -625,6 +636,7 @@ export default function TerminalWorkspace({
                     }
                   }}
                   purpose={tab.purpose}
+                  profile={tab.profile ?? targetProfile}
                   existingTerminalId={tab.terminalId ?? tab.attachTerminalId}
                   active={isTabActive}
                   tabCount={tabs.length}
