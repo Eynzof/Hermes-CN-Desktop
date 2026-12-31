@@ -278,7 +278,9 @@ describe("Graph memory atomic switch, durable rollback, authority lock & dynamic
     expect(
       memoryProvidersForKernel("0.23.6", ["openviking", "hindsight", "wander_memory_core"]),
     ).toEqual(["openviking", "wander_memory_core"]);
-    expect(getMemoryBackendMeta("wander_memory_core").label).toBe("个人记忆星图");
+    expect(getMemoryBackendMeta("wander_memory_core").label).toBe(
+      "个人记忆星图（Wander Memory）",
+    );
   });
 
   it("computes availability and renders takeover banner with star-map jump and durable 1-click restore", async () => {

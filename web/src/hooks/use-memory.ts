@@ -354,6 +354,7 @@ export function useMemoryProviderConfig(provider: VisibleMemoryProvider, enabled
     ),
     enabled,
     staleTime: 15_000,
+    retry: (failureCount, error) => !isRouteUnsupportedError(error) && failureCount < 2,
   });
 }
 
@@ -368,6 +369,7 @@ export function useMemoryProviderStatus(provider: VisibleMemoryProvider, enabled
     ),
     enabled,
     staleTime: 10_000,
+    retry: (failureCount, error) => !isRouteUnsupportedError(error) && failureCount < 2,
     refetchInterval: enabled ? 30_000 : false,
     refetchOnWindowFocus: true,
   });

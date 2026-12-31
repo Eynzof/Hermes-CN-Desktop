@@ -5,9 +5,10 @@ import s from "./top-bar.module.css";
 export interface TopBarProps {
   title?: ReactNode;
   sub?: ReactNode;
+  actions?: ReactNode;
 }
 
-export function TopBar({ title, sub }: TopBarProps) {
+export function TopBar({ title, sub, actions }: TopBarProps) {
   const titleTooltip = typeof title === "string" ? title : undefined;
   const subTooltip = typeof sub === "string" ? sub : undefined;
   return (
@@ -25,6 +26,7 @@ export function TopBar({ title, sub }: TopBarProps) {
             </span>
           )}
         </div>
+        {actions ? <div className={s.actions}>{actions}</div> : null}
       </div>
     </div>
   );

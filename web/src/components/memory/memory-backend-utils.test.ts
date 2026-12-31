@@ -3,6 +3,7 @@ import type { MemoryProviderRuntimeStatusResponse } from "@hermes/protocol";
 import {
   compactHealthDetail,
   formatMemoryDetailValue,
+  getMemoryBackendMeta,
   humanizeKey,
   humanizeMemoryDetailKey,
   isMemoryFieldVisible,
@@ -38,6 +39,12 @@ function status(overrides: Partial<MemoryProviderRuntimeStatusResponse> = {}): M
 }
 
 describe("memory backend UI state", () => {
+  it("exposes 个人记忆星图（Wander Memory） label for wander_memory_core", () => {
+    expect(getMemoryBackendMeta("wander_memory_core").label).toBe(
+      "个人记忆星图（Wander Memory）",
+    );
+  });
+
   it("maps all runtime combinations to the locked product labels", () => {
     expect(memoryBackendState(undefined).label).toBe("未配置");
     expect(memoryBackendState(status({ reachable: false, healthy: false })).label).toBe("已保存但离线");

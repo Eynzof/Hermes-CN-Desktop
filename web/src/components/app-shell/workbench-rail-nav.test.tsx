@@ -16,6 +16,8 @@ import type {
 import type { Transform } from "@dnd-kit/utilities";
 import { groupRoomsSnapshotAtom, groupRoomSummariesAtom } from "@/stores/group-chat-ui";
 import {
+  RAIL_NAV_CONFIG_STORAGE_KEY,
+  RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS,
   __resetRailNavOrderForTests,
   pinRailShortcut,
   unpinRailShortcut,
@@ -166,7 +168,7 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(onSelectRailView.mock.calls.map(([view]) => view)).toEqual(["chats", "agents", "groups"]);
   });
 
-  it("renders Scheme A default order (对话→智能体→群聊→产物库→看板 | 模型→技能→消息→档案→MCP | 配置→高级), hides 知识库, and removes permanent 重启 button", () => {
+  it("renders 3-zone default order with 记忆星图 between 产物库 and 看板, two dividers, and removes retired 重启 button", () => {
     railState.pendingMemoryCount = 4;
     const { container } = renderRail("/");
 
@@ -178,6 +180,7 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       "智能体",
       "群聊",
       "产物库",
+      "记忆星图",
       "看板",
       "模型",
       "技能",
@@ -188,6 +191,9 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       "高级",
     ]);
 
+    const wikiBtn = screen.getByRole("button", { name: "记忆星图" });
+    expect(wikiBtn.getAttribute("title")).toBe("记忆星图（Wander Memory）");
+
     // Hidden coming-soon 知识库 & retired bottom-left 重启 button are completely absent
     expect(screen.queryByRole("button", { name: /知识库/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "重启网关" })).toBeNull();
@@ -196,7 +202,11 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
 
     // Two clean dividers separating Workbench / Shortcuts / System
     const nav = screen.getByRole("navigation", { name: "主导航" });
-    expect(nav.querySelectorAll('[class*="railGroupDivider"]')).toHaveLength(2);
+    expect(nav.querySelectorAll('[data-testid="rail-group-divider"]')).toHaveLength(2);
+
+    // Clicking 记忆星图 navigates to /knowledge
+    fireEvent.click(wikiBtn);
+    expect(screen.getByTestId("location").textContent).toBe("/knowledge");
 
     // Pending memory badge sits on 配置 by default
     expect(screen.getByTestId("nav-memory-pending-badge").textContent).toBe("4");
@@ -287,38 +297,107 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(screen.getByRole("button", { name: "高级" }).getAttribute("title")).toContain("消息网关状态异常");
   });
 
-  it("supports vertical DnD sorting, shortcut unpin via right-click, and reset to default navigation", () => {
+  it("restricts DnD sorting to the middle shortcut zone, auto-heals legacy mixed orders, collapses to one divider when empty, and supports unpin/reset", () => {
+    // Seed a legacy mixed order where 档案 was dragged between 配置 and 高级.
+    window.localStorage.setItem(
+      RAIL_NAV_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        version: 2,
+        order: [
+          "chats",
+          "agents",
+          "groups",
+          "artifacts",
+          "kanban",
+          "shortcut:models",
+          "shortcut:skills",
+          "shortcut:im",
+          "shortcut:mcp",
+          "config",
+          "shortcut:profiles",
+          "advanced",
+        ],
+        pinned: ["models", "skills", "im", "mcp", "profiles"],
+      }),
+    );
+
     const { container } = renderRail("/");
 
+    const itemIds = () =>
+      Array.from(container.querySelectorAll("[data-rail-item]")).map((el) =>
+        el.getAttribute("data-rail-item"),
+      );
+
+    // Auto-healed back into 3 clean zones with 2 dividers.
+    expect(itemIds()).toEqual([
+      "chats",
+      "agents",
+      "groups",
+      "artifacts",
+      "knowledge",
+      "kanban",
+      "shortcut:models",
+      "shortcut:skills",
+      "shortcut:im",
+      "shortcut:mcp",
+      "shortcut:profiles",
+      "config",
+      "advanced",
+    ]);
+    expect(screen.getAllByTestId("rail-group-divider")).toHaveLength(2);
+
+    // Cross-zone drag attempts (top/bottom or shortcut->core) are ignored.
     act(() => {
       railState.lastDndOnDragEnd?.({
         active: { id: "config" },
         over: { id: "agents" },
       } as unknown as DragEndEvent);
+      railState.lastDndOnDragEnd?.({
+        active: { id: "shortcut:models" },
+        over: { id: "config" },
+      } as unknown as DragEndEvent);
     });
+    expect(itemIds().slice(0, 6)).toEqual([
+      "chats",
+      "agents",
+      "groups",
+      "artifacts",
+      "knowledge",
+      "kanban",
+    ]);
+    expect(itemIds().slice(-2)).toEqual(["config", "advanced"]);
 
-    const ordered = Array.from(container.querySelectorAll("[data-rail-item]")).map((el) =>
-      el.getAttribute("data-rail-item"),
-    );
-    expect(ordered.slice(0, 3)).toEqual(["chats", "config", "agents"]);
+    // Dragging inside the middle shortcut zone reorders only shortcuts.
+    act(() => {
+      railState.lastDndOnDragEnd?.({
+        active: { id: "shortcut:profiles" },
+        over: { id: "shortcut:models" },
+      } as unknown as DragEndEvent);
+    });
+    expect(itemIds().slice(6, 11)).toEqual([
+      "shortcut:profiles",
+      "shortcut:models",
+      "shortcut:skills",
+      "shortcut:im",
+      "shortcut:mcp",
+    ]);
 
     // Right-click a pinned shortcut offers both "从主栏取消固定" and "恢复默认导航"
     fireEvent.contextMenu(screen.getByRole("button", { name: "模型" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "从主栏取消固定" }));
     expect(screen.queryByRole("button", { name: "模型" })).toBeNull();
 
-    // Right-click any item and click "恢复默认导航" restores default order & pinned shortcuts
+    // Right-clicking core top/bottom items does NOT offer unpin, but keeps reset enabled.
     fireEvent.contextMenu(screen.getByRole("button", { name: "配置" }));
+    expect(screen.queryByRole("menuitem", { name: "从主栏取消固定" })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "恢复默认导航" }));
 
-    const restored = Array.from(container.querySelectorAll("[data-rail-item]")).map((el) =>
-      el.getAttribute("data-rail-item"),
-    );
-    expect(restored).toEqual([
+    expect(itemIds()).toEqual([
       "chats",
       "agents",
       "groups",
       "artifacts",
+      "knowledge",
       "kanban",
       "shortcut:models",
       "shortcut:skills",
@@ -328,6 +407,14 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
       "config",
       "advanced",
     ]);
+
+    // Unpinning every middle shortcut keeps exactly 1 divider between top workbench and bottom system.
+    act(() => {
+      for (const id of RAIL_NAV_DEFAULT_PINNED_SHORTCUT_IDS) {
+        unpinRailShortcut(id);
+      }
+    });
+    expect(screen.getAllByTestId("rail-group-divider")).toHaveLength(1);
   });
 
   it("highlights 高级 (not 配置) when visiting /background or /security, and highlights 配置 (not 高级) on /mobile-access", () => {
@@ -372,10 +459,11 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
   });
 
-  it("highlights 配置 on /wiki and lets pinned wiki shortcut claim /wiki exclusively without memory collision", () => {
+  it("highlights 配置 on /wiki without memory collision while Level-1 记忆星图 stays dedicated to /knowledge", () => {
     const wikiView = renderRail("/wiki");
     expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
     expect(screen.getByRole("button", { name: "高级" }).getAttribute("data-active")).toBeNull();
+    expect(screen.getByRole("button", { name: "记忆星图" }).getAttribute("data-active")).toBeNull();
 
     act(() => {
       pinRailShortcut("memory");
@@ -384,22 +472,13 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
 
     act(() => {
-      pinRailShortcut("wiki");
+      unpinRailShortcut("memory");
     });
     expect(
       Array.from(wikiView.container.querySelectorAll('[data-rail-item][data-active="true"]')).map(
         (el) => el.getAttribute("data-rail-item"),
       ),
-    ).toEqual(["shortcut:wiki"]);
-    const wikiShortcutBtn = screen.getByRole("button", { name: "星图" });
-    expect(wikiShortcutBtn.getAttribute("title")).toBe("记忆星图");
-    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBeNull();
-
-    act(() => {
-      unpinRailShortcut("wiki");
-      unpinRailShortcut("memory");
-    });
-    expect(screen.getByRole("button", { name: "配置" }).getAttribute("data-active")).toBe("true");
+    ).toEqual(["config"]);
   });
 
   it("triggers one-shot icon hover animation on inactive items, suppresses on active/touch/reduced-motion/drag", () => {
@@ -459,11 +538,11 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     // Dragging clears active hover motion
     fireEvent.pointerEnter(agentsBtn, { pointerType: "mouse" });
     act(() => {
-      railState.lastDndOnDragStart?.({ active: { id: "agents" } } as unknown as DragStartEvent);
+      railState.lastDndOnDragStart?.({ active: { id: "shortcut:models" } } as unknown as DragStartEvent);
     });
     expect(agentsIcon.getAttribute("data-icon-animating")).toBeNull();
     act(() => {
-      railState.lastDndOnDragCancel?.({ active: { id: "agents" } } as unknown as DragCancelEvent);
+      railState.lastDndOnDragCancel?.({ active: { id: "shortcut:models" } } as unknown as DragCancelEvent);
     });
   });
 
@@ -477,7 +556,10 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
 
     expect(mainCss).toContain("--rail-hover-duration: 140ms;");
     expect(mainCss).toContain("color-mix(in srgb, var(--h-sidebar-fg-active) 7%, transparent)");
-    expect(mainCss).toContain("@media (max-height: 736px)");
+    expect(mainCss).toContain("@media (max-height: 756px)");
+    const shortViewportBlock =
+      mainCss.match(/@media\s*\(max-height:\s*756px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(shortViewportBlock).toContain("height: 40px;");
     expect(mainCss).not.toContain('[data-icon-anim^="shortcut:"]');
     const railPrimaryBlock = mainCss.match(/\.railPrimary\s*\{[^}]*\}/)?.[0] ?? "";
     expect(railPrimaryBlock).toContain("overflow-x: hidden;");

@@ -32,7 +32,10 @@ describe("TopBar", () => {
     const topBarBlock = css.match(/\.topBar\s*\{[^}]*\}/)?.[0] ?? "";
     const innerBlock = css.match(/\.inner\s*\{[^}]*\}/)?.[0] ?? "";
     const titleBlock = css.match(/\.title\s*\{[^}]*\}/)?.[0] ?? "";
+    const subBlock = css.match(/\.sub\s*\{[^}]*\}/)?.[0] ?? "";
     const titleGroupBlock = css.match(/\.titleGroup\s*\{[^}]*\}/)?.[0] ?? "";
+    const narrowMediaBlock =
+      css.match(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
 
     const spacing = fs.readFileSync(
       path.resolve(import.meta.dirname, "../../../../packages/shared-ui/src/tokens/spacing.css"),
@@ -43,9 +46,13 @@ describe("TopBar", () => {
     expect(innerBlock).toContain("width: 100%;");
     expect(innerBlock).not.toContain("max-width:");
     expect(innerBlock).toContain("padding-right: calc(var(--h-floating-toolbar-w, 220px) + 24px);");
+    expect(titleBlock).toContain("flex: 0 1 auto;");
     expect(titleBlock).toContain("white-space: nowrap;");
     expect(titleBlock).toContain("text-overflow: ellipsis;");
     expect(titleBlock).toContain("overflow: hidden;");
+    expect(subBlock).toContain("flex: 1 1 0%;");
+    expect(narrowMediaBlock).toContain(".sub");
+    expect(narrowMediaBlock).toContain("display: none;");
     expect(titleGroupBlock).toContain("overflow: hidden;");
     expect(titleGroupBlock).toContain("align-items: center;");
     expect(titleGroupBlock).not.toContain("align-items: baseline;");
