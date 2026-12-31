@@ -309,6 +309,29 @@ fn apply_system_resume_if_needed(
     true
 }
 
+pub(crate) fn observe_gateway_exit(
+    state: &AppState,
+    generation: u64,
+    meta: &crate::process::managed_gateway::ManagedGatewayMeta,
+) -> bool {
+    if meta.planned_exit() {
+        return true;
+    }
+    // An old child can be reaped after a mode switch or a new admission.
+    // Publish only while this probe still belongs to the active backend.
+    if let Some(code) = meta.unexpected_exit_code() {
+        if let Ok(inner) = state.inner.lock() {
+            if inner.backend_generation == generation
+                && inner.connection_mode == ConnectionMode::Managed
+                && !inner.dashboard_restart_in_flight
+            {
+                crate::state::set_runtime_exit_code(Some(code));
+            }
+        }
+    }
+    false
+}
+
 async fn recover(
     state: &AppState,
     home: &str,
@@ -409,11 +432,11 @@ pub async fn supervise_managed_dashboard(app: tauri::AppHandle) {
                 }
                 Ok(Probe::InTransition) => continue,
                 Ok(Probe::Absent) => {
+                    planned = observe_gateway_exit(&state, *generation, meta);
                     if !grace.expired(&meta.instance_id, Instant::now()) {
                         continue;
                     }
                     stability.reset();
-                    planned = meta.planned_exit();
                 }
                 Err(error) => {
                     stability.reset();

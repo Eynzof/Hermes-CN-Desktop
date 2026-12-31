@@ -628,7 +628,7 @@ async fn apply_runtime<R: tauri::Runtime>(
     };
     if let Err(error) = verified {
         // Verification and automatic rollback belong to the same update.
-        rollback_with(state, &lock, running, &preflight)
+        rollback_with(state, &lock, running, &preflight, false)
             .await
             .map_err(|e| format!("更新失败：{error}；原内核恢复失败：{e}"))?;
         return Err(format!("更新失败，已恢复原内核：{error}"));
@@ -642,7 +642,7 @@ async fn rollback_locked(
     running: bool,
 ) -> Result<(), String> {
     let preflight = LaunchEnv::acquire().map_err(|e| e.to_string())?;
-    rollback_with(state, lock, running, &preflight).await
+    rollback_with(state, lock, running, &preflight, !running).await
 }
 
 async fn rollback_with(
@@ -650,9 +650,12 @@ async fn rollback_with(
     lock: &crate::process::lifecycle::LifecycleLock,
     running: bool,
     preflight: &Arc<LaunchEnv>,
+    offline_manual: bool,
 ) -> Result<(), String> {
     preflight.validate().map_err(|e| e.to_string())?;
-    let target = preflight.stage(runtime::stage_rollback()).await?;
+    let target = preflight
+        .stage(runtime::stage_manual_rollback(offline_manual))
+        .await?;
     let result = runtime_manager::replace_runtime_with(
         state,
         lock,

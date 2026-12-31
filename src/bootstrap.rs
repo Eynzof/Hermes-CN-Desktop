@@ -156,6 +156,7 @@ async fn acquire_backend(
     resource_dir: Option<PathBuf>,
     install_bundled: bool,
 ) -> Result<ManagedBackend, String> {
+    crate::state::set_runtime_exit_code(None);
     emit_runtime_status(app, Phase::CheckingEnv, "检查数据目录和本机环境");
     // Resolve the user's real PATH (login shell / registry) before anything
     // spawns, so the backend and its MCP descendants inherit it.
@@ -297,6 +298,7 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
+    crate::state::set_runtime_exit_code(None);
     let lock = crate::process::lifecycle::LifecycleLock::acquire()
         .await
         .map_err(|e| e.to_string())?;

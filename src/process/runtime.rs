@@ -338,7 +338,7 @@ fn executable_extension() -> &'static str {
     }
 }
 
-fn runtime_binary_names() -> Vec<String> {
+pub(crate) fn runtime_binary_names() -> Vec<String> {
     let ext = executable_extension();
     vec![
         format!(
@@ -3269,24 +3269,36 @@ async fn validate_rollback_record(
     Ok(record)
 }
 
-fn manual_rollback_target(offline: bool) -> Result<RuntimeInstallRecord, String> {
+// The optional fallback is the previous installation, never another
+// attempt to start the same failed executable.
+fn manual_rollback_target(offline: bool) -> Result<(RuntimeInstallRecord, bool), String> {
     if offline {
-        if let Ok((_, target)) = verified_lkg_rollback_candidate() {
-            return Ok(target);
+        if let Ok((current, target)) = verified_lkg_rollback_candidate() {
+            let has_fallback = current
+                .previous_runtime_version
+                .as_ref()
+                .is_some_and(|previous| previous != &target.runtime_version);
+            return Ok((target, has_fallback));
         }
     }
     let result = rollback_candidate();
     result
         .installed
+        .map(|target| (target, false))
         .ok_or_else(|| result.error.unwrap_or_default())
 }
 
 pub(crate) async fn stage_rollback() -> Result<RuntimeInstallRecord, String> {
-    stage_manual_rollback(false).await
+    let (previous, _) = manual_rollback_target(false)?;
+    validate_rollback_record(previous).await
 }
 
 pub(crate) async fn stage_manual_rollback(offline: bool) -> Result<RuntimeInstallRecord, String> {
-    validate_rollback_record(manual_rollback_target(offline)?).await
+    let (target, has_fallback) = manual_rollback_target(offline)?;
+    match validate_rollback_record(target).await {
+        Err(_) if has_fallback => stage_rollback().await,
+        result => result,
+    }
 }
 
 pub(crate) async fn stage_lkg_rollback(
@@ -6662,6 +6674,84 @@ esac
         record
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial]
+    async fn review_failed_last_good_validation_falls_back_to_checked_previous() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let previous = seed_test_version_on_disk(root.path(), "1.0.3-cn.15", None);
+        fs::write(&previous.executable_path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&previous.executable_path, fs::Permissions::from_mode(0o700)).unwrap();
+        for version in ["1.0.3-cn.16", "1.0.3-cn.14"] {
+            let cached = seed_test_version_on_disk(root.path(), version, None);
+            fs::write(&cached.executable_path, "#!/bin/sh\nexit 1\n").unwrap();
+            fs::set_permissions(&cached.executable_path, fs::Permissions::from_mode(0o700))
+                .unwrap();
+            promote_current_runtime_to_lkg().unwrap().unwrap();
+            seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some("1.0.3-cn.15"));
+            assert!(stage_lkg_rollback().await.is_err());
+            assert_eq!(
+                stage_manual_rollback(true).await.unwrap().runtime_version,
+                "1.0.3-cn.15"
+            );
+        }
+        fs::write(&previous.executable_path, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(stage_manual_rollback(true).await.is_err());
+        assert_eq!(
+            read_current_record().unwrap().runtime_version,
+            "1.0.3-cn.17"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial]
+    async fn review_offline_software_rollback_prefers_verified_cache_over_previous() {
+        use crate::process::gateway_control::{
+            REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TICKET_PURPOSES,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        use tauri::{
+            test::{mock_builder, mock_context, noop_assets},
+            Manager,
+        };
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let probe = serde_json::json!({
+            "protocol":1, "purposes":REQUIRED_TICKET_PURPOSES,
+            "managed_lifecycle_revision":1, "managed_capabilities":REQUIRED_MANAGED_CAPABILITIES,
+        });
+        for version in ["1.0.3-cn.15", "1.0.3-cn.16"] {
+            let cached = seed_test_version_on_disk(root.path(), version, None);
+            fs::write(
+                &cached.executable_path,
+                format!("#!/bin/sh\necho '{probe}'\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&cached.executable_path, fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        promote_current_runtime_to_lkg().unwrap().unwrap();
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some("1.0.3-cn.15"));
+        assert_eq!(
+            stage_rollback().await.unwrap().runtime_version,
+            "1.0.3-cn.15"
+        );
+        let app = mock_builder()
+            .manage(crate::state::AppState::new())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        crate::commands::software_update::test_runtime_change(app.handle(), &app.state(), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_current_record().unwrap().runtime_version,
+            "1.0.3-cn.16"
+        );
+    }
+
     #[test]
     #[serial]
     fn rescue_offline_rollback_prefers_verified_cache_and_falls_back_to_previous() {
@@ -6673,21 +6763,21 @@ esac
         promote_current_runtime_to_lkg().unwrap().unwrap();
         seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some("1.0.3-cn.15"));
         assert_eq!(
-            manual_rollback_target(true).unwrap().runtime_version,
+            manual_rollback_target(true).unwrap().0.runtime_version,
             "1.0.3-cn.16"
         );
         assert_eq!(
-            manual_rollback_target(false).unwrap().runtime_version,
+            manual_rollback_target(false).unwrap().0.runtime_version,
             "1.0.3-cn.15"
         );
         quarantine_runtime_version("1.0.3-cn.16", "crash").unwrap();
         assert_eq!(
-            manual_rollback_target(true).unwrap().runtime_version,
+            manual_rollback_target(true).unwrap().0.runtime_version,
             "1.0.3-cn.15"
         );
         fs::remove_file(last_good_record_path()).unwrap();
         assert_eq!(
-            manual_rollback_target(true).unwrap().runtime_version,
+            manual_rollback_target(true).unwrap().0.runtime_version,
             "1.0.3-cn.15"
         );
         match previous {

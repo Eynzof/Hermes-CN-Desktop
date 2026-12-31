@@ -18,6 +18,7 @@ use tempfile::NamedTempFile;
 const TAIL_BYTES: u64 = 256 * 1024;
 const DEFAULT_LINES: usize = 60;
 const MAX_LINES: usize = 200;
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -101,10 +102,13 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| AppError::Internal("离线检查未完成，请重试".into()))?
 }
 
-fn managed_home(state: &AppState) -> AppResult<PathBuf> {
+fn managed_homes(state: &AppState) -> AppResult<(PathBuf, PathBuf)> {
     let inner = state.inner.lock()?;
     crate::connection::require_managed_mode(inner.connection_mode, "本机设置与日志")?;
-    Ok(PathBuf::from(&inner.hermes_home))
+    Ok((
+        PathBuf::from(&inner.hermes_home),
+        PathBuf::from(&inner.hermes_home_base),
+    ))
 }
 
 #[tauri::command]
@@ -112,13 +116,13 @@ pub async fn read_offline_log_tail(
     state: State<'_, AppState>,
     input: ReadOfflineLogTailInput,
 ) -> AppResult<OfflineLogTailResult> {
-    let home = managed_home(&state)?;
+    let (home, _) = managed_homes(&state)?;
     blocking(move || read_tail(&Paths::new(home), input)).await
 }
 
 #[tauri::command]
 pub async fn inspect_config_yaml(state: State<'_, AppState>) -> AppResult<ConfigInspectResult> {
-    let home = managed_home(&state)?;
+    let (home, _) = managed_homes(&state)?;
     blocking(move || inspect(&Paths::new(home), PathFormat::Cloud)).await
 }
 
@@ -128,8 +132,8 @@ pub async fn reset_config_yaml_with_backup(
 ) -> AppResult<ResetConfigResult> {
     let _guard =
         super::restart::RestartGuard::try_begin(&state)?.ok_or(AppError::ProfileSwitchInFlight)?;
-    let home = managed_home(&state)?;
-    blocking(move || reset_config(&home)).await
+    let (home, base) = managed_homes(&state)?;
+    blocking(move || reset_config(&home, &base)).await
 }
 
 struct Paths {
@@ -146,11 +150,15 @@ impl Paths {
     }
 
     fn scrub(&self, text: &str, format: PathFormat) -> String {
+        static COOKIE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"(?i)(\b(?:set-)?cookie["']?[ \t]*[:=])[^\r\n]*"#).unwrap()
+        });
+        let text = COOKIE.replace_all(text, "$1 ***");
         if format == PathFormat::PreserveLocalForAgent {
-            return debug_bundle::redact_diagnostic_text(text, format);
+            return debug_bundle::redact_diagnostic_text(&text, format);
         }
         // Replace the active profile before its containing runtime or user home.
-        let mut text = text.to_owned();
+        let mut text = text.into_owned();
         for (dir, label) in [
             (&self.home, "<HOME>/.hermes"),
             (&self.root, "<RUNTIME_ROOT>"),
@@ -183,24 +191,52 @@ impl Paths {
             )).unwrap()
         });
         static OTHER_PATH: LazyLock<Regex> = LazyLock::new(|| {
+            // A space inside a directory name needs another separator. Never
+            // consume the following error text, or treat HTTP routes as files.
             Regex::new(concat!(
-                r#"(?im)(^|[\s"'=(（:])(?:[a-z]:[\\/]+|\\\\|/[^/\s])"#,
-                r#"[^\r\n"'<>|;,)\]}]*"#
-            ))
-            .unwrap()
+                r#"(?im)(\b(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)[ \t]+|endpoint[ \t]*[:=][ \t]*["']?))"#,
+                r#"(/[^\s"'<>|;,)\]}]*)|"#,
+                r#"(^|[\s"'=(（:])(?:[a-z]:[\\/]+|\\\\|/[^/\s"'<>|;,)\]}])"#,
+                r#"(?:[^\s"'<>|;,)\]}\\/]*(?: [^\s"'<>|;,)\]}\\/]+)?[\\/]+)*"#,
+                r#"[^\s"'<>|;,)\]}]*"#
+            )).unwrap()
         });
         let text = HOME.replace_all(&text, "<HOME>");
-        let text = OTHER_PATH.replace_all(&text, "$1<path>");
+        let text = OTHER_PATH.replace_all(&text, |caps: &regex::Captures<'_>| {
+            if let Some(route) = caps.get(2) {
+                return match route.as_str().split_once('?') {
+                    Some((path, _)) => format!("{}{path}?<query>", &caps[1]),
+                    None => caps[0].to_owned(),
+                };
+            }
+            format!("{}<path>", &caps[3])
+        });
         let text = HOST.replace_all(&text, |caps: &regex::Captures<'_>| match &caps[2] {
-            "localhost" | "127.0.0.1" | "[::1]" => caps[0].to_owned(),
+            host if host.eq_ignore_ascii_case("localhost")
+                || matches!(host, "127.0.0.1" | "[::1]") =>
+            {
+                caps[0].to_owned()
+            }
             _ => format!("{}<proxy-host>", &caps[1]),
         });
-        let mut text = IDENTITY.replace_all(&text, "$1***").into_owned();
-        if let Some(host) = sysinfo::System::host_name().filter(|name| !name.is_empty()) {
-            text = text.replace(&host, "<host>");
+        let text = IDENTITY.replace_all(&text, "$1***").into_owned();
+        static MACHINE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+            sysinfo::System::host_name()
+                .as_deref()
+                .and_then(hostname_pattern)
+        });
+        if let Some(host) = MACHINE.as_ref() {
+            return host.replace_all(&text, "<host>").into_owned();
         }
         text
     }
+}
+
+fn hostname_pattern(host: &str) -> Option<Regex> {
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    Regex::new(&format!(r"(?i)\b{}\b", regex::escape(host))).ok()
 }
 
 fn inaccessible() -> AppError {
@@ -282,19 +318,22 @@ fn open_regular(path: &Path) -> AppResult<Option<File>> {
     Ok(Some(file))
 }
 
-fn scrub_diagnostics(paths: &Paths, text: &str, format: PathFormat) -> String {
-    // A payload can span multiple lines. Resume only at a fresh log event.
+fn scrub_log(paths: &Paths, text: &str, format: PathFormat) -> String {
+    // Only logs have multiline request/chat payloads. A diagnostic "message"
+    // field or the word "memory" is not evidence of a conversation.
     static CHAT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r#"(?i)\b(?:user|assistant|system|tool|prompt|messages?|content|transcript|conversation"#,
-            r#"|chat_history|request_body|response_body|memory)\b["']?\s*[:=]|["']role["']\s*:|用户输入|助手回复"#
+            r#"(?i)^\s*(?:user|assistant)\s*[:=]|["']role["']\s*:\s*["'](?:user|assistant|system|tool)["']|"#,
+            r#"\b(?:transcript|conversation|chat_history|request_body|response_body|messages)\b["']?\s*[:=]|用户输入|助手回复"#
         )).unwrap()
     });
     static EVENT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^\[?(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|info|warn|error|debug|trace)\b").unwrap()
+        Regex::new(concat!(
+            r"(?i)^\s*\[?(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{2}:[0-9]{2}:[0-9]{2}",
+            r"|(?:info|warn|error|debug|trace|traceback)\b|thread '|caused by:)"
+        ))
+        .unwrap()
     });
-    static COOKIE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?i)(\b(?:set-)?cookie["']?\s*[:=])[^\r\n]*"#).unwrap());
     let mut payload = false;
     let mut lines = Vec::new();
     for line in text.lines() {
@@ -305,8 +344,7 @@ fn scrub_diagnostics(paths: &Paths, text: &str, format: PathFormat) -> String {
             lines.push(line);
         }
     }
-    let filtered = COOKIE.replace_all(&lines.join("\n"), "$1 ***").into_owned();
-    paths.scrub(&filtered, format)
+    paths.scrub(&lines.join("\n"), format)
 }
 
 fn read_tail(paths: &Paths, input: ReadOfflineLogTailInput) -> AppResult<OfflineLogTailResult> {
@@ -375,7 +413,7 @@ fn read_tail(paths: &Paths, input: ReadOfflineLogTailInput) -> AppResult<Offline
     } else {
         0
     };
-    let text = scrub_diagnostics(paths, &String::from_utf8_lossy(&bytes[start..]), format);
+    let text = scrub_log(paths, &String::from_utf8_lossy(&bytes[start..]), format);
     let limit = input.max_lines.unwrap_or(DEFAULT_LINES).min(MAX_LINES);
     let mut lines = text.lines().rev().take(limit + 1).collect::<Vec<_>>();
     result.truncated = offset > 0 || lines.len() > limit;
@@ -425,11 +463,16 @@ fn inspect(paths: &Paths, format: PathFormat) -> AppResult<ConfigInspectResult> 
         result.env_problems = env.problems;
         result.env_valid = result.env_nul_key_count == 0 && result.env_problems.is_empty();
     }
-    let Some(mut file) = config else {
+    let Some(file) = config else {
         return Ok(result);
     };
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(AppError::InvalidRequest(
+            "config.yaml 超过 4 MiB，无法离线检查".into(),
+        ));
+    }
     let text = String::from_utf8_lossy(&bytes);
     result.config_line_count = text.lines().count();
     // Never forward a serde error string: duplicate keys and parser excerpts
@@ -471,8 +514,18 @@ fn inspect(paths: &Paths, format: PathFormat) -> AppResult<ConfigInspectResult> 
         let number = i + 1;
         let stripped = raw.trim_start();
         let indent = raw.len() - stripped.len();
-        if !stripped.is_empty() && sensitive_indent.is_some_and(|parent| indent <= parent) {
-            sensitive_indent = None;
+        if let Some(parent) = sensitive_indent {
+            // PyYAML emits indentless sequences. A wrapped quoted scalar can
+            // likewise continue in column one, outside the visible window.
+            let item = stripped == "-" || stripped.starts_with("- ") || stripped.starts_with("-\t");
+            let continuation =
+                !matches!(stripped.trim_end(), "---" | "...") && !stripped.contains(':');
+            if !stripped.is_empty()
+                && !stripped.starts_with('#')
+                && (indent < parent || (indent == parent && !item && !continuation))
+            {
+                sensitive_indent = None;
+            }
         }
         let mut safe = if sensitive_indent.is_some() {
             "***".to_owned()
@@ -489,7 +542,7 @@ fn inspect(paths: &Paths, format: PathFormat) -> AppResult<ConfigInspectResult> 
             raw.to_owned()
         };
         if number.abs_diff(line) <= 2 {
-            safe = scrub_diagnostics(paths, &safe, format);
+            safe = paths.scrub(&safe, format);
             result.error_context.push(ConfigContextLine {
                 line_number: number,
                 text: safe.chars().take(500).collect(),
@@ -538,6 +591,22 @@ fn private_temp(home: &Path) -> io::Result<NamedTempFile> {
     Ok(file)
 }
 
+#[cfg(unix)]
+fn sync_config_parent(home: &Path) -> io::Result<()> {
+    match File::open(home)?.sync_all() {
+        // Some filesystems support fsync only on files. Keep other failures visible.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 fn publish_backup(home: &Path, mut original: File) -> io::Result<PathBuf> {
     let mut temp = private_temp(home)?;
     io::copy(&mut original, &mut temp)?;
@@ -550,7 +619,7 @@ fn publish_backup(home: &Path, mut original: File) -> io::Result<PathBuf> {
         match temp.persist_noclobber(&target) {
             Ok(_) => {
                 #[cfg(unix)]
-                File::open(home)?.sync_all()?;
+                sync_config_parent(home)?;
                 return Ok(target);
             }
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
@@ -563,8 +632,9 @@ fn publish_backup(home: &Path, mut original: File) -> io::Result<PathBuf> {
     }
 }
 
-fn reset_config(home: &Path) -> AppResult<ResetConfigResult> {
+fn reset_config(home: &Path, base: &Path) -> AppResult<ResetConfigResult> {
     check_dir(home)?;
+    managed_gateway::ensure_not_global_cli_home(base).map_err(|_| inaccessible())?;
     managed_gateway::ensure_not_global_cli_home(home).map_err(|_| inaccessible())?;
     let config = home.join("config.yaml");
     let backup = open_regular(&config)?
@@ -574,11 +644,14 @@ fn reset_config(home: &Path) -> AppResult<ResetConfigResult> {
     fresh.write_all(crate::environment::FRESH_HOME_DEFAULT_CONFIG.as_bytes())?;
     fresh.as_file().sync_all()?;
     if backup.is_some() {
-        fs::rename(fresh.into_temp_path(), &config)?;
+        let temp = fresh.into_temp_path();
+        crate::store_atomic::retry_rename(|| fs::rename(&temp, &config))?;
     } else {
         // A concurrent first write must not be overwritten without a backup.
         fresh.persist_noclobber(&config).map_err(|e| e.error)?;
     }
+    #[cfg(unix)]
+    sync_config_parent(home)?;
     let backup = backup.unwrap_or_default();
     Ok(ResetConfigResult {
         ok: true,
@@ -601,6 +674,7 @@ struct PromptSnapshot {
     mode: ConnectionMode,
     last_error: Option<String>,
     last_exit_code: Option<i32>,
+    admitted: bool,
     stage: String,
 }
 
@@ -619,7 +693,7 @@ pub async fn build_external_ai_rescue_prompt(
     let boot = serde_json::to_value(state.startup.lock()?.snapshot()).unwrap_or_default();
     let snapshot = {
         let inner = state.inner.lock()?;
-        let last_exit_code = *inner.last_runtime_exit_code.lock()?;
+        let last_exit_code = inner.runtime_exit_code();
         PromptSnapshot {
             home: if inner.connection_mode == ConnectionMode::Managed {
                 PathBuf::from(&inner.hermes_home)
@@ -634,6 +708,10 @@ pub async fn build_external_ai_rescue_prompt(
                     .flatten()
             }),
             last_exit_code,
+            admitted: inner
+                .dashboard_handle
+                .as_ref()
+                .is_some_and(|handle| handle.is_managed()),
             stage: boot["phase"].as_str().unwrap_or_default().into(),
         }
     };
@@ -715,7 +793,11 @@ fn failure_stage(snapshot: &PromptSnapshot, frontend: bool, config_error: bool) 
         return "主界面加载失败";
     }
     if snapshot.last_exit_code.is_some() {
-        return "冷启动等待网关就绪";
+        return if snapshot.admitted {
+            "内核运行期间"
+        } else {
+            "冷启动等待网关就绪"
+        };
     }
     if config_error {
         return "启动前配置读取";
@@ -734,6 +816,49 @@ fn failure_stage(snapshot: &PromptSnapshot, frontend: bool, config_error: bool) 
 fn record<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {
     let file = open_regular(&path).ok()??;
     serde_json::from_reader(file.take(256 * 1024)).ok()
+}
+
+// This is a cache hint, not a launch check. Never run a binary, follow
+// links, or create/migrate an installation just to build the prompt.
+fn rollback_hint(
+    paths: &Paths,
+    version: &str,
+    current: Option<&runtime::RuntimeInstallRecord>,
+    bad: &runtime::BadRuntimeVersions,
+) -> &'static str {
+    if bad
+        .versions
+        .iter()
+        .any(|entry| entry.runtime_version == version)
+    {
+        return "已隔离，无法回滚";
+    }
+    if current.is_some_and(|record| record.runtime_version == version) {
+        return "与当前版本相同，无需回滚";
+    }
+    if runtime::safe_version_segment(version).is_err()
+        || managed_gateway::check_release(version).is_err()
+    {
+        return "版本不兼容，无法回滚";
+    }
+    let dir = paths.root.join("versions").join(version);
+    let names = runtime::runtime_binary_names();
+    let cached = [dir.clone(), dir.join("bin")].iter().any(|folder| {
+        check_dir(folder).is_ok()
+            && names.iter().any(|name| {
+                folder
+                    .join(name)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && !runtime::is_link(&m) && m.len() > 0)
+            })
+    });
+    if !cached {
+        "本地缓存缺失，无法回滚"
+    } else if current.is_none() {
+        "本地缓存存在，缺少当前安装记录，无法回滚"
+    } else {
+        "本地缓存存在，可尝试回滚"
+    }
 }
 
 fn build_prompt(
@@ -833,6 +958,9 @@ fn build_prompt(
         Some("local-source" | "dev") => "本地源码",
         _ => "未知",
     };
+    let bad = record::<runtime::BadRuntimeVersions>(runtime::bad_versions_path())
+        .filter(|r| r.schema_version == runtime::LKG_STATE_SCHEMA_VERSION)
+        .unwrap_or_default();
     let last_good = record::<runtime::LastGoodRuntimeRecord>(runtime::last_good_record_path())
         .filter(|r| {
             r.schema_version == runtime::LKG_STATE_SCHEMA_VERSION
@@ -840,11 +968,11 @@ fn build_prompt(
                 && r.arch == runtime::current_arch()
                 && !r.runtime_version.trim().is_empty()
         })
-        .map(|r| clean(&r.runtime_version, 80))
+        .map(|r| {
+            let hint = rollback_hint(&paths, &r.runtime_version, current.as_ref(), &bad);
+            format!("{}（{hint}）", clean(&r.runtime_version, 80))
+        })
         .unwrap_or_else(|| "无历史稳定版本记录".into());
-    let bad = record::<runtime::BadRuntimeVersions>(runtime::bad_versions_path())
-        .filter(|r| r.schema_version == runtime::LKG_STATE_SCHEMA_VERSION)
-        .unwrap_or_default();
     let quarantine = if bad.versions.is_empty() {
         "正常（无隔离版本）".into()
     } else {
@@ -876,7 +1004,7 @@ fn build_prompt(
     let mut fault = [snapshot.last_error.as_deref(), frontend]
         .into_iter()
         .flatten()
-        .map(|s| bounded_line(&scrub_diagnostics(&paths, s, format), 600))
+        .map(|s| clean(s, 600))
         .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()
         .join("；");
@@ -1027,6 +1155,8 @@ mod tests {
             {
                 let mut inner = state.inner.lock().unwrap();
                 inner.hermes_home = home.to_string_lossy().into_owned();
+                inner.hermes_home_base = inner.hermes_home.clone();
+                crate::state::set_runtime_exit_code(None);
                 inner.current_profile = "demo".into();
                 inner.last_runtime_error = Some("启动失败 token=masked-error".into());
             }
@@ -1086,6 +1216,342 @@ mod tests {
     }
 
     const MODES: [&str; 2] = ["local_agent", "redacted_share"];
+
+    #[tokio::test]
+    #[serial]
+    async fn review_yaml_masks_indentless_sequences_and_quoted_continuations() {
+        let f = Fixture::new();
+        for yaml in [
+            "api_keys:\n- private-custom-provider-key-987654\n- private-plain-token\nbad: ]",
+            "api_keys:\n-\n  private-item\nbad: ]",
+            "outer:\n  api_keys:\n  - name: private-provider\n    value: private-value\n  bad: ]",
+            "secret: \"private-first-part\nprivate-second-part\"\nbad: ]",
+            "api_keys:\n-\tprivate-tab\n- private-item\nbad: ]",
+            "api_keys:\n# provider: demo\n- private-after-comment\nbad: ]",
+        ] {
+            fs::write(f.home.join("config.yaml"), yaml).unwrap();
+            let inspection = inspect_config_yaml(f.state()).await.unwrap();
+            assert!(!inspection.config_valid);
+            let mut outputs = vec![serde_json::to_string(&inspection).unwrap()];
+            for mode in MODES {
+                outputs.push(f.prompt(mode, "").await.prompt);
+            }
+            for text in outputs {
+                assert!(text.contains("***"));
+                assert!(!text.contains("private-"));
+                assert!(text.contains("bad: ]"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_config_context_keeps_non_chat_mapping_keys() {
+        let f = Fixture::new();
+        for key in ["memory", "tool", "prompt", "system", "message"] {
+            let broken = format!("{key}: [");
+            fs::write(f.home.join("config.yaml"), &broken).unwrap();
+            let inspection = inspect_config_yaml(f.state()).await.unwrap();
+            assert!(inspection
+                .error_context
+                .iter()
+                .any(|line| line.text == broken));
+            for mode in MODES {
+                assert!(f.prompt(mode, "").await.prompt.contains(&broken));
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_log_preserves_traces_after_diagnostics_and_private_payloads() {
+        let f = Fixture::new();
+        fs::write(f.home.join("logs/errors.log"), concat!(
+            "Failed to load memory:\nTraceback (most recent call last):\nValueError: config\n",
+            "request_body: private-input\nprivate-multiline\nTraceback (most recent call last):\nKeyError: settings\n",
+            "{\"role\":\"assistant\",\"content\":\"private-answer\"}\nthread 'main' panicked\n",
+            "助手回复: private-chat\nCaused by: invalid config\n",
+            "user: private-question\nassistant: private-answer\n",
+        )).unwrap();
+        let text = f.tail("errors", None).await.unwrap().content;
+        for marker in [
+            "Failed to load memory:",
+            "Traceback",
+            "ValueError",
+            "KeyError",
+            "thread 'main'",
+            "Caused by: invalid config",
+        ] {
+            assert!(text.contains(marker), "missing {marker}");
+        }
+        assert!(!text.contains("private-"));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_log_resumes_at_clock_times_and_keeps_json_errors() {
+        let f = Fixture::new();
+        fs::write(
+            f.home.join("logs/errors.log"),
+            concat!(
+                "12:01:00 {\"error\":{\"message\":\"connect failed\"}}\n",
+                "12:01:01 retry\nchat_history: private-body\nprivate-followup\n",
+                "[12:01:02] timeout\n",
+            ),
+        )
+        .unwrap();
+        let text = f.tail("errors", None).await.unwrap().content;
+        assert!(
+            text.contains("connect failed") && text.contains("retry") && text.contains("timeout")
+        );
+        assert!(!text.contains("private-"));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_frontend_json_keeps_message_and_hides_cookies() {
+        let f = Fixture::new();
+        let error = "{\"message\":\"Failed to fetch bundle\",\"token\":\"private-token\"}\nCookie: id=private-cookie; sid=private-session";
+        for mode in MODES {
+            let prompt = f.prompt(mode, error).await.prompt;
+            assert!(prompt.contains("Failed to fetch bundle"));
+            assert!(!prompt.contains("private-"));
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_shared_paths_keep_http_routes_and_error_suffixes() {
+        let f = Fixture::new();
+        let paths = Paths::new(f.home.clone());
+        for (input, expected) in [
+            (
+                "ERROR GET /api/health returned 502 Bad Gateway",
+                "ERROR GET /api/health returned 502 Bad Gateway",
+            ),
+            (
+                "POST /v1/chat/completions failed",
+                "POST /v1/chat/completions failed",
+            ),
+            (
+                "ERROR spawn /opt/hermes/bin/hermes failed: Permission denied",
+                "ERROR spawn <path> failed: Permission denied",
+            ),
+            (
+                r"ERROR C:\Program Files\Hermes\hermes.exe exited with code 1",
+                "ERROR <path> exited with code 1",
+            ),
+            ("endpoint: /api/v1 broken ]", "endpoint: /api/v1 broken ]"),
+        ] {
+            assert_eq!(paths.scrub(input, PathFormat::Cloud), expected);
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_inspection_rejects_oversized_config_without_copying_it() {
+        let f = Fixture::new();
+        File::create(f.home.join("config.yaml"))
+            .unwrap()
+            .set_len(4 * 1024 * 1024 + 1)
+            .unwrap();
+        let error = inspect_config_yaml(f.state())
+            .await
+            .expect_err("oversized YAML must not be parsed");
+        assert!(error.to_string().contains("4 MiB"));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_reset_never_writes_a_profile_under_a_global_base() {
+        use crate::update_config::UpdateTestEnv;
+        let f = Fixture::new();
+        let _env = UpdateTestEnv::set("LOCALAPPDATA", f.root.path());
+        let _deny = UpdateTestEnv::unset("HERMES_DESKTOP_ALLOW_GLOBAL_HOME");
+        let base = f.root.path().join("hermes");
+        let home = base.join("profiles/demo");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("config.yaml"), "unchanged").unwrap();
+        {
+            let state = f.state();
+            let mut inner = state.inner.lock().unwrap();
+            inner.hermes_home = home.to_string_lossy().into_owned();
+            inner.hermes_home_base = base.to_string_lossy().into_owned();
+        }
+        assert!(reset_config_yaml_with_backup(f.state()).await.is_err());
+        assert_eq!(
+            fs::read_to_string(home.join("config.yaml")).unwrap(),
+            "unchanged"
+        );
+        assert_eq!(fs::read_dir(home).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_loopback_case_and_last_good_cache_status() {
+        let f = Fixture::new();
+        let stable = serde_json::json!({
+            "schemaVersion": runtime::LKG_STATE_SCHEMA_VERSION,
+            "runtimeVersion": "1.0.3-cn.16", "kernelVersion": "1.0.3", "runtimeRevision": 16,
+            "runtimeFlavor": "cn", "platform": runtime::current_platform(),
+            "arch": runtime::current_arch(), "promotedAt": "2026-12-31T00:00:00Z",
+        });
+        fs::write(runtime::last_good_record_path(), stable.to_string()).unwrap();
+        for mode in MODES {
+            let result = f.prompt(mode, "http://LOCALHOST:9120/api/health").await;
+            assert!(result.prompt.contains("http://LOCALHOST:9120/api/health"));
+            assert!(
+                result.prompt.contains("上次稳定版本：1.0.3-cn.16（")
+                    && result.prompt.contains("无法回滚")
+            );
+        }
+        let bin = f.root.path().join("versions/1.0.3-cn.16/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(&runtime::runtime_binary_names()[0]);
+        fs::write(&exe, b"cached").unwrap();
+        runtime::write_test_current_record(&exe);
+        assert!(f
+            .prompt("local_agent", "")
+            .await
+            .prompt
+            .contains("与当前版本相同"));
+        let mut current =
+            record::<runtime::RuntimeInstallRecord>(runtime::current_record_path()).unwrap();
+        current.runtime_version = "1.0.3-cn.17".into();
+        fs::write(
+            runtime::current_record_path(),
+            serde_json::to_vec(&current).unwrap(),
+        )
+        .unwrap();
+        for mode in MODES {
+            assert!(f
+                .prompt(mode, "")
+                .await
+                .prompt
+                .contains("本地缓存存在，可尝试回滚"));
+        }
+        runtime::quarantine_runtime_version("1.0.3-cn.16", "private-reason").unwrap();
+        let prompt = f.prompt("redacted_share", "").await.prompt;
+        assert!(prompt.contains("已隔离，无法回滚"));
+        assert!(!prompt.contains("private-reason"));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_detach_and_connection_switch_drop_old_exit_codes() {
+        let f = Fixture::new();
+        for mode in [
+            ConnectionMode::Managed,
+            ConnectionMode::Local,
+            ConnectionMode::Remote,
+        ] {
+            {
+                let state = f.state();
+                let mut inner = state.inner.lock().unwrap();
+                inner.connection_mode = ConnectionMode::Managed;
+                *inner.last_runtime_exit_code.lock().unwrap() = Some(19);
+                if mode == ConnectionMode::Managed {
+                    inner.detach();
+                } else {
+                    inner.invalidate_backend();
+                    inner.connection_mode = mode;
+                }
+            }
+            let exit = super::super::runtime_manager::runtime_info(f.state())
+                .await
+                .unwrap()
+                .last_exit_code;
+            let prompt = f.prompt("local_agent", "").await;
+            assert_eq!(*crate::state::LAST_RUNTIME_EXIT_CODE.lock().unwrap(), None);
+            assert_eq!(exit, None);
+            assert!(prompt.prompt.contains("退出码：未捕获"));
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_failed_managed_preflight_drops_previous_exit_code() {
+        let f = Fixture::new();
+        *crate::state::LAST_RUNTIME_EXIT_CODE.lock().unwrap() = Some(0);
+        let result = super::super::runtime_manager::restart_dashboard_guarded(&f.state()).await;
+        assert!(result.is_err());
+        let code = crate::state::LAST_RUNTIME_EXIT_CODE.lock().unwrap().take();
+        assert_eq!(code, None);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_retry_switch_resets_exit_code_before_acquire() {
+        let f = Fixture::new();
+        *crate::state::LAST_RUNTIME_EXIT_CODE.lock().unwrap() = Some(23);
+        let result = super::super::connection::apply_managed_with(&f.state(), |_| async {
+            Err("preflight failed".to_owned())
+        })
+        .await;
+        let code = crate::state::LAST_RUNTIME_EXIT_CODE.lock().unwrap().take();
+        assert!(!result.unwrap().ok);
+        assert_eq!(code, None);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn review_poisoned_exit_slot_does_not_disable_diagnostics() {
+        let f = Fixture::new();
+        // Poison a dedicated slot so parallel unrelated tests can still launch.
+        static EXIT: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
+        let slot = &EXIT;
+        f.state().inner.lock().unwrap().last_runtime_exit_code = slot;
+        let _ = std::panic::catch_unwind(|| {
+            let mut code = slot.lock().unwrap();
+            *code = Some(0);
+            panic!("poison the isolated exit observation");
+        });
+        let info = super::super::runtime_manager::runtime_info(f.state()).await;
+        let prompt = build_external_ai_rescue_prompt(
+            f.state(),
+            BuildRescuePromptInput {
+                mode: "local_agent".into(),
+                frontend_error: None,
+                log_lines: None,
+            },
+        )
+        .await;
+        slot.clear_poison();
+        *slot.lock().unwrap() = None;
+        assert_eq!(info.unwrap().last_exit_code, Some(0));
+        assert!(prompt.unwrap().prompt.contains("退出码：0"));
+    }
+
+    #[test]
+    fn review_exit_after_admission_is_not_labeled_as_cold_start() {
+        let mut snapshot = PromptSnapshot {
+            home: PathBuf::new(),
+            profile: "demo".into(),
+            mode: ConnectionMode::Managed,
+            last_error: None,
+            last_exit_code: Some(23),
+            admitted: true,
+            stage: "ready".into(),
+        };
+        assert_eq!(failure_stage(&snapshot, false, false), "内核运行期间");
+        snapshot.admitted = false;
+        assert_eq!(failure_stage(&snapshot, false, false), "冷启动等待网关就绪");
+    }
+
+    #[test]
+    fn review_hostname_matches_whole_words_in_any_case() {
+        for host in ["mac", "pro", "dev", "demo.host"] {
+            let message = format!(
+                "{} macOS profile proxy developer demoXhost",
+                host.to_uppercase()
+            );
+            let filtered = hostname_pattern(host)
+                .unwrap()
+                .replace_all(&message, "<host>");
+            assert_eq!(filtered, "<host> macOS profile proxy developer demoXhost");
+        }
+        assert!(hostname_pattern("LOCALHOST").is_none());
+    }
 
     async fn check_log(log: &str, markers: &[&str], leaks: &[&str]) {
         let f = Fixture::new();
@@ -1339,7 +1805,7 @@ mod tests {
         let allow = std::env::var_os("HERMES_DESKTOP_ALLOW_GLOBAL_HOME");
         std::env::set_var("LOCALAPPDATA", tmp.path());
         std::env::remove_var("HERMES_DESKTOP_ALLOW_GLOBAL_HOME");
-        let result = reset_config(&global);
+        let result = reset_config(&global, &global);
         for (key, old) in [
             ("LOCALAPPDATA", previous),
             ("HERMES_DESKTOP_ALLOW_GLOBAL_HOME", allow),

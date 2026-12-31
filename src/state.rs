@@ -102,6 +102,12 @@ impl DashboardHandle {
 // exists. Share only the exit code with the launcher, never the whole AppState.
 pub(crate) static LAST_RUNTIME_EXIT_CODE: Mutex<Option<i32>> = Mutex::new(None);
 
+pub(crate) fn set_runtime_exit_code(code: Option<i32>) {
+    *LAST_RUNTIME_EXIT_CODE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = code;
+}
+
 pub struct AppStateInner {
     pub api_base_url: String,
     pub gateway_url: String,
@@ -166,12 +172,25 @@ pub enum DashboardAuth {
 }
 
 impl AppStateInner {
+    pub(crate) fn runtime_exit_code(&self) -> Option<i32> {
+        if self.connection_mode != crate::connection::ConnectionMode::Managed {
+            return None;
+        }
+        *self
+            .last_runtime_exit_code
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Invalidate outstanding work even when a switch returns to the same URL.
     pub fn invalidate_backend(&mut self) {
         self.backend_generation = self
             .backend_generation
             .checked_add(1)
             .expect("exhausted backend generations");
+        // A code belongs to the outgoing owner. Covers detach, offline
+        // bootstrap, admission and every managed/local/remote transition.
+        set_runtime_exit_code(None);
         self.gateway_links.invalidate();
         self.last_auth_expired_emit = None;
         if let Ok(mut watch) = crate::turn_notify::watch().lock() {

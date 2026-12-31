@@ -221,6 +221,7 @@ pub(crate) async fn spawn_and_adopt(
     lock: &LifecycleLock,
     hermes_home: &str,
 ) -> Result<(String, String), AppError> {
+    crate::state::set_runtime_exit_code(None);
     let env = crate::process::managed_env::LaunchEnv::acquire()?;
     spawn_and_adopt_with(state, lock, hermes_home, &env).await
 }
@@ -231,6 +232,7 @@ pub(crate) async fn spawn_and_adopt_with(
     hermes_home: &str,
     env: &std::sync::Arc<crate::process::managed_env::LaunchEnv>,
 ) -> Result<(String, String), AppError> {
+    crate::state::set_runtime_exit_code(None);
     let isolated = env.policy.isolated();
     let hermes_home = match isolated {
         Some(home) => home.resolved.to_str().ok_or(AppError::ProfileNotOwner)?,
@@ -282,10 +284,6 @@ pub(crate) fn adopt_backend(
     inner.hermes_home = hermes_home.to_string();
     apply_profile_runtime_flags(inner, sandbox_offline);
     inner.last_runtime_error = None;
-    *inner
-        .last_runtime_exit_code
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = None;
     inner.dashboard_handle = Some(handle);
     (api_base_url, gateway_url)
 }

@@ -76,7 +76,7 @@ pub async fn runtime_info(state: State<'_, AppState>) -> Result<runtime::Runtime
                 .dashboard_handle
                 .as_ref()
                 .is_some_and(|handle| handle.is_managed());
-        let exit_code = *inner.last_runtime_exit_code.lock()?;
+        let exit_code = inner.runtime_exit_code();
         (
             inner.last_runtime_error.clone(),
             exit_code,
@@ -410,6 +410,7 @@ pub async fn managed_runtime_start(
             Some("内核操作正在进行中，请稍后重试".to_string()),
         );
     };
+    crate::state::set_runtime_exit_code(None);
     desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     let result = super::connection::apply_managed(&app, &state).await;
     match result {
@@ -461,6 +462,7 @@ async fn begin_guarded_managed_restart(
             return Err(AppError::ProfileSwitchInFlight);
         }
     }
+    crate::state::set_runtime_exit_code(None);
     desktop_control::set_managed_runtime_desired_state(ManagedRuntimeDesiredState::Running)?;
     let outcome = restart_dashboard_guarded(state).await;
     drop(_guard);
@@ -841,6 +843,7 @@ pub(crate) async fn restart_dashboard(state: &AppState) -> Result<(), AppError> 
 }
 
 pub(crate) async fn restart_dashboard_guarded(state: &AppState) -> Result<(), AppError> {
+    crate::state::set_runtime_exit_code(None);
     let lock = LifecycleLock::acquire().await?;
     crate::connection::require_managed_mode(state.inner.lock()?.connection_mode, "内核重启")?;
     let env = LaunchEnv::acquire()?;
@@ -857,6 +860,7 @@ async fn resume_after_install(
     lock: &LifecycleLock,
     preparing: &LaunchEnv,
 ) -> Result<(), AppError> {
+    crate::state::set_runtime_exit_code(None);
     let env = preparing.after_install()?;
     let home = state.inner.lock()?.hermes_home.clone();
     restart::spawn_and_adopt_with(state, lock, &home, &env)
