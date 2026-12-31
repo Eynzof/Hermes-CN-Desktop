@@ -421,6 +421,8 @@ declare global {
       hostArch?: string;
       /** Combined platform+arch target (`darwin-arm64`, `darwin-x64`, `win32-x64`, `linux-x64`). */
       platformArch?: string;
+      /** True when process env (`HERMES_NO_ANALYTICS` / `HERMES_DISABLE_TELEMETRY`) opted out of telemetry. */
+      telemetryDisabled?: boolean;
     };
     hermesDesktop?: HermesDesktopBackgroundBridge & Partial<import("./feedback").FeedbackBridge> & Partial<import("./computer-use").ComputerUseBridge> & {
       windowType: "electron" | "tauri";

@@ -774,6 +774,21 @@ function registerContextMenuGuard(): void {
   });
 }
 
+// Older shells may omit flags from the get_runtime_config snapshot.
+interface RuntimeConfig {
+  portable?: boolean;
+  nativeGateway?: boolean;
+  telemetryDisabled?: boolean;
+}
+
+function runtimeFlags(config: RuntimeConfig) {
+  return {
+    portable: config.portable ?? false,
+    nativeGateway: config.nativeGateway ?? false,
+    telemetryDisabled: config.telemetryDisabled === true,
+  };
+}
+
 export function shouldWaitForManagedRuntimeConfig(config: {
   apiBaseUrl?: string;
   backendReady?: boolean;
@@ -899,8 +914,7 @@ export async function installTauriBridge(): Promise<void> {
     currentProfile: config.currentProfile,
     profileGeneration: config.profileGeneration,
     connectionMode,
-    portable: config.portable ?? false,
-    nativeGateway: config.nativeGateway ?? false,
+    ...runtimeFlags(config),
     backendReady: backendRecoveryReason
       ? false
       : config.backendReady ?? Boolean(config.apiBaseUrl),
