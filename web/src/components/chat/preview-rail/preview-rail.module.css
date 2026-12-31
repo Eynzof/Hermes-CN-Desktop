@@ -1272,3 +1272,7 @@
   display: flex;
   overflow: hidden;
 }
+
+@media not all and (min-width: 768px) {
+  .panel { display: none; }
+}

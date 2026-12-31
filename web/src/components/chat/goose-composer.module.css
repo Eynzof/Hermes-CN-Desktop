@@ -2049,28 +2049,6 @@ button.toolButton:hover:not(:disabled),
   }
 }
 
-@container hermes-composer (max-width: 520px) {
-  .sendButton {
-    min-width: var(--composer-action-height);
-    width: var(--composer-action-height);
-    padding: 0;
-  }
-
-  .sendButton span {
-    display: none;
-  }
-
-  .sendButton[data-mode="stop"][data-classic-stop="true"] {
-    width: auto;
-    min-width: 68px;
-    padding: 0 12px;
-  }
-
-  .sendButton[data-mode="stop"][data-classic-stop="true"] span {
-    display: inline;
-  }
-}
-
 .liveDot {
   width: var(--h-status-dot-size);
   height: var(--h-status-dot-size);
@@ -2208,5 +2186,33 @@ button.toolButton:hover:not(:disabled),
   .sendButton[data-mode="stop"] {
     min-width: 44px;
     padding: 0 12px;
+  }
+}
+
+@media not all and (min-width: 768px) {
+  .box { padding: 12px 12px 8px; }
+  .box[data-flush-bottom="true"] { padding-bottom: max(12px, calc(8px + env(safe-area-inset-bottom, 0px))); }
+}
+
+@container hermes-composer (max-width: 520px) {
+  .sendButton,
+  .sendButton[data-mode="stop"] {
+    min-width: var(--composer-action-height);
+    width: var(--composer-action-height);
+    padding: 0;
+  }
+
+  .sendButton span {
+    display: none;
+  }
+
+  .sendButton[data-mode="stop"][data-classic-stop="true"] {
+    width: auto;
+    min-width: 68px;
+    padding: 0 12px;
+  }
+
+  .sendButton[data-mode="stop"][data-classic-stop="true"] span {
+    display: inline;
   }
 }

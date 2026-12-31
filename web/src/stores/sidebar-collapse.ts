@@ -3,6 +3,58 @@ import { readUiValue, subscribeUiKey, writeUiValue } from "@/lib/ui-store";
 
 export const SIDEBAR_COLLAPSED_UI_KEY = "hermes.sidebar-collapsed.v1";
 
+/** Breakpoint separating desktop layout (`>= 768px`) from mobile drawer mode (`< 768px`). */
+export const MOBILE_VIEWPORT_BREAKPOINT_PX = 768;
+export const MOBILE_VIEWPORT_MEDIA_QUERY = `not all and (min-width: ${MOBILE_VIEWPORT_BREAKPOINT_PX}px)`;
+
+export function readIsMobileViewport(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  try {
+    return window.matchMedia(MOBILE_VIEWPORT_MEDIA_QUERY).matches === true;
+  } catch {
+    return false;
+  }
+}
+
+const isMobileViewportBaseAtom = atom<boolean>(readIsMobileViewport());
+isMobileViewportBaseAtom.onMount = (setValue) => {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    setValue(false);
+    return;
+  }
+  let mql: MediaQueryList;
+  try {
+    mql = window.matchMedia(MOBILE_VIEWPORT_MEDIA_QUERY);
+  } catch {
+    setValue(false);
+    return;
+  }
+  const sync = () => setValue(mql.matches === true);
+  sync();
+  if (typeof mql.addEventListener === "function") {
+    mql.addEventListener("change", sync);
+    return () => mql.removeEventListener("change", sync);
+  }
+  if (typeof mql.addListener === "function") {
+    mql.addListener(sync);
+    return () => mql.removeListener(sync);
+  }
+  return undefined;
+};
+
+/** Responsive narrow-viewport flag (`< 768px`). Read-only; never mutates desktop collapse state. */
+export const isMobileViewportAtom = atom((get) => get(isMobileViewportBaseAtom));
+
+/** Ephemeral mobile drawer open state (`< 768px`); intentionally never persisted to `ui-store`. */
+export const mobileDrawerOpenAtom = atom<boolean>(false);
+
+/** Convenience write-only atom to flip `mobileDrawerOpenAtom`. */
+export const toggleMobileDrawerOpenAtom = atom(null, (get, set) => {
+  set(mobileDrawerOpenAtom, !get(mobileDrawerOpenAtom));
+});
+
 function readSidebarCollapsed(): boolean {
   return readUiValue<unknown>(SIDEBAR_COLLAPSED_UI_KEY, false) === true;
 }
@@ -30,8 +82,12 @@ export const sidebarCollapsedAtom = atom(
   },
 );
 
-/** Convenience write-only atom to flip `sidebarCollapsedAtom`. */
+/** Convenience write-only atom to flip `sidebarCollapsedAtom` (or mobile drawer on `< 768px`). */
 export const toggleSidebarCollapsedAtom = atom(null, (get, set) => {
+  if (get(isMobileViewportAtom)) {
+    set(mobileDrawerOpenAtom, !get(mobileDrawerOpenAtom));
+    return;
+  }
   set(sidebarCollapsedAtom, !get(sidebarCollapsedAtom));
 });
 

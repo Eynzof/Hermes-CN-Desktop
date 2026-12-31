@@ -298,3 +298,35 @@
     padding: 0 8px;
   }
 }
+
+@media not all and (min-width: 768px) {
+  .page {
+    --conversation-max-width: 100% !important;
+    --h-timeline-top-inset: 56px;
+  }
+
+  .workArea :global([data-testid="preview-rail-shell"]) {
+    display: none !important;
+  }
+
+  .page :global([data-testid="topbar-preview-rail-btn"]) {
+    display: none;
+  }
+
+  .chatColumn :global([data-testid="chat-frosted-header"]) > div:last-child {
+    padding-left: 16px;
+    padding-right: calc(var(--h-floating-toolbar-w, 176px) + 24px);
+  }
+
+  .chatColumn :global(nav[aria-label="对话轮次定位"]) {
+    display: none;
+  }
+
+  .composerArea {
+    padding: 0 12px;
+  }
+
+  .composerArea:not(:has([data-flush-bottom="true"])) {
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+}
