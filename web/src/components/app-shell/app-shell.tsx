@@ -17,11 +17,17 @@ import { scheduleGroupsIdlePrewarm } from "@/hooks/use-group-prefetch";
 import { afterFirstPaint } from "@/lib/first-paint";
 import { scheduleBootPrewarm } from "@/lib/route-prefetch";
 import { onShellTopStripDragMouseDown } from "@/lib/window-drag";
+import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { useWorkbenchExtensions } from "@/lib/workbench-extensions";
 import { ArchiveUndoToast } from "@/components/session-actions/archive-undo-toast";
 import { FileExportToast } from "./file-export-toast";
 import { NotificationInboxHost } from "@/components/notifications/notification-inbox-host";
-import { sidebarCollapsedAtom, sidebarPeekingAtom } from "@/stores/sidebar-collapse";
+import {
+  isMobileViewportAtom,
+  mobileDrawerOpenAtom,
+  sidebarCollapsedAtom,
+  sidebarPeekingAtom,
+} from "@/stores/sidebar-collapse";
 import { AppSidebar } from "./app-sidebar";
 import { ConnectionTargetNotice } from "./connection-target-notice";
 import { GlobalNavigationShortcuts } from "./global-nav-shortcuts";
@@ -33,6 +39,7 @@ import {
 } from "./workbench-extension-slots";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
+import { SidebarToggle } from "./sidebar-toggle";
 import { useActiveTopTab, useRememberTopTabPath } from "./use-active-top-tab";
 import {
   MIN_WORKBENCH_PANE_WIDTH,
@@ -69,7 +76,9 @@ function AppShellLayout({ children }: AppShellProps) {
   const activeProfile = useActiveProfileName();
   const railOnly = isStandaloneKnowledgeRailOnly(location.pathname, activeTab, extensions);
   const [toolbarWidth, setToolbarWidth] = useState<number>(248);
-  const collapsed = useAtomValue(sidebarCollapsedAtom);
+  const isMobileViewport = useAtomValue(isMobileViewportAtom);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useAtom(mobileDrawerOpenAtom);
+  const desktopCollapsed = useAtomValue(sidebarCollapsedAtom);
   const [peeking, setPeeking] = useAtom(sidebarPeekingAtom);
   const edgePeekEnabled = useFeatureEnabled("sidebarEdgePeek");
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -125,15 +134,49 @@ function AppShellLayout({ children }: AppShellProps) {
     }, SIDEBAR_PEEK_LEAVE_DEBOUNCE_MS);
   }, [clearPeekLeaveTimer, setPeeking]);
 
-  const effectivePeeking = collapsed && edgePeekEnabled && peeking;
+  const collapsed = isMobileViewport || desktopCollapsed;
+  const effectivePeeking = isMobileViewport
+    ? mobileDrawerOpen
+    : desktopCollapsed && edgePeekEnabled && peeking;
   const isSidebarHidden = collapsed && !effectivePeeking;
+  const showEdgePeekZone = !isMobileViewport && desktopCollapsed && edgePeekEnabled;
+  const showResizeHandle = !isMobileViewport && !desktopCollapsed && !railOnly;
+  const routeKey = `${location.pathname}${location.search}`;
+  const prevRouteKeyRef = useRef(routeKey);
 
   useEffect(() => {
-    if (!collapsed || !edgePeekEnabled) {
+    if (isMobileViewport || !desktopCollapsed || !edgePeekEnabled) {
       clearPeekLeaveTimer();
       setPeeking(false);
     }
-  }, [clearPeekLeaveTimer, collapsed, edgePeekEnabled, setPeeking]);
+  }, [clearPeekLeaveTimer, desktopCollapsed, edgePeekEnabled, isMobileViewport, setPeeking]);
+
+  useEffect(() => {
+    if (!isMobileViewport) {
+      setMobileDrawerOpen(false);
+    }
+  }, [isMobileViewport, setMobileDrawerOpen]);
+
+  useEffect(() => {
+    if (prevRouteKeyRef.current === routeKey) return;
+    prevRouteKeyRef.current = routeKey;
+    if (isMobileViewport) {
+      setMobileDrawerOpen(false);
+    }
+  }, [isMobileViewport, routeKey, setMobileDrawerOpen]);
+
+  useEffect(() => {
+    if (!isMobileViewport || !mobileDrawerOpen) return;
+    return registerEscapeHandler({
+      id: "panel.dismiss-mobile-drawer",
+      priority: 30,
+      handler: (event) => {
+        event.preventDefault();
+        setMobileDrawerOpen(false);
+        return true;
+      },
+    });
+  }, [isMobileViewport, mobileDrawerOpen, setMobileDrawerOpen]);
 
   // Blur any focused element left inside the sidebar when it collapses out of view.
   useEffect(() => {
@@ -147,7 +190,7 @@ function AppShellLayout({ children }: AppShellProps) {
   // While peeking, collapse cleanly on window blur, viewport exit, or clicks outside
   // #app-sidebar (ignoring Portal menus/dialogs/popovers).
   useEffect(() => {
-    if (!effectivePeeking) return;
+    if (isMobileViewport || !effectivePeeking) return;
 
     const onWindowBlur = () => {
       dismissPeekNow();
@@ -194,41 +237,41 @@ function AppShellLayout({ children }: AppShellProps) {
       document.removeEventListener("pointerdown", onOutsidePointerDown, true);
       document.removeEventListener("pointermove", onPointerMove);
     };
-  }, [dismissPeekNow, effectivePeeking, schedulePeekLeave]);
+  }, [dismissPeekNow, effectivePeeking, isMobileViewport, schedulePeekLeave]);
 
   useEffect(() => () => clearPeekLeaveTimer(), [clearPeekLeaveTimer]);
 
   const handlePeekZoneEnter = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!collapsed || !edgePeekEnabled || event.pointerType === "touch") return;
+      if (isMobileViewport || !desktopCollapsed || !edgePeekEnabled || event.pointerType === "touch") return;
       clearPeekLeaveTimer();
       setPeeking(true);
     },
-    [clearPeekLeaveTimer, collapsed, edgePeekEnabled, setPeeking],
+    [clearPeekLeaveTimer, desktopCollapsed, edgePeekEnabled, isMobileViewport, setPeeking],
   );
 
   const handlePeekZoneLeave = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!collapsed || !edgePeekEnabled || event.pointerType === "touch") return;
+      if (isMobileViewport || !desktopCollapsed || !edgePeekEnabled || event.pointerType === "touch") return;
       schedulePeekLeave();
     },
-    [collapsed, edgePeekEnabled, schedulePeekLeave],
+    [desktopCollapsed, edgePeekEnabled, isMobileViewport, schedulePeekLeave],
   );
 
   const handleSidebarPointerEnter = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!collapsed || !edgePeekEnabled || event.pointerType === "touch") return;
+      if (isMobileViewport || !desktopCollapsed || !edgePeekEnabled || event.pointerType === "touch") return;
       clearPeekLeaveTimer();
     },
-    [clearPeekLeaveTimer, collapsed, edgePeekEnabled],
+    [clearPeekLeaveTimer, desktopCollapsed, edgePeekEnabled, isMobileViewport],
   );
 
   const handleSidebarPointerLeave = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!collapsed || !peeking || event.pointerType === "touch") return;
+      if (isMobileViewport || !desktopCollapsed || !peeking || event.pointerType === "touch") return;
       schedulePeekLeave();
     },
-    [collapsed, peeking, schedulePeekLeave],
+    [desktopCollapsed, isMobileViewport, peeking, schedulePeekLeave],
   );
 
   const handleToolbarWidth = useCallback((width: number) => {
@@ -259,9 +302,11 @@ function AppShellLayout({ children }: AppShellProps) {
       data-sidebar-rail-only={railOnly ? "true" : undefined}
       data-sidebar-peeking={effectivePeeking ? "true" : undefined}
       data-sidebar-resizing={resizing ? "true" : undefined}
+      data-mobile-viewport={isMobileViewport ? "true" : undefined}
+      data-mobile-drawer-open={isMobileViewport && mobileDrawerOpen ? "true" : undefined}
       onMouseDown={onShellTopStripDragMouseDown}
     >
-      {collapsed && edgePeekEnabled ? (
+      {showEdgePeekZone ? (
         <div
           ref={edgePeekZoneRef}
           className={s.edgePeekZone}
@@ -269,6 +314,15 @@ function AppShellLayout({ children }: AppShellProps) {
           aria-hidden="true"
           onPointerEnter={handlePeekZoneEnter}
           onPointerLeave={handlePeekZoneLeave}
+        />
+      ) : null}
+
+      {isMobileViewport && mobileDrawerOpen ? (
+        <div
+          className={s.mobileDrawerBackdrop}
+          data-testid="mobile-drawer-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileDrawerOpen(false)}
         />
       ) : null}
 
@@ -285,7 +339,7 @@ function AppShellLayout({ children }: AppShellProps) {
         onPointerLeave={handleSidebarPointerLeave}
       >
         <AppSidebar />
-        {!collapsed && !railOnly ? (
+        {showResizeHandle ? (
           <div
             ref={resizeHandleRef}
             className={s.sidebarResizeHandle}
@@ -306,6 +360,15 @@ function AppShellLayout({ children }: AppShellProps) {
       </div>
 
       <div className={s.mainSlot} style={mainStyle} data-testid="app-shell-main-slot">
+        {isMobileViewport ? (
+          <div
+            className={s.mobileDrawerTrigger}
+            data-testid="mobile-drawer-trigger-wrap"
+            data-no-drag
+          >
+            <SidebarToggle className={s.mobileDrawerBtn} />
+          </div>
+        ) : null}
         <ShellFloatingToolbar onWidthChange={handleToolbarWidth} />
         <NotificationInboxHost />
         <div className={s.topBannerStack} data-testid="shell-top-banner-stack">

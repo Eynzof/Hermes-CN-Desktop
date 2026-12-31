@@ -1,4 +1,4 @@
-import { sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
+import { isMobileViewportAtom, sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
 import { ariaShortcut } from "@/lib/keymap";
 import { SidebarToggle } from "./sidebar-toggle";
 import { getShortcutHint } from "@/lib/shortcut-registry";
@@ -43,6 +43,7 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
   const nextTheme = isDarkTheme ? "light-modern" : "dark-modern";
   const ThemeIcon = isDarkTheme ? UiSunIcon : UiMoonIcon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
+  const isMobileViewport = useAtomValue(isMobileViewportAtom);
   const collapsed = useAtomValue(sidebarCollapsedAtom);
   const searchShortcut = getShortcutHint("command-palette.toggle");
   const inboxShortcut = getShortcutHint("notifications-inbox.toggle");
@@ -73,13 +74,14 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
     const observer = new ResizeObserver(report);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [onWidthChange]);
+  }, [isMobileViewport, onWidthChange]);
 
   return (
     <div
       ref={rootRef}
       className={s.toolbarCluster}
       data-testid="shell-top-right-cluster"
+      data-mobile-viewport={isMobileViewport ? "true" : undefined}
       data-no-drag
     >
       <div
@@ -89,19 +91,21 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
         aria-label="全局快捷工具"
         data-no-drag
       >
-        {collapsed ? <SidebarToggle className={s.iconBtn} /> : null}
-        <button
-          type="button"
-          className={s.iconBtn}
-          data-testid="floating-command-palette-trigger"
-          onClick={openCommandPalette}
-          aria-keyshortcuts={ariaShortcut("command-palette.toggle")}
-          title={`搜索命令、对话或文件 (${searchShortcut})`}
-          aria-label={`搜索命令、对话或文件 (${searchShortcut})`}
-          data-no-drag
-        >
-          <ChatSearchIcon size={16} aria-hidden="true" />
-        </button>
+        {collapsed && !isMobileViewport ? <SidebarToggle className={s.iconBtn} /> : null}
+        {!isMobileViewport ? (
+          <button
+            type="button"
+            className={s.iconBtn}
+            data-testid="floating-command-palette-trigger"
+            onClick={openCommandPalette}
+            aria-keyshortcuts={ariaShortcut("command-palette.toggle")}
+            title={`搜索命令、对话或文件 (${searchShortcut})`}
+            aria-label={`搜索命令、对话或文件 (${searchShortcut})`}
+            data-no-drag
+          >
+            <ChatSearchIcon size={16} aria-hidden="true" />
+          </button>
+        ) : null}
 
         <button
           type="button"
@@ -144,7 +148,7 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
 
         <span className={s.sep} aria-hidden="true" />
 
-        <HelpMenu triggerClassName={s.iconBtn} />
+        {!isMobileViewport ? <HelpMenu triggerClassName={s.iconBtn} /> : null}
 
         <button
           type="button"

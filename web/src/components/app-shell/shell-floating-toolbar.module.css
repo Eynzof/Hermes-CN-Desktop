@@ -150,3 +150,24 @@
   border: 1px solid var(--h-bg-elevated);
   pointer-events: none;
 }
+
+@media not all and (min-width: 768px) {
+  .toolbarCluster {
+    right: 12px;
+    gap: 4px;
+  }
+
+  .toolbar :global([data-variant="compact"]) {
+    max-width: 80px;
+  }
+
+  .trailingSlot :global([data-testid="topbar-preview-rail-btn"]) {
+    display: none;
+  }
+
+  .trailingSlot :global([data-testid="chat-options-menu-trigger"]) {
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+  }
+}
