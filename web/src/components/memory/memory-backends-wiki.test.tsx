@@ -4,6 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
 
+import { HttpError } from "@/lib/http-error";
+
 const mocks = vi.hoisted(() => ({
   active: "",
   locked: false,
@@ -11,6 +13,15 @@ const mocks = vi.hoisted(() => ({
   providersRefetch: vi.fn().mockResolvedValue({ data: { active: "", options: [] } }),
   confirm: vi.fn().mockResolvedValue(true),
   wikiPluginInstalled: true,
+  providersError: null as unknown,
+  statusError: null as unknown,
+  configError: null as unknown,
+  providerInstalled: true,
+  openExternalUrl: vi.fn().mockResolvedValue(true),
+}));
+
+vi.mock("@/lib/external-links", () => ({
+  openExternalUrl: (...args: unknown[]) => mocks.openExternalUrl(...args),
 }));
 
 vi.mock("@/lib/use-confirm", () => ({
@@ -37,22 +48,27 @@ vi.mock("@/lib/transport", () => ({
 vi.mock("@/hooks/use-memory", () => ({
   VISIBLE_MEMORY_PROVIDERS: ["openviking", "hindsight"],
   useMemoryProviders: () => ({
-    data: {
-      active: mocks.active,
-      options: [
-        { name: "openviking", available: true, configured: false },
-        { name: "wander_memory_core", available: true, configured: true },
-      ],
-    },
-    error: null,
-    isError: false,
+    data: mocks.providersError
+      ? undefined
+      : {
+          active: mocks.active,
+          options: mocks.providerInstalled
+            ? [
+                { name: "openviking", available: true, configured: false },
+                { name: "wander_memory_core", available: true, configured: true },
+              ]
+            : [{ name: "openviking", available: true, configured: false }],
+        },
+    error: mocks.providersError,
+    isError: Boolean(mocks.providersError),
+    isSuccess: !mocks.providersError,
     isFetching: false,
     isLoading: false,
     refetch: mocks.providersRefetch,
   }),
   useMemoryProviderStatus: (provider: string) => ({
     data:
-      provider === "wander_memory_core"
+      provider === "wander_memory_core" && !mocks.statusError
         ? {
             provider: "wander_memory_core",
             active: mocks.active === "wander_memory_core",
@@ -67,21 +83,23 @@ vi.mock("@/hooks/use-memory", () => ({
             details: null,
           }
         : undefined,
-    error: null,
-    isError: false,
+    error: provider === "wander_memory_core" ? mocks.statusError : null,
+    isError: provider === "wander_memory_core" && Boolean(mocks.statusError),
     isFetching: false,
     isLoading: false,
     refetch: provider === "wander_memory_core" ? mocks.dynamicRefetch : vi.fn().mockResolvedValue({}),
   }),
   useMemoryProviderConfig: () => ({
-    data: {
-      name: "wander_memory_core",
-      label: "个人记忆星图",
-      fields: [],
-      setup: { dependencies_installed: true },
-    },
-    error: null,
-    isError: false,
+    data: mocks.configError
+      ? undefined
+      : {
+          name: "wander_memory_core",
+          label: "个人记忆星图（Wander Memory）",
+          fields: [],
+          setup: { dependencies_installed: true },
+        },
+    error: mocks.configError,
+    isError: Boolean(mocks.configError),
     isFetching: false,
     isLoading: false,
     refetch: vi.fn().mockResolvedValue({}),
@@ -120,6 +138,11 @@ beforeEach(() => {
   mocks.active = "";
   mocks.locked = false;
   mocks.wikiPluginInstalled = false;
+  mocks.providersError = null;
+  mocks.statusError = null;
+  mocks.configError = null;
+  mocks.providerInstalled = true;
+  mocks.openExternalUrl.mockReset().mockResolvedValue(true);
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.dynamicRefetch.mockReset().mockResolvedValue({});
   mocks.providersRefetch.mockReset().mockResolvedValue({ data: { active: "", options: [] } });
@@ -384,11 +407,177 @@ describe("MemoryBackendsPanel dynamic graph-memory provider", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getAllByText("个人记忆星图").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("个人记忆星图（Wander Memory）").length).toBeGreaterThanOrEqual(2);
     const summaryLabel = screen.getByText("总体状态").parentElement;
     expect(summaryLabel?.textContent).toContain("当前启用");
     expect(screen.getByTestId("memconfig-open-wiki-link").getAttribute("href")).toBe("/wiki");
     fireEvent.click(screen.getByRole("button", { name: "刷新全部" }));
     expect(mocks.dynamicRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders WanderMemoryIntroCard with official URL button and replaces 404 red error bars with calm not-installed guidance", () => {
+    mocks.providerInstalled = false;
+    mocks.statusError = new HttpError({
+      status: 404,
+      method: "GET",
+      path: "/api/memory/providers/wander_memory_core/status",
+    });
+    mocks.configError = new HttpError({
+      status: 404,
+      method: "GET",
+      path: "/api/memory/providers/wander_memory_core/config",
+    });
+
+    render(
+      <MemoryRouter>
+        <MemoryBackendsPanel view="wander_memory_core" />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("个人记忆星图（Wander Memory）")).toBeTruthy();
+    expect(screen.getByTestId("wander-memory-intro-card")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "查看功能与性能评测" }));
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
+
+    // Friendly status notice replaces harsh 404 / "配置读取失败" red error bars.
+    expect(screen.getByText("未安装")).toBeTruthy();
+    expect(screen.getByTestId("wander-memory-not-installed-notice").textContent).toContain(
+      "尚未检测到记忆星图",
+    );
+    expect(screen.queryByText(/找不到对应资源/)).toBeNull();
+    expect(screen.queryByText(/配置读取失败/)).toBeNull();
+  });
+
+  it("never masks real 500/401/timeout errors as not-installed even when provider is absent from /api/memory list", () => {
+    const realErrors: Array<{ label: string; error: unknown }> = [
+      {
+        label: "HTTP 500",
+        error: new HttpError({
+          status: 500,
+          method: "GET",
+          path: "/api/memory/providers/wander_memory_core/status",
+          rawBody: '{"detail":"internal error"}',
+        }),
+      },
+      {
+        label: "HTTP 401",
+        error: new HttpError({
+          status: 401,
+          method: "GET",
+          path: "/api/memory/providers/wander_memory_core/status",
+          rawBody: '{"detail":"unauthorized"}',
+        }),
+      },
+      {
+        label: "network timeout",
+        error: Object.assign(new Error("Request timed out"), { name: "TimeoutError" }),
+      },
+    ];
+
+    for (const { label, error } of realErrors) {
+      cleanup();
+      mocks.providerInstalled = false;
+      mocks.providersError = null;
+      mocks.statusError = error;
+      mocks.configError = error;
+
+      render(
+        <MemoryRouter>
+          <MemoryBackendsPanel view="wander_memory_core" />
+        </MemoryRouter>,
+      );
+
+      expect(screen.queryByText("未安装"), label).toBeNull();
+      expect(screen.queryByTestId("wander-memory-not-installed-notice"), label).toBeNull();
+      expect(screen.queryByTestId("wander-memory-config-not-installed-notice"), label).toBeNull();
+      expect(screen.getByText("运行异常"), label).toBeTruthy();
+      expect(screen.getByTestId("memory-status-error").getAttribute("role"), label).toBe("alert");
+      expect(screen.getByTestId("memory-config-error").getAttribute("role"), label).toBe("alert");
+      expect(screen.getByTestId("memory-config-error").textContent, label).toContain("配置读取失败");
+    }
+  });
+
+  it("decouples status=404 + config=500 and status=500 + config=404 so real server errors are never swallowed", () => {
+    const err404Status = new HttpError({
+      status: 404,
+      method: "GET",
+      path: "/api/memory/providers/wander_memory_core/status",
+    });
+    const err404Config = new HttpError({
+      status: 404,
+      method: "GET",
+      path: "/api/memory/providers/wander_memory_core/config",
+    });
+    const err500Status = new HttpError({
+      status: 500,
+      method: "GET",
+      path: "/api/memory/providers/wander_memory_core/status",
+    });
+    const err500Config = new HttpError({
+      status: 500,
+      method: "GET",
+      path: "/api/memory/providers/wander_memory_core/config",
+    });
+
+    // Case A: status=404 + config=500 (both when listed and unlisted)
+    for (const providerInstalled of [false, true]) {
+      cleanup();
+      mocks.providerInstalled = providerInstalled;
+      mocks.statusError = err404Status;
+      mocks.configError = err500Config;
+
+      render(
+        <MemoryRouter>
+          <MemoryBackendsPanel view="wander_memory_core" />
+        </MemoryRouter>,
+      );
+
+      expect(screen.getByTestId("wander-memory-not-installed-notice")).toBeTruthy();
+      expect(screen.queryByTestId("memory-status-error")).toBeNull();
+      const configErr = screen.getByTestId("memory-config-error");
+      expect(configErr.getAttribute("role")).toBe("alert");
+      expect(configErr.textContent).toContain("配置读取失败");
+    }
+
+    // Case B: status=500 + config=404 (both when listed and unlisted)
+    for (const providerInstalled of [false, true]) {
+      cleanup();
+      mocks.providerInstalled = providerInstalled;
+      mocks.statusError = err500Status;
+      mocks.configError = err404Config;
+
+      render(
+        <MemoryRouter>
+          <MemoryBackendsPanel view="wander_memory_core" />
+        </MemoryRouter>,
+      );
+
+      expect(screen.queryByText("未安装")).toBeNull();
+      expect(screen.queryByTestId("wander-memory-not-installed-notice")).toBeNull();
+      const statusErr = screen.getByTestId("memory-status-error");
+      expect(statusErr.getAttribute("role")).toBe("alert");
+      expect(statusErr.textContent).toContain("运行状态读取失败");
+      expect(screen.getByTestId("wander-memory-config-not-installed-notice")).toBeTruthy();
+    }
+
+    // Case C: providers=500 + status=404 + config=404 keeps providers error alert visible
+    cleanup();
+    mocks.providerInstalled = false;
+    mocks.providersError = new HttpError({
+      status: 500,
+      method: "GET",
+      path: "/api/memory",
+    });
+    mocks.statusError = err404Status;
+    mocks.configError = err404Config;
+
+    render(
+      <MemoryRouter>
+        <MemoryBackendsPanel view="wander_memory_core" />
+      </MemoryRouter>,
+    );
+
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts.some((el) => el.textContent?.includes("记忆后端列表读取失败"))).toBe(true);
   });
 });

@@ -86,19 +86,27 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
   });
 
-  it("persists reordered items to v2 localStorage and resets cleanly", () => {
-    const reordered = reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "kanban", "agents");
+  it("rejects dragging Zone 0/Zone 2 items and persists Zone 1 shortcut reordering to v2 localStorage", () => {
+    // Zone 0 (workbench) and Zone 2 (system) items are locked and cannot be dragged or crossed.
+    expect(reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "kanban", "agents")).toBeNull();
+    expect(reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "config", "chats")).toBeNull();
+    expect(reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "advanced", "config")).toBeNull();
+    expect(reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "shortcut:profiles", "config")).toBeNull();
+    expect(reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "shortcut:models", "artifacts")).toBeNull();
+
+    // Zone 1 shortcuts reorder cleanly within the middle zone.
+    const reordered = reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "shortcut:mcp", "shortcut:models");
     expect(reordered).toEqual([
       "chats",
-      "kanban",
       "agents",
       "groups",
       "artifacts",
+      "kanban",
+      "shortcut:mcp",
       "shortcut:models",
       "shortcut:skills",
       "shortcut:im",
       "shortcut:profiles",
-      "shortcut:mcp",
       "config",
       "advanced",
     ]);
@@ -115,38 +123,19 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     expect(readRailNavOrder()).toEqual(RAIL_NAV_DEFAULT_ORDER);
   });
 
-  it("migrates legacy v1 custom order to v2 while preserving drag order and inserting default shortcuts before system items", () => {
+  it("migrates legacy v1 custom order to strict 3-zone v2 layout with default shortcuts between workbench and system", () => {
     const legacyV1 = ["chats", "groups", "agents", "projects", "kanban", "artifacts", "config", "advanced"];
     window.localStorage.setItem(RAIL_NAV_ORDER_STORAGE_KEY, JSON.stringify(legacyV1));
 
     const migrated = readRailNavConfig();
     expect(migrated.version).toBe(2);
     expect(migrated.pinned).toEqual(["models", "skills", "im", "profiles", "mcp"]);
-    expect(migrated.order).toEqual([
-      "chats",
-      "groups",
-      "agents",
-      "kanban",
-      "artifacts",
-      "shortcut:models",
-      "shortcut:skills",
-      "shortcut:im",
-      "shortcut:profiles",
-      "shortcut:mcp",
-      "config",
-      "advanced",
-    ]);
-    expect(window.localStorage.getItem(RAIL_NAV_CONFIG_STORAGE_KEY)).not.toBeNull();
+    expect(migrated.order).toEqual(RAIL_NAV_DEFAULT_ORDER);
     expect(window.localStorage.getItem(RAIL_NAV_ORDER_STORAGE_KEY)).toBeNull();
 
-    // Pure helper preserves custom order even when config was moved earlier.
+    // Pure helper enforces 3-zone partitioning even when config was moved earlier in legacy v1.
     const mixedV1 = migrateV1RailNavOrder(["chats", "config", "agents", "groups", "kanban", "artifacts", "advanced"]);
-    expect(mixedV1.order.indexOf("shortcut:models")).toBe(1);
-    expect(mixedV1.order.indexOf("shortcut:skills")).toBe(2);
-    expect(mixedV1.order.indexOf("shortcut:im")).toBe(3);
-    expect(mixedV1.order.indexOf("shortcut:profiles")).toBe(4);
-    expect(mixedV1.order.indexOf("shortcut:mcp")).toBe(5);
-    expect(mixedV1.order.indexOf("config")).toBe(6);
+    expect(mixedV1.order).toEqual(RAIL_NAV_DEFAULT_ORDER);
   });
 
   it("supports pinning, unpinning, toggling shortcuts and notifying subscribers", () => {
@@ -186,17 +175,33 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     }
   });
 
-  it("places wiki right after memory, computer-use right after browser, and mobile-access right after im in PINNABLE_RAIL_SHORTCUT_IDS", () => {
-    const memoryIdx = PINNABLE_RAIL_SHORTCUT_IDS.indexOf("memory");
-    expect(memoryIdx).toBeGreaterThanOrEqual(0);
-    expect(PINNABLE_RAIL_SHORTCUT_IDS[memoryIdx + 1]).toBe("wiki");
+  it("excludes retired shortcut:wiki (promoted to Level-1) and keeps computer-use after browser and mobile-access after im", () => {
+    expect((PINNABLE_RAIL_SHORTCUT_IDS as readonly string[]).includes("wiki")).toBe(false);
 
-    pinRailShortcut("wiki");
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp", "wiki"]);
-    expect(readRailNavOrder()).toContain("shortcut:wiki");
+    // Persisted legacy shortcut:wiki is stripped automatically without affecting other shortcuts.
+    window.localStorage.setItem(
+      RAIL_NAV_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        version: 2,
+        order: [
+          "chats",
+          "agents",
+          "groups",
+          "artifacts",
+          "kanban",
+          "shortcut:models",
+          "shortcut:wiki",
+          "shortcut:mcp",
+          "config",
+          "advanced",
+        ],
+        pinned: ["models", "wiki", "mcp"],
+      }),
+    );
+    expect(readPinnedRailShortcuts()).toEqual(["models", "mcp"]);
+    expect(readRailNavOrder()).not.toContain("shortcut:wiki");
 
-    unpinRailShortcut("wiki");
-    expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
+    __resetRailNavOrderForTests();
 
     const browserIdx = PINNABLE_RAIL_SHORTCUT_IDS.indexOf("browser");
     expect(browserIdx).toBeGreaterThanOrEqual(0);
@@ -218,20 +223,75 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
     expect(readPinnedRailShortcuts()).toEqual(["models", "skills", "im", "profiles", "mcp"]);
   });
 
-  it("normalizes corrupted, duplicate, or legacy persisted orders by dropping stale projects item", () => {
-    expect(normalizeRailNavOrder(["config", "chats", "projects", "config", "unknown"])).toEqual([
-      "config",
+  it("auto-heals corrupted, duplicate, or cross-zone mixed persisted orders back into 3 locked zones", () => {
+    expect(
+      normalizeRailNavOrder([
+        "config",
+        "chats",
+        "shortcut:profiles",
+        "projects",
+        "advanced",
+        "shortcut:models",
+        "config",
+        "unknown",
+      ]),
+    ).toEqual([
       "chats",
       "agents",
       "groups",
       "artifacts",
       "kanban",
+      "shortcut:profiles",
+      "shortcut:models",
+      "config",
       "advanced",
     ]);
+
+    // Specifically restores both dividers when a shortcut was historically dragged between config and advanced.
+    window.localStorage.setItem(
+      RAIL_NAV_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        version: 2,
+        order: [
+          "chats",
+          "agents",
+          "groups",
+          "artifacts",
+          "kanban",
+          "shortcut:models",
+          "shortcut:skills",
+          "shortcut:im",
+          "shortcut:mcp",
+          "config",
+          "shortcut:profiles",
+          "advanced",
+        ],
+        pinned: ["models", "skills", "im", "mcp", "profiles"],
+      }),
+    );
+    const healed = readRailNavOrder();
+    expect(healed).toEqual([
+      "chats",
+      "agents",
+      "groups",
+      "artifacts",
+      "kanban",
+      "shortcut:models",
+      "shortcut:skills",
+      "shortcut:im",
+      "shortcut:mcp",
+      "shortcut:profiles",
+      "config",
+      "advanced",
+    ]);
+    expect(
+      healed.flatMap((_, idx) => (shouldShowRailGroupDividerBefore(healed, idx) ? [idx] : [])),
+    ).toEqual([5, 10]);
+
     expect(normalizeRailNavOrder("not-an-array")).toEqual(RAIL_NAV_DEFAULT_ORDER);
   });
 
-  it("renders group dividers at zone boundaries only when workbench, shortcut, and system zones stay cleanly partitioned", () => {
+  it("renders group dividers at zone boundaries for 3 zones (or 1 divider when middle shortcut zone is empty)", () => {
     // Default 5 workbench + 5 shortcuts + 2 system -> dividers before index 5 and index 10.
     const dividerIndices = RAIL_NAV_DEFAULT_ORDER.flatMap((_, idx) =>
       shouldShowRailGroupDividerBefore(RAIL_NAV_DEFAULT_ORDER, idx) ? [idx] : [],
@@ -249,10 +309,18 @@ describe("rail-nav-order (Scheme A + v1->v2 migration + pin/unpin)", () => {
       ),
     ).toEqual([5]);
 
-    // Mixed cross-zone order hides dividers cleanly.
-    const mixed = reorderRailNavIds(RAIL_NAV_DEFAULT_ORDER, "config", "chats")!;
-    for (let i = 0; i < mixed.length; i += 1) {
-      expect(shouldShowRailGroupDividerBefore(mixed, i)).toBe(false);
+    // Raw unnormalized mixed array still reports false if passed directly.
+    const syntheticMixed = [
+      "config",
+      "chats",
+      "agents",
+      "groups",
+      "artifacts",
+      "kanban",
+      "advanced",
+    ] as const;
+    for (let i = 0; i < syntheticMixed.length; i += 1) {
+      expect(shouldShowRailGroupDividerBefore(syntheticMixed, i)).toBe(false);
     }
   });
 });

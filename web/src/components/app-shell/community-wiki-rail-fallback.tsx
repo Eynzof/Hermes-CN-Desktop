@@ -1,20 +1,20 @@
+import type { MouseEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { NavDocsIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
-import { useWikiMemoryAvailability } from "@/hooks/use-wiki-memory";
 import s from "./workbench-rail-nav.module.css";
 
+export interface CommunityWikiRailFallbackProps {
+  onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
+}
+
 /**
- * Default top-level rail entry (`记忆星图`) shown ONLY when no `WorkbenchExtension`
- * overrides `railSlots.knowledge` AND the local graph-memory capability is enabled
- * in the current profile.
+ * Permanent Level-1 rail entry (`记忆星图`) rendered between `产物库` and `看板`
+ * whenever no `WorkbenchExtension` overrides `railSlots.knowledge`.
  */
-export function CommunityWikiRailFallback() {
-  const wikiMemory = useWikiMemoryAvailability({ checkInstalled: false });
+export function CommunityWikiRailFallback({ onContextMenu }: CommunityWikiRailFallbackProps) {
   const location = useLocation();
   const navigate = useNavigate();
-
-  if (!wikiMemory.enabled) return null;
 
   const active =
     location.pathname === "/knowledge" ||
@@ -29,8 +29,9 @@ export function CommunityWikiRailFallback() {
         data-rail-item="knowledge"
         aria-label="记忆星图"
         aria-current={active ? "page" : undefined}
-        title="记忆星图"
+        title="记忆星图（Wander Memory）"
         onClick={() => navigate("/knowledge")}
+        onContextMenu={onContextMenu}
         data-no-drag
       >
         <span className={s.railBtnIcon} aria-hidden="true">

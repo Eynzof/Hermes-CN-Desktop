@@ -2,12 +2,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   wikiEnabled: false,
+  openExternalUrl: vi.fn().mockResolvedValue(true),
+}));
+
+vi.mock("@/lib/external-links", () => ({
+  openExternalUrl: (...args: unknown[]) => mocks.openExternalUrl(...args),
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({
@@ -66,11 +71,12 @@ const WIKI_GRAPH_CSS_PATH = path.resolve(
 describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
   beforeEach(() => {
     mocks.wikiEnabled = false;
+    mocks.openExternalUrl.mockClear();
   });
 
   afterEach(cleanup);
 
-  it("renders compact SettingsHero without MemorySystemTabs and links setup alert to wander_memory_core config", () => {
+  it("renders single SettingsHero with inline official URL CTA (no duplicate intro card) and links setup alert to wander_memory_core config", () => {
     render(
       <MemoryRouter initialEntries={["/wiki"]}>
         <WikiRoute />
@@ -85,14 +91,44 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
         "仅保存在本机的个人长期记忆观测台。对话中的关键事实与规则会自动沉淀为星图与演进脉络，规则冲突由你亲自拍板。",
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 3, name: "记忆星图" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 3, name: "记忆星图（Wander Memory）" })).toBeTruthy();
+    // Never stack a duplicate WanderMemoryIntroCard under SettingsHero in embedded /wiki.
+    expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
+    const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
+    expect(ctaBtn.closest('[data-testid="wiki-route"]')).toBeTruthy();
+    fireEvent.click(ctaBtn);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
     const setupLink = screen.getByRole("link", { name: "前往记忆插件配置" });
     expect(setupLink.getAttribute("href")).toBe("/memory/providers/wander_memory_core");
     expect(setupLink.className).toBeTruthy();
-    expect(screen.getByTestId("mock-wiki-workspace-panel").getAttribute("data-initial-view")).toBe("graph");
+    const panel = screen.getByTestId("mock-wiki-workspace-panel");
+    expect(panel.getAttribute("data-initial-view")).toBe("graph");
+    expect(panel.textContent).toBe("个人记忆星图（Wander Memory）");
   });
 
-  it("hides setup notice when graph memory is enabled, sets standalone marker, and forwards ?focus= deep-link", () => {
+  it("merges standalone /knowledge disabled notice and intro CTA into one compact banner without stacking two cards", () => {
+    mocks.wikiEnabled = false;
+    render(
+      <MemoryRouter initialEntries={["/knowledge"]}>
+        <WikiRoute standalone />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("wiki-route").getAttribute("data-standalone")).toBe("true");
+    expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const banner = screen.getByTestId("wiki-standalone-setup-banner");
+    expect(banner.textContent).toContain("个人记忆星图（Wander Memory）");
+    const setupLink = screen.getByRole("link", { name: "前往记忆插件配置" });
+    expect(banner.contains(setupLink)).toBe(true);
+    expect(setupLink.getAttribute("href")).toBe("/memory/providers/wander_memory_core");
+    const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
+    expect(banner.contains(ctaBtn)).toBe(true);
+    fireEvent.click(ctaBtn);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
+  });
+
+  it("releases full canvas height in enabled standalone /knowledge (no block intro card) while keeping top-bar external CTA and ?focus= deep-link", () => {
     mocks.wikiEnabled = true;
     render(
       <MemoryRouter initialEntries={["/knowledge?focus=pg_star_1"]}>
@@ -101,8 +137,18 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     );
 
     expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.getByTestId("wiki-route").getAttribute("data-standalone")).toBe("true");
+    const wikiRouteEl = screen.getByTestId("wiki-route");
+    expect(wikiRouteEl.getAttribute("data-standalone")).toBe("true");
+    expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
+    expect(screen.queryByTestId("wiki-standalone-setup-banner")).toBeNull();
     expect(screen.queryByRole("link", { name: "前往记忆插件配置" })).toBeNull();
+    // Lightweight external link button lives in the top bar (outside wikiPage block flow)
+    // and carries a responsive class so narrow mobile widths preserve the page title.
+    const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
+    expect(wikiRouteEl.contains(ctaBtn)).toBe(false);
+    expect(ctaBtn.className).toContain("topBarWebsiteAction");
+    fireEvent.click(ctaBtn);
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");
     const panel = screen.getByTestId("mock-wiki-workspace-panel");
     expect(panel).toBeTruthy();
     expect(panel.getAttribute("data-initial-page")).toBe("pg_star_1");
@@ -163,5 +209,21 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     expect(wikiModuleCss).toContain("@container section-body (max-width: 720px)");
     expect(wikiModuleCss).toContain("height: 520px;");
     expect(wikiModuleCss).toContain("min-height: 480px;");
+    // Short-viewport height fallback keeps .wk-graph-stage from squishing the cold-start card into the toolbar.
+    const setupAlertBlock = wikiModuleCss.match(/\.setupAlert\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(setupAlertBlock).toContain("flex: 0 0 auto;");
+    expect(wikiModuleCss).toContain("@media (max-height: 804px)");
+    expect(wikiModuleCss).toContain("overflow-y: auto;");
+    expect(wikiModuleCss).toContain("min-height: 540px;");
+    // Narrow hero & mobile TopBar guards prevent icon-column stretch (<=820px) and title collapse (<=640px).
+    const narrowHeroBlock =
+      wikiModuleCss.match(/@media\s*\(max-width:\s*820px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(narrowHeroBlock).toContain(".heroActions");
+    expect(narrowHeroBlock).toContain("grid-column: 1 / -1;");
+    expect(narrowHeroBlock).toContain("justify-self: start;");
+    const mobileTopBarBlock =
+      wikiModuleCss.match(/@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(mobileTopBarBlock).toContain(".topBarWebsiteAction");
+    expect(mobileTopBarBlock).toContain("display: none;");
   });
 });

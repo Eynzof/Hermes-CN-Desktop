@@ -1,10 +1,11 @@
 import { useMemo } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { NavDocsIcon } from "@hermes/icons";
+import { NavDocsIcon, NavExternalIcon } from "@hermes/icons";
 import { WikiWorkspacePanel } from "@hermes/wiki-ui";
 import "@hermes/wiki-ui/styles.css";
-import { Alert } from "@hermes/shared-ui";
+import { Alert, Button } from "@hermes/shared-ui";
+import { WANDER_MEMORY_WEBSITE_URL } from "@/components/memory/wander-memory-intro-card";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useWikiMemoryAvailability } from "@/hooks/use-wiki-memory";
 import { openExternalUrl } from "@/lib/external-links";
@@ -68,11 +69,28 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
 
   const providerConfigPath = `/memory/providers/${encodeURIComponent(GRAPH_MEMORY_PROTOCOL.providerId)}`;
   const maintainFocusPath = `/models/auxiliary?focus=${encodeURIComponent(GRAPH_MEMORY_PROTOCOL.maintainTaskKey)}`;
+  const openWebsite = () => {
+    void openExternalUrl(WANDER_MEMORY_WEBSITE_URL);
+  };
 
   return (
     <SectionShell
-      title="记忆星图"
-      sub="个人记忆星图 · 星盘观测、演进脉络与待决定事项"
+      title="记忆星图（Wander Memory）"
+      sub="个人记忆星图（Wander Memory） · 星盘观测、演进脉络与待决定事项"
+      topBarActions={
+        standalone && wikiMemory.enabled ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className={s.topBarWebsiteAction}
+            trailingIcon={<NavExternalIcon size={12} aria-hidden="true" />}
+            onClick={openWebsite}
+          >
+            查看功能与性能评测
+          </Button>
+        ) : undefined
+      }
       fitViewport
     >
       <div
@@ -85,16 +103,29 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
             className={s.wikiHero}
             icon={<NavDocsIcon size={24} />}
             eyebrow="本地个人记忆星图"
-            title="记忆星图"
+            title="记忆星图（Wander Memory）"
             description="仅保存在本机的个人长期记忆观测台。对话中的关键事实与规则会自动沉淀为星图与演进脉络，规则冲突由你亲自拍板。"
+            badge={
+              <div className={s.heroActions}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  trailingIcon={<NavExternalIcon size={12} aria-hidden="true" />}
+                  onClick={openWebsite}
+                >
+                  查看功能与性能评测
+                </Button>
+              </div>
+            }
           />
         ) : null}
 
-        {!wikiMemory.enabled ? (
-          <Alert tone="info" size="sm">
+        {!standalone && !wikiMemory.enabled ? (
+          <Alert tone="info" size="sm" className={s.setupAlert}>
             <div className={s.setupNotice}>
               <span>
-                当前档案尚未启用个人记忆星图插件，内置记忆照常可用。
+                当前档案尚未启用个人记忆星图（Wander Memory）插件，内置记忆照常可用。
               </span>
               <Link to={providerConfigPath} className={s.setupLink}>
                 前往记忆插件配置
@@ -103,12 +134,41 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
           </Alert>
         ) : null}
 
+        {standalone && !wikiMemory.enabled ? (
+          <section
+            className={s.standaloneBanner}
+            data-testid="wiki-standalone-setup-banner"
+            aria-label="个人记忆星图未启用引导"
+          >
+            <div className={s.standaloneBannerText}>
+              <strong>当前档案尚未启用个人记忆星图（Wander Memory）</strong>
+              <span>
+                Hermes 中文社区自研的本地长期记忆引擎，会自动沉淀对话里的关键事实和偏好，数据只留在你本机，原有内置记忆照常可用。
+              </span>
+            </div>
+            <div className={s.standaloneBannerActions}>
+              <Link to={providerConfigPath} className={s.setupLink}>
+                前往记忆插件配置
+              </Link>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                trailingIcon={<NavExternalIcon size={12} aria-hidden="true" />}
+                onClick={openWebsite}
+              >
+                查看功能与性能评测
+              </Button>
+            </div>
+          </section>
+        ) : null}
+
         <div className={s.workspaceFrame}>
           <WikiWorkspacePanel
             key={profile}
             adapter={adapter}
             profileKey={profile}
-            title="个人记忆星图"
+            title="个人记忆星图（Wander Memory）"
             initialView="graph"
             initialPageUid={focusPageUid}
             privacyShortcutLabel={privacyShortcutLabel}

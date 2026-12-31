@@ -6,10 +6,7 @@ import {
   useEffect,
   useMemo,
   useState,
-  type AnimationEvent,
-  type FocusEvent,
   type MouseEvent,
-  type PointerEvent,
 } from "react";
 import { useAtomValue } from "jotai";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -20,48 +17,34 @@ import {
   closestCenter,
   useSensor,
   useSensors,
-  type AutoScrollOptions,
   type DragCancelEvent,
   type DragEndEvent,
   type DragStartEvent,
-  type Modifier,
-  type Modifiers,
 } from "@dnd-kit/core";
 import {
   SortableContext,
   sortableKeyboardCoordinates,
-  useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
-import {
-  ImChatBubbleIcon,
-  NavAgentIcon,
-  NavArtifactsIcon,
-  NavGroupsIcon,
-  NavKanbanIcon,
-  UiSettingsIcon,
-  UiSlidersIcon,
-  type HermesIconComponent,
-} from "@hermes/icons";
 import { useMemoryPendingSummary } from "@/hooks/use-memory-pending";
 import { useGroupPrefetchHandlers } from "@/hooks/use-group-prefetch";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useStatus } from "@/hooks/use-status";
 import {
+  RAIL_NAV_SYSTEM_IDS,
+  RAIL_NAV_WORKBENCH_IDS,
   isDefaultRailNavOrder,
+  isRailShortcutItemId,
   parseRailShortcutItemId,
   readRailNavConfig,
   reorderRailNavIds,
   resetRailNavOrder,
-  shouldShowRailGroupDividerBefore,
   subscribeRailNavConfigChanges,
   toRailShortcutItemId,
   unpinRailShortcut,
   writeRailNavOrder,
-  type RailCoreItemId,
   type RailNavItemId,
-  type RailShortcutId,
+  type RailShortcutItemId,
 } from "@/lib/rail-nav-order";
 import { preloadRoute } from "@/lib/route-preload";
 import { chatSessionSummaryMapAtom } from "@/lib/session-activity";
@@ -83,7 +66,6 @@ import {
 } from "./agent-route-memory";
 import { isAgentChatActive } from "@/components/bots/agent-roster-section";
 import {
-  RAIL_SHORTCUT_DEFS,
   findMatchingPinnedShortcut,
   rememberShortcutPath,
   shortcutRailDestination,
@@ -109,262 +91,31 @@ import {
   useIsWorkbenchExtensionActive,
 } from "./workbench-extension-slots";
 import type { WorkbenchRailView } from "./workbench-chat-helpers";
-import smAdvanced from "./rail-shortcut-motion-advanced.module.css";
-import smConfig from "./rail-shortcut-motion-config.module.css";
+import {
+  FixedRailButton,
+  RAIL_CORE_DEFS,
+  RAIL_DND_AUTO_SCROLL,
+  RAIL_DND_MODIFIERS,
+  RailNavContextMenu,
+  SortableRailButton,
+  resolveRailRenderDef,
+  restrictRailDragToVerticalAxis,
+  type RailRenderDef,
+} from "./workbench-rail-nav-parts";
 import s from "./workbench-rail-nav.module.css";
 
-interface RailRenderDef {
-  id: RailNavItemId;
-  label: string;
-  title: string;
-  icon: HermesIconComponent;
-  path: string;
-  railView?: WorkbenchRailView;
-  topTab?: "skills" | "advanced";
-  shortcutId?: RailShortcutId;
-  shortcutSection?: "config" | "advanced";
-}
-
-const RAIL_CORE_DEFS: Record<RailCoreItemId, RailRenderDef> = {
-  chats: { id: "chats", label: "对话", title: "对话", icon: ImChatBubbleIcon, path: "/", railView: "chats" },
-  agents: { id: "agents", label: "智能体", title: "智能体", icon: NavAgentIcon, path: "/agents", railView: "agents" },
-  groups: { id: "groups", label: "群聊", title: "群聊", icon: NavGroupsIcon, path: "/groups", railView: "groups" },
-  artifacts: { id: "artifacts", label: "产物库", title: "产物库", icon: NavArtifactsIcon, path: "/artifacts" },
-  kanban: { id: "kanban", label: "看板", title: "看板", icon: NavKanbanIcon, path: "/kanban" },
-  config: { id: "config", label: "配置", title: "配置", icon: UiSlidersIcon, path: "/capabilities", topTab: "skills" },
-  advanced: { id: "advanced", label: "高级", title: "高级", icon: UiSettingsIcon, path: "/common", topTab: "advanced" },
-};
-
-function resolveRailRenderDef(itemId: RailNavItemId): RailRenderDef {
-  const shortcutId = parseRailShortcutItemId(itemId);
-  if (shortcutId) {
-    const def = RAIL_SHORTCUT_DEFS[shortcutId];
-    return {
-      id: itemId,
-      label: def.label,
-      title: def.fullLabel,
-      icon: def.icon,
-      path: def.path,
-      shortcutId,
-      shortcutSection: def.section,
-    };
-  }
-  return RAIL_CORE_DEFS[itemId as RailCoreItemId];
-}
+export { restrictRailDragToVerticalAxis };
 
 const CONFIG_TAB_DEF = TOP_TABS.find((t) => t.id === "skills")!;
 const ADVANCED_TAB_DEF = TOP_TABS.find((t) => t.id === "advanced")!;
-const RAIL_ICON_MOTION_FALLBACK_MS = 520;
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-function isFocusVisibleTarget(el: HTMLElement): boolean {
-  try {
-    return el.matches(":focus-visible");
-  } catch {
-    return false;
-  }
-}
-
-function useRailIconMotion(
-  disabledOrBusy: boolean,
-  active: boolean,
-  railDragging: boolean,
-) {
-  const [animating, setAnimating] = useState(false);
-
-  useEffect(() => {
-    if (active || disabledOrBusy || railDragging) {
-      setAnimating(false);
-    }
-  }, [active, disabledOrBusy, railDragging]);
-
-  useEffect(() => {
-    if (!animating) return;
-    const timer = window.setTimeout(() => {
-      setAnimating(false);
-    }, RAIL_ICON_MOTION_FALLBACK_MS);
-    return () => window.clearTimeout(timer);
-  }, [animating]);
-
-  const trigger = useCallback(() => {
-    if (active || disabledOrBusy || railDragging || prefersReducedMotion()) {
-      return;
-    }
-    setAnimating((prev) => (prev ? prev : true));
-  }, [active, disabledOrBusy, railDragging]);
-
-  const onAnimationEnd = useCallback((event: AnimationEvent<HTMLSpanElement>) => {
-    if (event.target !== event.currentTarget) return;
-    setAnimating(false);
-  }, []);
-
-  return { animating, trigger, onAnimationEnd };
-}
-
-export const restrictRailDragToVerticalAxis: Modifier = ({
-  transform,
-  draggingNodeRect,
-  scrollableAncestorRects,
-  containerNodeRect,
-}) => {
-  const bounds = scrollableAncestorRects[0] ?? containerNodeRect;
-  let y = transform.y;
-  if (draggingNodeRect && bounds) {
-    const minY = bounds.top - draggingNodeRect.top;
-    const maxY = bounds.bottom - draggingNodeRect.bottom;
-    if (minY <= maxY) y = Math.min(Math.max(y, minY), maxY);
-  }
-  return { ...transform, x: 0, y };
-};
-
-const RAIL_DND_MODIFIERS: Modifiers = [restrictRailDragToVerticalAxis];
-const RAIL_DND_AUTO_SCROLL: AutoScrollOptions = {
-  threshold: { x: 0, y: 0.2 },
-  layoutShiftCompensation: { x: false, y: true },
-  canScroll: (element) => element.tagName === "NAV",
-};
+type RailContextMenuItemId = RailNavItemId | "knowledge";
 
 export interface WorkbenchRailNavProps {
   activeRailView: WorkbenchRailView;
   liveCount?: number;
   showCompactBrand?: boolean;
   onSelectRailView: (view: WorkbenchRailView) => void;
-}
-
-interface SortableRailButtonProps {
-  item: RailRenderDef;
-  active: boolean;
-  railDragging: boolean;
-  liveCount: number;
-  agentLiveCount: number;
-  groupDotTone: "working" | "pending" | null;
-  showPendingMemoryBadge: boolean;
-  pendingMemoryCount: number;
-  advancedStatusDot: { tone: "offline" | "busy"; label: string } | null;
-  onClick: () => void;
-  onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
-  onPreload?: () => void;
-  onCancelPreload?: () => void;
-}
-
-function SortableRailButton({
-  item,
-  active,
-  railDragging,
-  liveCount,
-  agentLiveCount,
-  groupDotTone,
-  showPendingMemoryBadge,
-  pendingMemoryCount,
-  advancedStatusDot,
-  onClick,
-  onContextMenu,
-  onPreload,
-  onCancelPreload,
-}: SortableRailButtonProps) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
-  const style = {
-    transform: CSS.Transform.toString(transform ? { ...transform, x: 0 } : null),
-    transition,
-  };
-
-  const iconMotion = useRailIconMotion(false, active, railDragging || isDragging);
-
-  const handlePointerEnter = (event: PointerEvent<HTMLButtonElement>) => {
-    if (event.pointerType === "touch") return;
-    iconMotion.trigger();
-  };
-
-  const handleFocus = (event: FocusEvent<HTMLButtonElement>) => {
-    onPreload?.();
-    if (isFocusVisibleTarget(event.currentTarget)) {
-      iconMotion.trigger();
-    }
-  };
-
-  const Icon = item.icon;
-  const iconClassName =
-    item.shortcutSection === "config"
-      ? `${s.railBtnIcon} ${smConfig.shortcutIcon}`
-      : item.shortcutSection === "advanced"
-        ? `${s.railBtnIcon} ${smAdvanced.shortcutIcon}`
-        : s.railBtnIcon;
-  const { role: _role, tabIndex: _tabIndex, ...dragAria } = attributes;
-  const buttonTitle =
-    item.id === "advanced" && advancedStatusDot
-      ? `${item.title} · ${advancedStatusDot.label}`
-      : item.title;
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      className={s.railItemWrap}
-      data-dragging={isDragging ? "true" : undefined}
-      {...dragAria}
-      {...listeners}
-    >
-      <button
-        type="button"
-        className={s.railBtn}
-        data-rail-item={item.id}
-        data-rail-shortcut={item.shortcutId ?? undefined}
-        data-active={active ? "true" : undefined}
-        aria-label={item.label}
-        aria-current={active ? "page" : undefined}
-        title={buttonTitle}
-        onClick={onClick}
-        onContextMenu={onContextMenu}
-        onPointerEnter={handlePointerEnter}
-        onMouseEnter={onPreload}
-        onMouseLeave={onCancelPreload}
-        onFocus={handleFocus}
-        onBlur={onCancelPreload}
-        data-no-drag
-      >
-        <span
-          className={iconClassName}
-          data-icon-anim={item.id}
-          data-icon-animating={iconMotion.animating ? "true" : undefined}
-          onAnimationEnd={iconMotion.onAnimationEnd}
-          aria-hidden="true"
-        >
-          <Icon size={20} aria-hidden="true" />
-        </span>
-        <span className={s.railBtnLabel} aria-hidden="true">
-          {item.label}
-        </span>
-        {item.id === "chats" && liveCount > 0 ? (
-          <span className={s.railLiveDot} data-testid="rail-chats-live-dot" aria-hidden="true" />
-        ) : null}
-        {item.id === "agents" && agentLiveCount > 0 ? (
-          <span className={s.railLiveDot} data-testid="rail-agents-live-dot" aria-hidden="true" />
-        ) : null}
-        {item.id === "groups" && groupDotTone ? (
-          <span className={s.railLiveDot} data-tone={groupDotTone} data-testid="rail-groups-live-dot" aria-hidden="true" />
-        ) : null}
-        {showPendingMemoryBadge && pendingMemoryCount > 0 ? (
-          <span
-            className={s.railBadge}
-            data-testid="nav-memory-pending-badge"
-            aria-label={`${pendingMemoryCount} 条待审记忆`}
-            title={`有 ${pendingMemoryCount} 条待审记忆变更`}
-          >
-            {pendingMemoryCount > 99 ? "99+" : pendingMemoryCount}
-          </span>
-        ) : null}
-        {item.id === "advanced" && advancedStatusDot ? (
-          <span className={s.kernelStatusDot} data-testid="rail-advanced-status-dot" data-tone={advancedStatusDot.tone} aria-hidden="true" />
-        ) : null}
-      </button>
-    </div>
-  );
 }
 
 export function WorkbenchRailNav({
@@ -398,10 +149,14 @@ export function WorkbenchRailNav({
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
-    itemId: RailNavItemId;
+    itemId: RailContextMenuItemId;
   } | null>(null);
 
   const { order, pinned: pinnedShortcuts } = navConfig;
+  const shortcutItemIds = useMemo(
+    () => order.filter((item): item is RailShortcutItemId => isRailShortcutItemId(item)),
+    [order],
+  );
 
   useEffect(
     () =>
@@ -631,7 +386,9 @@ export function WorkbenchRailNav({
   useRailShortcuts((id) => handlePrimaryClick(RAIL_CORE_DEFS[id]));
 
   const handleDragStart = (event: DragStartEvent) => {
-    setDraggingId(event.active.id as RailNavItemId);
+    const activeId = event.active.id as RailNavItemId;
+    if (!isRailShortcutItemId(activeId)) return;
+    setDraggingId(activeId);
     setContextMenu(null);
   };
 
@@ -653,7 +410,7 @@ export function WorkbenchRailNav({
   };
 
   const handleOpenContextMenu = (
-    itemId: RailNavItemId,
+    itemId: RailContextMenuItemId,
     event: MouseEvent<HTMLButtonElement>,
   ) => {
     event.preventDefault();
@@ -674,9 +431,32 @@ export function WorkbenchRailNav({
     setContextMenu(null);
   };
 
-  const firstDividerIndex = order.findIndex((_, index) =>
-    shouldShowRailGroupDividerBefore(order, index),
-  );
+  const buildButtonProps = (itemId: RailNavItemId) => {
+    const item = resolveRailRenderDef(itemId);
+    const showPendingMemoryBadge = memoryShortcutPinned
+      ? item.shortcutId === "memory"
+      : item.id === "config";
+    return {
+      item,
+      active: isPrimaryActive(item),
+      railDragging: isRailDragging,
+      liveCount: derivedLiveCount,
+      agentLiveCount: derivedAgentLiveCount,
+      groupDotTone,
+      showPendingMemoryBadge,
+      pendingMemoryCount,
+      advancedStatusDot,
+      onClick: () => handlePrimaryClick(item),
+      onContextMenu: (event: MouseEvent<HTMLButtonElement>) => handleOpenContextMenu(item.id, event),
+      onPreload: () => {
+        const dest = destinationFor(item);
+        if (item.id === "groups") groupPrefetch.enterGroupsNav(dest);
+        else preloadRoute(dest);
+      },
+      onCancelPreload: item.id === "groups" ? groupPrefetch.cancelGroupsNav : undefined,
+    };
+  };
+
   const contextShortcutId = contextMenu
     ? parseRailShortcutItemId(contextMenu.itemId)
     : null;
@@ -697,59 +477,60 @@ export function WorkbenchRailNav({
           />
         </>
       ) : null}
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        modifiers={RAIL_DND_MODIFIERS}
-        autoScroll={RAIL_DND_AUTO_SCROLL}
-        onDragStart={handleDragStart}
-        onDragEnd={handleDragEnd}
-        onDragCancel={handleDragCancel}
-      >
-        <SortableContext items={order} strategy={verticalListSortingStrategy}>
-          <nav className={s.railPrimary} aria-label="主导航" data-no-floating-scrollbar="">
-            {order.map((itemId, index) => {
-              const item = resolveRailRenderDef(itemId);
-              const active = isPrimaryActive(item);
-              const showGroupDivider = shouldShowRailGroupDividerBefore(order, index);
-              const showKnowledgeSlotHere = index === firstDividerIndex;
-              const showPendingMemoryBadge = memoryShortcutPinned
-                ? item.shortcutId === "memory"
-                : item.id === "config";
-              return (
-                <Fragment key={item.id}>
-                  {showKnowledgeSlotHere ? <WorkbenchKnowledgeRailSlot fallback={<CommunityWikiRailFallback />} /> : null}
-                  <div className={s.railSlot}>
-                    {showGroupDivider ? (
-                      <div className={s.railGroupDivider} aria-hidden="true" />
-                    ) : null}
-                    <SortableRailButton
-                      item={item}
-                      active={active}
-                      railDragging={isRailDragging}
-                      liveCount={derivedLiveCount}
-                      agentLiveCount={derivedAgentLiveCount}
-                      groupDotTone={groupDotTone}
-                      showPendingMemoryBadge={showPendingMemoryBadge}
-                      pendingMemoryCount={pendingMemoryCount}
-                      advancedStatusDot={advancedStatusDot}
-                      onClick={() => handlePrimaryClick(item)}
-                      onContextMenu={(event) => handleOpenContextMenu(item.id, event)}
-                      onPreload={() => {
-                        const dest = destinationFor(item);
-                        if (item.id === "groups") groupPrefetch.enterGroupsNav(dest);
-                        else preloadRoute(dest);
-                      }}
-                      onCancelPreload={item.id === "groups" ? groupPrefetch.cancelGroupsNav : undefined}
-                    />
-                  </div>
-                </Fragment>
-              );
-            })}
-            {firstDividerIndex < 0 ? <WorkbenchKnowledgeRailSlot fallback={<CommunityWikiRailFallback />} /> : null}
-          </nav>
-        </SortableContext>
-      </DndContext>
+
+      <nav className={s.railPrimary} aria-label="主导航" data-no-floating-scrollbar="">
+        {RAIL_NAV_WORKBENCH_IDS.map((itemId) => (
+          <Fragment key={itemId}>
+            <FixedRailButton {...buildButtonProps(itemId)} />
+            {itemId === "artifacts" ? (
+              <WorkbenchKnowledgeRailSlot
+                fallback={
+                  <CommunityWikiRailFallback
+                    onContextMenu={(event) => handleOpenContextMenu("knowledge", event)}
+                  />
+                }
+              />
+            ) : null}
+          </Fragment>
+        ))}
+
+        <div
+          className={s.railGroupDivider}
+          data-testid="rail-group-divider"
+          aria-hidden="true"
+        />
+
+        {shortcutItemIds.length > 0 ? (
+          <>
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              modifiers={RAIL_DND_MODIFIERS}
+              autoScroll={RAIL_DND_AUTO_SCROLL}
+              onDragStart={handleDragStart}
+              onDragEnd={handleDragEnd}
+              onDragCancel={handleDragCancel}
+            >
+              <SortableContext items={shortcutItemIds} strategy={verticalListSortingStrategy}>
+                <div className={s.railShortcutZone} data-rail-zone="shortcuts">
+                  {shortcutItemIds.map((itemId) => (
+                    <SortableRailButton key={itemId} {...buildButtonProps(itemId)} />
+                  ))}
+                </div>
+              </SortableContext>
+            </DndContext>
+            <div
+              className={s.railGroupDivider}
+              data-testid="rail-group-divider"
+              aria-hidden="true"
+            />
+          </>
+        ) : null}
+
+        {RAIL_NAV_SYSTEM_IDS.map((itemId) => (
+          <FixedRailButton key={itemId} {...buildButtonProps(itemId)} />
+        ))}
+      </nav>
 
       {hasAccountSlots ? (
         <>
@@ -761,36 +542,14 @@ export function WorkbenchRailNav({
       ) : null}
 
       {contextMenu ? (
-        <div
-          className={s.contextMenu}
-          data-testid="rail-nav-context-menu"
-          role="menu"
-          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          {contextShortcutId ? (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                className={s.contextMenuItem}
-                onClick={handleUnpinContextShortcut}
-              >
-                从主栏取消固定
-              </button>
-              <div className={s.contextMenuSep} role="separator" />
-            </>
-          ) : null}
-          <button
-            type="button"
-            role="menuitem"
-            className={s.contextMenuItem}
-            disabled={isDefaultRailNavOrder(order)}
-            onClick={handleResetOrder}
-          >
-            恢复默认导航
-          </button>
-        </div>
+        <RailNavContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          shortcutId={contextShortcutId}
+          isDefaultOrder={isDefaultRailNavOrder(order)}
+          onUnpin={handleUnpinContextShortcut}
+          onReset={handleResetOrder}
+        />
       ) : null}
     </div>
   );

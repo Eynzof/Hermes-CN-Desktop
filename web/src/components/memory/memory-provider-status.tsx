@@ -8,7 +8,11 @@ import {
 import { Button, LoadingState } from "@hermes/shared-ui";
 import type { MemoryProviderRuntimeStatusResponse } from "@hermes/protocol";
 import type { VisibleMemoryProvider } from "@/hooks/use-memory";
+import { classifyOperationError } from "@/lib/error-normalizer";
+import { isRouteUnsupportedError } from "@/lib/http-error";
+import { GRAPH_MEMORY_PROTOCOL } from "@/lib/wiki-protocol-ids";
 import {
+  WANDER_MEMORY_NOT_INSTALLED_HINT,
   asRecord,
   compactHealthDetail,
   formatCheckedAt,
@@ -27,6 +31,9 @@ import s from "./memory-backends.module.css";
 interface Props {
   provider: VisibleMemoryProvider;
   status?: MemoryProviderRuntimeStatusResponse;
+  statusError?: unknown;
+  statusErrorMessage?: string;
+  notInstalled?: boolean;
   loading: boolean;
   refreshing: boolean;
   onRefresh(): void;
@@ -261,8 +268,37 @@ function formatProviderStatusNotice(
   return looksRaw ? fallback : trimmed;
 }
 
-export function MemoryProviderStatus({ provider, status, loading, refreshing, onRefresh }: Props) {
-  const state = memoryBackendState(status);
+export function MemoryProviderStatus({
+  provider,
+  status,
+  statusError,
+  statusErrorMessage,
+  notInstalled = false,
+  loading,
+  refreshing,
+  onRefresh,
+}: Props) {
+  const hasStatusRealError =
+    Boolean(statusError) && !isRouteUnsupportedError(statusError);
+  const isWikiNotInstalled =
+    !hasStatusRealError &&
+    (notInstalled ||
+      (!status &&
+        provider === GRAPH_MEMORY_PROTOCOL.providerId &&
+        isRouteUnsupportedError(statusError)));
+  const resolvedStatusError =
+    !status && hasStatusRealError
+      ? statusErrorMessage ||
+        classifyOperationError(statusError, {
+          domain: "operation",
+          fallbackTitle: "状态读取失败，请稍后重试",
+        }).title
+      : undefined;
+  const state = isWikiNotInstalled
+    ? { label: "未安装" as const, tone: "muted" as const }
+    : resolvedStatusError
+      ? { label: "运行异常" as const, tone: "error" as const }
+      : memoryBackendState(status);
   const pendingBind = isPendingSessionBind(status);
   const readyInactive = isReadyLocalSqliteInactive(status);
   const isLocalSqlite = isLocalSqliteMemoryStatus(status);
@@ -288,6 +324,26 @@ export function MemoryProviderStatus({ provider, status, loading, refreshing, on
           </Button>
         </div>
       </div>
+
+      {isWikiNotInstalled ? (
+        <div
+          className={s.infoNotice}
+          role="status"
+          data-testid="wander-memory-not-installed-notice"
+        >
+          {WANDER_MEMORY_NOT_INSTALLED_HINT}
+        </div>
+      ) : null}
+
+      {resolvedStatusError ? (
+        <div
+          className={s.inlineError}
+          role="alert"
+          data-testid="memory-status-error"
+        >
+          运行状态读取失败：{resolvedStatusError}
+        </div>
+      ) : null}
 
       {status && (
         <div className={s.connectionStrip}>
