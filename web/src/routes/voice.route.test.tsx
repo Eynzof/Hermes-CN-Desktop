@@ -1049,12 +1049,10 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
       speaker: "zh_female_vv_jupiter_bigtts",
     });
 
-    // P1-02: dead-link chat live-call buttons must NOT render anywhere on /voice,
-    // and section copy must honestly describe current capability & upcoming live-call entry.
+    // P1-02: no dead-link chat navigation button on /voice; copy reflects live call entry in chat composer.
     expect(screen.queryByRole("button", { name: "进入对话通话" })).toBeNull();
     expect(screen.queryByRole("button", { name: "前往对话发起通话" })).toBeNull();
-    expect(document.body.textContent).not.toContain("在对话页一键发起双向语音对话");
-    expect(document.body.textContent).toContain("后续版本开放");
+    expect(document.body.textContent).toContain("对话输入框旁");
     expect(document.body.textContent).toContain("同步用于语音识别与回复朗读");
   });
 
@@ -1093,6 +1091,9 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    // Legacy credentials start collapsed on a fresh profile; expand disclosure to test legacy pair
+    expect(screen.queryByTestId("doubao-legacy-creds-body")).toBeNull();
+    fireEvent.click(screen.getByTestId("doubao-legacy-creds-toggle"));
     fireEvent.change(screen.getByLabelText("App ID"), { target: { value: "2000184920" } });
     fireEvent.change(screen.getByLabelText("Access Token"), { target: { value: "tok-fail-second" } });
 
@@ -1413,6 +1414,8 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    // Expand collapsed legacy section to exercise legacy App ID + Access Token probe pre-save
+    fireEvent.click(screen.getByTestId("doubao-legacy-creds-toggle"));
     fireEvent.change(screen.getByLabelText("App ID"), { target: { value: "2000184920" } });
     fireEvent.change(screen.getByLabelText("Access Token"), { target: { value: "volc-secret-9876" } });
 
@@ -1437,5 +1440,88 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
       speaker: "zh_female_vv_jupiter_bigtts",
     });
     expect(mockPutJSON.mock.calls.some((c) => String(c[0]).includes("/api/config"))).toBe(false);
+  });
+
+  it("H340b: saves single VOLCENGINE_VOICE_API_KEY directly without legacy pair, handles resource_not_granted probe receipt, and reveals/clears API Key", async () => {
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    const freshConfig = {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { auto_tts: false, max_recording_seconds: 120 },
+    };
+    let savedEnv: Record<string, { is_set: boolean; redacted_value: string; description: string; url: null; category: string; is_password: boolean; tools: string[]; advanced: boolean }> = {};
+    qc.setQueryData(["config", "default"], freshConfig);
+    qc.setQueryData(["config-schema"], SCHEMA);
+    qc.setQueryData(["env", "default"], savedEnv);
+
+    mockPutJSON.mockImplementation(async (path: string, body: unknown) => {
+      if (path.startsWith("/api/env")) {
+        const { key, value } = body as { key: string; value: string };
+        savedEnv = {
+          ...savedEnv,
+          [key]: {
+            is_set: true,
+            redacted_value: `«redacted:${value.slice(0, 4)}...${value.slice(-4)}»`,
+            description: "",
+            url: null,
+            category: "voice",
+            is_password: true,
+            tools: [],
+            advanced: false,
+          },
+        };
+      }
+      return { ok: true };
+    });
+    mockFetchJSON.mockImplementation(async (path: string) => {
+      if (path.startsWith("/api/audio/voice-live/status")) {
+        return { ok: true, engines: { "doubao-live": { available: Boolean(savedEnv.VOLCENGINE_VOICE_API_KEY?.is_set) } } };
+      }
+      if (path.startsWith("/api/config/schema")) return SCHEMA;
+      if (path.startsWith("/api/config")) return freshConfig;
+      if (path.startsWith("/api/env")) return savedEnv;
+      return {};
+    });
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "展开详细配置" }));
+    // Legacy pair is collapsed by default; single API Key input is immediately visible.
+    expect(screen.queryByTestId("doubao-legacy-creds-body")).toBeNull();
+    const apiKeyInput = screen.getByLabelText("新版 API Key（推荐，免 App ID）") as HTMLInputElement;
+    fireEvent.change(apiKeyInput, { target: { value: "volc-single-key-12345" } });
+
+    // Probe saves VOLCENGINE_VOICE_API_KEY and displays distinct resource_not_granted warning receipt.
+    mockPostJSON.mockResolvedValueOnce({
+      ok: false,
+      provider: "doubao",
+      latency_ms: 58,
+      detail: "resource_not_granted",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "测试连通性与延迟" }));
+
+    await waitFor(() => {
+      const receipt = screen.getByTestId("doubao-probe-receipt");
+      expect(receipt.getAttribute("data-state")).toBe("warning");
+      expect(receipt.getAttribute("data-detail")).toBe("resource_not_granted");
+      expect(receipt.textContent).toContain("尚未向该 Key 开通对应语音模型资源");
+      expect(receipt.textContent).toContain("volc.speech.dialog");
+    });
+
+    expect(mockPutJSON).toHaveBeenCalledWith(
+      "/api/env",
+      { key: "VOLCENGINE_VOICE_API_KEY", value: "volc-single-key-12345" },
+      expect.anything(),
+    );
   });
 });

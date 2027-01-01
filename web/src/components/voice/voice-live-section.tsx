@@ -94,7 +94,7 @@ export function VoiceLiveSection({
             <h3>实时语音通话</h3>
           </div>
           <p className={s.cardDesc}>
-            可先在此配置实时语音凭据、测试连通性与试听音色，对话页一键双向通话入口将在后续版本开放；开启下方「同步用于语音识别与回复朗读」即可立刻在对话中使用豆包语音输入与回复播报。
+            配置实时语音凭据、测试连通性与试听音色后，可直接在对话输入框旁发起双向实时语音通话；开启下方「同步用于语音识别与回复朗读」可同时使用豆包语音输入与回复播报。
           </p>
         </div>
         <VoiceEnvBadge
@@ -202,7 +202,7 @@ export function VoiceLiveSection({
             disabled={isClearing}
             onDraftChange={onDraftChange}
           />
-          <span className={s.fieldSub}>当前可先保存凭据，对话页一键双向通话入口将在后续版本开放。</span>
+          <span className={s.fieldSub}>保存凭据后可在对话页发起实时语音通话。</span>
         </div>
       ) : null}
 

@@ -22,6 +22,7 @@ import {
   DOUBAO_TTS_DEFAULT_RESOURCE_ID,
   DOUBAO_TTS_DEFAULT_SPEAKER,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY,
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
   buildVoiceEnvUpdates,
   buildVoiceSavePatch,
@@ -40,14 +41,16 @@ function stripSavedEnvKeyFromDraft(draft: VoiceSettingsDraft, envKey: string): V
   const clearLive =
     draft.liveProvider !== undefined &&
     voiceProviderEnvKey("live", draft.liveProvider) === envKey;
+  const clearApiKey = envKey === VOLCENGINE_VOICE_API_KEY_ENV_KEY;
   const clearAppId = envKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY;
   const clearToken = envKey === VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY;
-  if (!clearStt && !clearTts && !clearLive && !clearAppId && !clearToken) return draft;
+  if (!clearStt && !clearTts && !clearLive && !clearApiKey && !clearAppId && !clearToken) return draft;
   return {
     ...draft,
     sttApiKey: clearStt ? "" : draft.sttApiKey,
     ttsApiKey: clearTts ? "" : draft.ttsApiKey,
     liveApiKey: clearLive ? "" : draft.liveApiKey,
+    doubaoApiKey: clearApiKey ? "" : draft.doubaoApiKey,
     doubaoAppId: clearAppId ? "" : draft.doubaoAppId,
     doubaoAccessToken: clearToken ? "" : draft.doubaoAccessToken,
   };
@@ -55,6 +58,7 @@ function stripSavedEnvKeyFromDraft(draft: VoiceSettingsDraft, envKey: string): V
 
 function isDoubaoEnvKey(envKey: string): boolean {
   return (
+    envKey === VOLCENGINE_VOICE_API_KEY_ENV_KEY ||
     envKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY ||
     envKey === VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY
   );
@@ -280,6 +284,7 @@ export function useVoiceActions({
           sttApiKey: "",
           ttsApiKey: "",
           liveApiKey: "",
+          doubaoApiKey: "",
           doubaoAppId: "",
           doubaoAccessToken: "",
         };

@@ -196,7 +196,24 @@ describe("H301 probeAudioProvider, audition speakText & auto_tts_mode", () => {
     expect(denied.ok).toBe(false);
     expect(denied.supported).toBe(true);
     expect(denied.detail).toBe("access_denied");
-    expect(denied.message).toContain("鉴权未通过");
+    expect(denied.message).toContain("凭据鉴权未通过");
+
+    postSpy.mockResolvedValueOnce({
+      ok: false,
+      provider: "doubao",
+      latency_ms: 61,
+      detail: "resource_not_granted",
+    });
+    const notGranted = await probeAudioProvider(
+      { provider: "doubao", capability: "live", resourceId: "volc.speech.dialog" },
+      "profile-work",
+    );
+    expect(notGranted.ok).toBe(false);
+    expect(notGranted.supported).toBe(true);
+    expect(notGranted.detail).toBe("resource_not_granted");
+    expect(notGranted.message).toContain("API Key 校验通过");
+    expect(notGranted.message).toContain("尚未向该 Key 开通对应语音模型资源");
+    expect(notGranted.message).not.toContain("凭据鉴权未通过");
   });
 
   it("supports separate provider:'doubao-live' (WAV) and provider:'doubao' (MP3) preview payloads on speakText", async () => {

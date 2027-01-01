@@ -135,7 +135,7 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
       enabled: true,
       provider: "doubao",
       streaming: true,
-      doubao: { resource_id: "volc.bigasr.sauc.duration" },
+      doubao: { resource_id: "volc.seedasr.sauc.duration" },
     },
     tts: {
       provider: "doubao",
@@ -292,20 +292,10 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
       advanced: false,
       channel_managed: true,
     },
-    VOLCENGINE_VOICE_APP_ID: {
+    VOLCENGINE_VOICE_API_KEY: {
       is_set: true,
-      redacted_value: "volc...8821",
-      description: "火山引擎豆包语音 App ID（演示占位）",
-      url: null,
-      category: "voice",
-      is_password: false,
-      tools: ["voice", "stt", "tts"],
-      advanced: false,
-    },
-    VOLCENGINE_VOICE_ACCESS_TOKEN: {
-      is_set: true,
-      redacted_value: "demo...tok9",
-      description: "火山引擎豆包语音 Access Token（演示占位）",
+      redacted_value: "volc...key9",
+      description: "火山引擎豆包语音新版 API Key（演示占位，免 App ID）",
       url: null,
       category: "voice",
       is_password: true,

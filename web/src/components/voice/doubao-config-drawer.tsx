@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
 import {
-  ChatDeleteIcon,
   ChatPlayIcon,
+  CtrlChevronRightIcon,
   SysActivityIcon,
   SysInfoIcon,
   SysSuccessIcon,
   SysWarnIcon,
-  UiEyeIcon,
-  UiEyeOffIcon,
 } from "@hermes/icons";
-import { Alert, LoadingIndicator, Select } from "@hermes/shared-ui";
+import { Alert, Button, LoadingIndicator, Select } from "@hermes/shared-ui";
 import type { EnvVarInfo } from "@hermes/protocol";
 import { DOUBAO_KERNEL_UPGRADE_NOTICE, type AudioProbeResult } from "@/lib/voice";
 import {
@@ -21,13 +19,19 @@ import {
   DOUBAO_LIVE_SPEAKER_OPTIONS,
   DOUBAO_PROVIDER_ID,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY,
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
+  doubaoAnyLegacyCredentialConfigured,
+  doubaoApiKeyConfigured,
+  doubaoCredentialsConfigured,
+  doubaoLegacyCredentialsConfigured,
   doubaoLiveSpeakerShortLabel,
   doubaoResourceShortLabel,
   envConfigured,
   formatRedactedVoicePreview,
   type VoiceSettingsDraft,
 } from "@/lib/voice-config";
+import { DoubaoCredentialField } from "./doubao-credential-field";
 import { VoiceBrandIcon } from "./voice-brand-icon";
 import s from "./doubao-config-drawer.module.css";
 
@@ -80,16 +84,23 @@ export function DoubaoConfigDrawer({
   onAuditionVoice,
   onToggleUnified,
 }: DoubaoConfigDrawerProps) {
+  const [apiKeyVisible, setApiKeyVisible] = useState(false);
   const [appIdVisible, setAppIdVisible] = useState(false);
   const [tokenVisible, setTokenVisible] = useState(false);
+  const [legacyOverride, setLegacyOverride] = useState<boolean | null>(null);
 
   // P1-7: reset local password visibility when drawer collapses or secret drafts clear after save/clear.
   useEffect(() => {
     if (!expanded) {
+      setApiKeyVisible(false);
       setAppIdVisible(false);
       setTokenVisible(false);
     }
   }, [expanded]);
+
+  useEffect(() => {
+    if (!draft.doubaoApiKey) setApiKeyVisible(false);
+  }, [draft.doubaoApiKey]);
 
   useEffect(() => {
     if (!draft.doubaoAppId) setAppIdVisible(false);
@@ -99,10 +110,20 @@ export function DoubaoConfigDrawer({
     if (!draft.doubaoAccessToken) setTokenVisible(false);
   }, [draft.doubaoAccessToken]);
 
+  const apiKeyEnv = envVars?.[VOLCENGINE_VOICE_API_KEY_ENV_KEY];
   const appIdEnv = envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY];
   const tokenEnv = envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY];
+  const apiKeyConfigured = doubaoApiKeyConfigured(envVars);
   const appIdConfigured = envConfigured(envVars, VOLCENGINE_VOICE_APP_ID_ENV_KEY);
   const tokenConfigured = envConfigured(envVars, VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY);
+  const legacyPairConfigured = doubaoLegacyCredentialsConfigured(envVars);
+  const anyLegacyConfigured = doubaoAnyLegacyCredentialConfigured(envVars);
+  const credentialsReady = doubaoCredentialsConfigured(envVars);
+  const legacyExpanded = legacyOverride ?? (!apiKeyConfigured && anyLegacyConfigured);
+
+  const apiKeyPreview = apiKeyConfigured
+    ? formatRedactedVoicePreview(apiKeyEnv?.redacted_value, "")
+    : "";
   const appIdPreview = appIdConfigured
     ? formatRedactedVoicePreview(appIdEnv?.redacted_value, "")
     : "";
@@ -110,19 +131,26 @@ export function DoubaoConfigDrawer({
     ? formatRedactedVoicePreview(tokenEnv?.redacted_value, "")
     : "";
 
+  const apiKeyStatusLabel = apiKeyConfigured
+    ? apiKeyPreview
+      ? `已配置 · ${apiKeyPreview}`
+      : "已加密保存于当前档案"
+    : "火山引擎语音控制台获取（免 App ID）";
   const appIdStatusLabel = appIdConfigured
     ? appIdPreview
       ? `已配置 · ${appIdPreview}`
       : "已加密保存于当前档案"
-    : "火山引擎语音技术控制台获取";
+    : "旧版控制台获取";
   const tokenStatusLabel = tokenConfigured
     ? tokenPreview
       ? `已配置 · ${tokenPreview}`
       : "已加密保存于当前档案"
     : "未配置密钥";
 
+  const revealedApiKey = revealedEnvValues?.[VOLCENGINE_VOICE_API_KEY_ENV_KEY] ?? null;
   const revealedAppId = revealedEnvValues?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY] ?? null;
   const revealedToken = revealedEnvValues?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY] ?? null;
+  const clearingApiKey = clearingEnvKey === VOLCENGINE_VOICE_API_KEY_ENV_KEY;
   const clearingAppId = clearingEnvKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY;
   const clearingToken = clearingEnvKey === VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY;
 
@@ -143,7 +171,7 @@ export function DoubaoConfigDrawer({
     !liveStatusError &&
     kernelSupportsDoubao &&
     !showKernelDowngrade &&
-    (doubaoLiveAvailable === false || !appIdConfigured || !tokenConfigured);
+    (doubaoLiveAvailable === false || !credentialsReady);
 
   const patchDoubaoDraft = (patch: Partial<VoiceSettingsDraft>) => {
     onDraftChange?.({
@@ -157,7 +185,11 @@ export function DoubaoConfigDrawer({
 
   const handleToggleEye = (envKey: string, hasDraftValue: boolean, isRevealed: boolean, isConfigured: boolean) => {
     const setLocalVisible =
-      envKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY ? setAppIdVisible : setTokenVisible;
+      envKey === VOLCENGINE_VOICE_API_KEY_ENV_KEY
+        ? setApiKeyVisible
+        : envKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY
+          ? setAppIdVisible
+          : setTokenVisible;
     if (hasDraftValue) {
       setLocalVisible((prev) => !prev);
       return;
@@ -245,8 +277,11 @@ export function DoubaoConfigDrawer({
 
   const hasCustomResource = !DOUBAO_LIVE_RESOURCE_OPTIONS.some((item) => item.value === resourceId);
   const hasCustomSpeaker = !DOUBAO_LIVE_SPEAKER_OPTIONS.some((item) => item.value === speakerId);
-  const showingAppId = Boolean(draft.doubaoAppId ? appIdVisible : revealedAppId);
-  const showingToken = Boolean(draft.doubaoAccessToken ? tokenVisible : revealedToken);
+  const legacyStatusTag = legacyPairConfigured
+    ? "已配置"
+    : anyLegacyConfigured
+      ? "配置不完整"
+      : "兼容旧版";
 
   return (
     <div className={s.drawer} data-testid="doubao-config-drawer">
@@ -255,7 +290,7 @@ export function DoubaoConfigDrawer({
           <VoiceBrandIcon providerId="doubao-live" size={20} />
           <div className={s.drawerTitleText}>
             <strong>火山引擎 · 豆包实时语音配置</strong>
-            <span>填写控制台 App ID 与 Access Token，可在此测试连通性与试听音色；开启下方同步开关后即可在对话中使用语音识别与回复朗读</span>
+            <span>默认只需填写控制台新版 API Key（免 App ID），即可测试连通性、试听音色并在对话页发起实时语音通话</span>
           </div>
         </div>
         <button
@@ -274,142 +309,150 @@ export function DoubaoConfigDrawer({
         </Alert>
       ) : showMissingCredsHint ? (
         <Alert tone="warning" size="sm" data-testid="doubao-missing-credentials-notice">
-          豆包实时语音需要同时配置 App ID 与 Access Token，填写并保存后即可测试连通性与试听音色；对话页双向通话入口将在后续版本开放。
+          尚未配置豆包语音凭据。填写新版 API Key（或展开下方旧版凭据）并保存后，即可测试连通性、试听音色并在对话页发起实时语音通话。
         </Alert>
       ) : null}
 
-      <div className={s.formGrid}>
-        <div className={s.field}>
-          <div className={s.fieldLabelRow}>
-            <label htmlFor="voice-doubao-app-id">App ID</label>
-            <span className={s.fieldSub} data-testid="doubao-app-id-status">
-              {appIdStatusLabel}
-            </span>
-          </div>
-          <div className={s.inputRow}>
-            <div className={s.passwordWrap}>
-              <input
-                id="voice-doubao-app-id"
-                className={`${s.input} ${s.inputMono}`}
-                type={appIdVisible ? "text" : "password"}
-                value={draft.doubaoAppId ?? ""}
-                disabled={busy || clearingAppId}
-                placeholder={appIdConfigured ? "已配置 App ID，留空保持不变" : "请输入火山引擎 App ID"}
-                autoComplete="off"
-                onChange={(event) => {
-                  onHideRevealedEnvKey?.(VOLCENGINE_VOICE_APP_ID_ENV_KEY);
-                  patchDoubaoDraft({ doubaoAppId: event.target.value });
-                }}
-              />
-              <button
-                type="button"
-                className={s.eyeBtn}
-                disabled={busy || clearingAppId || revealingEnvKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY}
-                title={showingAppId ? "隐藏 App ID" : "显示 App ID"}
-                aria-label="显示或隐藏 App ID"
-                onClick={() =>
-                  handleToggleEye(
-                    VOLCENGINE_VOICE_APP_ID_ENV_KEY,
-                    Boolean(draft.doubaoAppId),
-                    Boolean(revealedAppId),
-                    appIdConfigured,
-                  )
-                }
-              >
-                {revealingEnvKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY ? (
-                  <LoadingIndicator size="sm" />
-                ) : showingAppId ? (
-                  <UiEyeOffIcon size={16} aria-hidden="true" />
-                ) : (
-                  <UiEyeIcon size={16} aria-hidden="true" />
-                )}
-              </button>
-            </div>
-            {appIdConfigured ? (
-              <button
-                type="button"
-                className={`${s.btnDanger} ${s.btnTall}`}
-                data-testid="voice-clear-doubao-app-id"
-                disabled={busy || clearingAppId}
-                onClick={() => onClearEnvKey?.(VOLCENGINE_VOICE_APP_ID_ENV_KEY)}
-              >
-                {clearingAppId ? <LoadingIndicator size="sm" /> : <ChatDeleteIcon size={12} aria-hidden="true" />}
-                <span>{clearingAppId ? "清除中…" : "清除"}</span>
-              </button>
-            ) : null}
-          </div>
-          {revealedAppId && !draft.doubaoAppId ? (
-            <div className={s.revealedHint} data-testid="doubao-revealed-app-id">
-              <span>{revealedAppId}</span>
-            </div>
-          ) : null}
-        </div>
+      <div className={s.credentialBlock}>
+        <DoubaoCredentialField
+          id="voice-doubao-api-key"
+          label="新版 API Key（推荐，免 App ID）"
+          statusLabel={apiKeyStatusLabel}
+          statusTestId="doubao-api-key-status"
+          value={draft.doubaoApiKey ?? ""}
+          placeholder={apiKeyConfigured ? "已配置 API Key，留空保持不变" : "请输入火山引擎新版 API Key"}
+          configured={apiKeyConfigured}
+          localVisible={apiKeyVisible}
+          revealedValue={revealedApiKey}
+          revealedTestId="doubao-revealed-api-key"
+          revealing={revealingEnvKey === VOLCENGINE_VOICE_API_KEY_ENV_KEY}
+          clearing={clearingApiKey}
+          busy={busy}
+          eyeAriaLabel="显示或隐藏 API Key"
+          eyeTitleShow="显示 API Key"
+          eyeTitleHide="隐藏 API Key"
+          clearLabel="清除密钥"
+          clearTestId="voice-clear-doubao-api-key"
+          onChange={(nextValue) => {
+            onHideRevealedEnvKey?.(VOLCENGINE_VOICE_API_KEY_ENV_KEY);
+            patchDoubaoDraft({ doubaoApiKey: nextValue });
+          }}
+          onToggleEye={() =>
+            handleToggleEye(
+              VOLCENGINE_VOICE_API_KEY_ENV_KEY,
+              Boolean(draft.doubaoApiKey),
+              Boolean(revealedApiKey),
+              apiKeyConfigured,
+            )
+          }
+          onClear={() => onClearEnvKey?.(VOLCENGINE_VOICE_API_KEY_ENV_KEY)}
+        />
 
-        <div className={s.field}>
-          <div className={s.fieldLabelRow}>
-            <label htmlFor="voice-doubao-access-token">Access Token</label>
-            <span className={s.fieldSub} data-testid="doubao-token-status">
-              {tokenStatusLabel}
+        {apiKeyConfigured && anyLegacyConfigured ? (
+          <div className={s.priorityNote} data-testid="doubao-api-key-priority-note">
+            已同时配置新版 API Key 与旧版凭据，当前优先使用新版 API Key。
+          </div>
+        ) : null}
+
+        <div className={s.legacyDisclosure} data-open={legacyExpanded ? "true" : "false"}>
+          <Button
+            variant="plain"
+            size="sm"
+            className={s.legacyToggle}
+            data-testid="doubao-legacy-creds-toggle"
+            aria-expanded={legacyExpanded}
+            disabled={busy}
+            onClick={() => setLegacyOverride(!legacyExpanded)}
+          >
+            <CtrlChevronRightIcon
+              size={12}
+              className={s.legacyChevron}
+              data-open={legacyExpanded ? "true" : undefined}
+              aria-hidden="true"
+            />
+            <span>旧版控制台凭据（App ID + Access Token）</span>
+            <span className={s.legacyTag} data-configured={legacyPairConfigured ? "true" : undefined}>
+              {legacyStatusTag}
             </span>
-          </div>
-          <div className={s.inputRow}>
-            <div className={s.passwordWrap}>
-              <input
-                id="voice-doubao-access-token"
-                className={`${s.input} ${s.inputMono}`}
-                type={tokenVisible ? "text" : "password"}
-                value={draft.doubaoAccessToken ?? ""}
-                disabled={busy || clearingToken}
-                placeholder={tokenConfigured ? "已配置密钥，留空保持不变" : "请输入火山引擎 Access Token"}
-                autoComplete="off"
-                onChange={(event) => {
-                  onHideRevealedEnvKey?.(VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY);
-                  patchDoubaoDraft({ doubaoAccessToken: event.target.value });
-                }}
-              />
-              <button
-                type="button"
-                className={s.eyeBtn}
-                disabled={busy || clearingToken || revealingEnvKey === VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY}
-                title={showingToken ? "隐藏令牌" : "显示令牌"}
-                aria-label="显示或隐藏令牌"
-                onClick={() =>
-                  handleToggleEye(
-                    VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
-                    Boolean(draft.doubaoAccessToken),
-                    Boolean(revealedToken),
-                    tokenConfigured,
-                  )
-                }
-              >
-                {revealingEnvKey === VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY ? (
-                  <LoadingIndicator size="sm" />
-                ) : showingToken ? (
-                  <UiEyeOffIcon size={16} aria-hidden="true" />
-                ) : (
-                  <UiEyeIcon size={16} aria-hidden="true" />
-                )}
-              </button>
-            </div>
-            {tokenConfigured ? (
-              <button
-                type="button"
-                className={`${s.btnDanger} ${s.btnTall}`}
-                data-testid="voice-clear-doubao-key"
-                disabled={busy || clearingToken}
-                onClick={() => onClearEnvKey?.(VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY)}
-              >
-                {clearingToken ? <LoadingIndicator size="sm" /> : <ChatDeleteIcon size={12} aria-hidden="true" />}
-                <span>{clearingToken ? "清除中…" : "清除密钥"}</span>
-              </button>
-            ) : null}
-          </div>
-          {revealedToken && !draft.doubaoAccessToken ? (
-            <div className={s.revealedHint} data-testid="doubao-revealed-token">
-              <span>{revealedToken}</span>
+          </Button>
+
+          {legacyExpanded ? (
+            <div className={s.legacyBody} data-testid="doubao-legacy-creds-body">
+              <div className={s.formGrid}>
+                <DoubaoCredentialField
+                  id="voice-doubao-app-id"
+                  label="App ID"
+                  statusLabel={appIdStatusLabel}
+                  statusTestId="doubao-app-id-status"
+                  value={draft.doubaoAppId ?? ""}
+                  placeholder={appIdConfigured ? "已配置 App ID，留空保持不变" : "请输入火山引擎 App ID"}
+                  configured={appIdConfigured}
+                  localVisible={appIdVisible}
+                  revealedValue={revealedAppId}
+                  revealedTestId="doubao-revealed-app-id"
+                  revealing={revealingEnvKey === VOLCENGINE_VOICE_APP_ID_ENV_KEY}
+                  clearing={clearingAppId}
+                  busy={busy}
+                  eyeAriaLabel="显示或隐藏 App ID"
+                  eyeTitleShow="显示 App ID"
+                  eyeTitleHide="隐藏 App ID"
+                  clearLabel="清除"
+                  clearTestId="voice-clear-doubao-app-id"
+                  onChange={(nextValue) => {
+                    onHideRevealedEnvKey?.(VOLCENGINE_VOICE_APP_ID_ENV_KEY);
+                    patchDoubaoDraft({ doubaoAppId: nextValue });
+                  }}
+                  onToggleEye={() =>
+                    handleToggleEye(
+                      VOLCENGINE_VOICE_APP_ID_ENV_KEY,
+                      Boolean(draft.doubaoAppId),
+                      Boolean(revealedAppId),
+                      appIdConfigured,
+                    )
+                  }
+                  onClear={() => onClearEnvKey?.(VOLCENGINE_VOICE_APP_ID_ENV_KEY)}
+                />
+
+                <DoubaoCredentialField
+                  id="voice-doubao-access-token"
+                  label="Access Token"
+                  statusLabel={tokenStatusLabel}
+                  statusTestId="doubao-token-status"
+                  value={draft.doubaoAccessToken ?? ""}
+                  placeholder={tokenConfigured ? "已配置密钥，留空保持不变" : "请输入火山引擎 Access Token"}
+                  configured={tokenConfigured}
+                  localVisible={tokenVisible}
+                  revealedValue={revealedToken}
+                  revealedTestId="doubao-revealed-token"
+                  revealing={revealingEnvKey === VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY}
+                  clearing={clearingToken}
+                  busy={busy}
+                  eyeAriaLabel="显示或隐藏令牌"
+                  eyeTitleShow="显示令牌"
+                  eyeTitleHide="隐藏令牌"
+                  clearLabel="清除密钥"
+                  clearTestId="voice-clear-doubao-key"
+                  onChange={(nextValue) => {
+                    onHideRevealedEnvKey?.(VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY);
+                    patchDoubaoDraft({ doubaoAccessToken: nextValue });
+                  }}
+                  onToggleEye={() =>
+                    handleToggleEye(
+                      VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+                      Boolean(draft.doubaoAccessToken),
+                      Boolean(revealedToken),
+                      tokenConfigured,
+                    )
+                  }
+                  onClear={() => onClearEnvKey?.(VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY)}
+                />
+              </div>
             </div>
           ) : null}
         </div>
+      </div>
+
+      <div className={s.formGrid}>
 
         <div className={s.field}>
           <div className={s.fieldLabelRow}>
@@ -606,6 +649,29 @@ export function DoubaoConfigDrawer({
                 <span>{probeResult.message || DOUBAO_KERNEL_UPGRADE_NOTICE}</span>
               </span>
               <span className={s.receiptTime}>待内核升级</span>
+            </div>
+          </div>
+        ) : probeResult.detail === "resource_not_granted" ? (
+          <div
+            className={s.receiptCard}
+            data-state="warning"
+            data-detail="resource_not_granted"
+            data-testid="doubao-probe-receipt"
+            role="status"
+          >
+            <div className={s.receiptHead}>
+              <span className={s.receiptTitle}>
+                <SysWarnIcon size={16} aria-hidden="true" />
+                <span>API Key 校验通过，但对应语音模型资源尚未开通</span>
+              </span>
+              <span className={s.receiptTime}>资源未开通</span>
+            </div>
+            <p className={s.receiptDetail}>
+              {probeResult.message}
+            </p>
+            <div className={s.receiptMetaRow}>
+              <span>检测资源：{receiptResourceId}</span>
+              {probeResult.latencyMs !== null ? <span>响应耗时：{probeResult.latencyMs} ms</span> : null}
             </div>
           </div>
         ) : (

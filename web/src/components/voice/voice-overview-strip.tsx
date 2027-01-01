@@ -6,7 +6,7 @@ import {
   VOICE_AUTO_TTS_MODE_LABELS,
   doubaoLiveSpeakerShortLabel,
   doubaoTtsSpeakerShortLabel,
-  envKeysConfigured,
+  hasVoiceCredentialConfigured,
   normalizeLiveProviderId,
   resolveDraftAutoTtsMode,
   voiceProviderLabel,
@@ -32,8 +32,7 @@ export function VoiceOverviewStrip({
   onJumpToSection,
 }: VoiceOverviewStripProps) {
   const liveProvider = normalizeLiveProviderId(draft.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID);
-  const liveRequiredKeys = voiceProviderRequiredEnvKeys("live", liveProvider);
-  const liveConfigured = envKeysConfigured(envVars, liveRequiredKeys);
+  const liveConfigured = hasVoiceCredentialConfigured(envVars, "live", liveProvider);
   const liveProbeMatches =
     probeResult &&
     ((liveProvider === DOUBAO_LIVE_PROVIDER_ID && probeResult.provider === DOUBAO_PROVIDER_ID) ||
@@ -74,8 +73,7 @@ export function VoiceOverviewStrip({
           ? "双向实时语音 · 支持随时打断"
           : "双向实时语音";
 
-  const sttRequiredKeys = voiceProviderRequiredEnvKeys("stt", draft.sttProvider);
-  const sttConfigured = envKeysConfigured(envVars, sttRequiredKeys);
+  const sttConfigured = hasVoiceCredentialConfigured(envVars, "stt", draft.sttProvider);
   const sttKernelMissing = draft.sttProvider === DOUBAO_PROVIDER_ID && !kernelCapabilities.supportsDoubaoStt;
 
   let sttBadgeTone: "ok" | "warn" | "info" = "ok";
@@ -100,7 +98,7 @@ export function VoiceOverviewStrip({
         : "录音完成后转文字";
 
   const ttsRequiredKeys = voiceProviderRequiredEnvKeys("tts", draft.ttsProvider);
-  const ttsConfigured = envKeysConfigured(envVars, ttsRequiredKeys);
+  const ttsConfigured = hasVoiceCredentialConfigured(envVars, "tts", draft.ttsProvider);
   const ttsKernelMissing = draft.ttsProvider === DOUBAO_PROVIDER_ID && !kernelCapabilities.supportsDoubaoTts;
   const autoTtsMode = resolveDraftAutoTtsMode(draft);
 

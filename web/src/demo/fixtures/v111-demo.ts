@@ -174,7 +174,11 @@ function buildConfigSchema(): ConfigSchemaResponse {
         type: "string",
         description: "豆包流式语音识别资源 ID",
         category: "stt",
-        options: ["volc.bigasr.sauc.duration", "volc.seedasr.sauc.duration"],
+        options: [
+          "volc.seedasr.sauc.duration",
+          "volc.seedasr.sauc.concurrent",
+          "volc.bigasr.sauc.duration",
+        ],
       },
       "tts.provider": {
         type: "string",
@@ -186,7 +190,7 @@ function buildConfigSchema(): ConfigSchemaResponse {
         type: "string",
         description: "豆包 V3 语音合成资源 ID",
         category: "tts",
-        options: ["seed-tts-2.0", "seed-tts-1.0"],
+        options: ["seed-tts-2.0", "volc.service_type.10029"],
       },
       "tts.doubao.speaker": {
         type: "string",

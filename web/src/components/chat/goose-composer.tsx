@@ -76,6 +76,7 @@ import {
   type ComposerAttachment,
   type ComposerContextUsage,
   type ComposerDraftController,
+  type ComposerLiveVoiceCallProps,
   type ComposerMentionPickerProps,
   type ComposerModelPickerProps,
   type ComposerModelSelection,
@@ -89,6 +90,7 @@ import {
   type ComposerTelemetryProps,
 } from "./composer-types";
 import { ComposerPeerCapsules } from "./composer-peer-capsules";
+import { ComposerLiveVoiceButton } from "./composer-live-voice-button";
 import type { RetryModelSwitchAction } from "./timeline/retry-model-switch-button";
 import { ComposerYoloPill } from "./approval/composer-yolo-pill";
 import {
@@ -238,6 +240,8 @@ interface GooseComposerProps {
   onCancelPendingReasoning?: () => void | Promise<void>;
   /** Per-session restart-free approval / YOLO toggle rendered beside the model picker (H311). */
   sessionYolo?: ComposerSessionYoloProps | null;
+  /** Full-duplex real-time voice call toggle rendered beside the dictation mic button (H340b). */
+  liveVoiceCall?: ComposerLiveVoiceCallProps | null;
 }
 
 function messageFromError(error: unknown): string {
@@ -293,6 +297,7 @@ export function GooseComposer({
   pendingReasoningEffort,
   onCancelPendingReasoning,
   sessionYolo,
+  liveVoiceCall,
 }: GooseComposerProps) {
   const composerBoxRef = useRef<HTMLDivElement>(null);
   useComposerSendLanding(composerBoxRef, transitionSessionId);
@@ -394,26 +399,17 @@ export function GooseComposer({
     focusTextareaAt(joined.cursor);
   }, [focusTextareaAt, selectionEnd, selectionStart, setValue]);
 
+  const liveVoiceActive = Boolean(liveVoiceCall?.active);
   const {
-    voiceStatus,
-    voiceElapsedSeconds,
-    voiceWaveSamples,
-    voiceCancelArmed,
-    stopVoiceRecording,
-    cancelVoiceRecording,
-    micPointerHandlers,
+    voiceStatus, voiceElapsedSeconds, voiceWaveSamples, voiceCancelArmed,
+    stopVoiceRecording, cancelVoiceRecording, micPointerHandlers,
     resetForScopeChange: resetVoiceForScopeChange,
   } = useComposerVoice({
-    controlsDisabled: disabled,
-    sttEnabled,
-    maxRecordingSeconds,
-    voiceProfile,
-    draftScopeKey,
-    draftScopeKeyRef,
-    draftScopeEpochRef,
-    insertTranscript,
-    setSubmitError,
+    controlsDisabled: disabled || liveVoiceActive,
+    sttEnabled, maxRecordingSeconds, voiceProfile,
+    draftScopeKey, draftScopeKeyRef, draftScopeEpochRef, insertTranscript, setSubmitError,
   });
+  useEffect(() => { if (liveVoiceActive) cancelVoiceRecording(); }, [cancelVoiceRecording, liveVoiceActive]);
 
   const recall = useComposerRecall({ history: recallHistory, draftScopeKey });
   const isRecallingRef = useRef(false);
@@ -1590,14 +1586,13 @@ export function GooseComposer({
     } : undefined),
     [disabled, reasoningPicker],
   );
-  const voiceButtonTitle = !sttEnabled
-    ? "语音识别已关闭"
-    : voiceStatus === "recording"
-      ? "停止录音并转写"
-      : voiceStatus === "transcribing"
-        ? "正在识别语音…"
-        : `语音输入（最多 ${maxRecordingSeconds} 秒）`;
-  const voiceButtonDisabled = disabled || voiceStatus === "transcribing" || !sttEnabled;
+  const voiceButtonTitle = liveVoiceActive
+    ? "实时语音通话进行中"
+    : !sttEnabled ? "语音识别已关闭"
+    : voiceStatus === "recording" ? "停止录音并转写"
+    : voiceStatus === "transcribing" ? "正在识别语音…"
+    : `语音输入（最多 ${maxRecordingSeconds} 秒）`;
+  const voiceButtonDisabled = disabled || voiceStatus === "transcribing" || !sttEnabled || liveVoiceActive;
   const resolvedLoadingPlaceholder =
     loadingPlaceholder ||
     (loadingPlaceholderPrefix
@@ -1850,6 +1845,7 @@ export function GooseComposer({
                 <AiVoiceIcon className={s.toolIcon} aria-hidden="true" />
               )}
             </button>
+            <ComposerLiveVoiceButton liveVoiceCall={liveVoiceCall} disabled={disabled} onBeforeToggle={cancelVoiceRecording} />
             {sessionWorkspacePath !== undefined && onChangeSessionWorkspace ? (
               <button
                 className={s.sessionWorkspace}

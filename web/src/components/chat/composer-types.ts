@@ -213,6 +213,15 @@ export interface ComposerSessionYoloProps {
   onOpenGlobalSettings: () => void;
 }
 
+export interface ComposerLiveVoiceCallProps {
+  visible: boolean;
+  active: boolean;
+  connecting?: boolean;
+  disabled?: boolean;
+  title?: string;
+  onToggle: () => void;
+}
+
 export class ComposerAttachmentError extends Error {
   attachmentId?: string;
 

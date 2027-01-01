@@ -6,6 +6,7 @@ import {
   ChatStopIcon,
   ImDisconnectIcon,
 } from "@hermes/icons";
+import { Button, CloseButton } from "@hermes/shared-ui";
 import { DOUBAO_KERNEL_UPGRADE_NOTICE } from "@/lib/voice";
 import s from "./live-voice-call-bar.module.css";
 
@@ -44,6 +45,10 @@ export interface LiveVoiceCallBarProps {
   onInterrupt?: () => void;
   onHangup?: () => void;
   onRedial?: () => void;
+  onDismiss?: () => void;
+  /** Optional secondary action shown on notice bars (e.g. "前往语音设置"). */
+  actionLabel?: string;
+  onAction?: () => void;
   /** Optional message shown in unsupported or error states. */
   statusMessage?: string;
   /** Optional hint shown during thinking phase (e.g. "正在读取日程与文档"). */
@@ -87,6 +92,9 @@ export function LiveVoiceCallBar({
   onInterrupt,
   onHangup,
   onRedial,
+  onDismiss,
+  actionLabel,
+  onAction,
   statusMessage,
   activityHint,
   staticWaveform = false,
@@ -148,11 +156,16 @@ export function LiveVoiceCallBar({
         <span className={s.noticeText}>
           {statusMessage ?? `实时语音通话已结束（时长 ${durationText}），完整对话内容已保留在上方记录中。`}
         </span>
-        {onRedial ? (
-          <button type="button" className={s.redialBtn} onClick={onRedial}>
-            重新发起通话
-          </button>
-        ) : null}
+        <span className={s.noticeActions}>
+          {onRedial ? (
+            <button type="button" className={s.redialBtn} onClick={onRedial}>
+              重新发起通话
+            </button>
+          ) : null}
+          {onDismiss ? (
+            <CloseButton aria-label="关闭通话提示" size="sm" onClick={onDismiss} />
+          ) : null}
+        </span>
       </div>
     );
   }
@@ -168,11 +181,21 @@ export function LiveVoiceCallBar({
         <span className={s.noticeText}>
           {statusMessage ?? (status === "unsupported" ? DOUBAO_KERNEL_UPGRADE_NOTICE : "实时语音连接已断开，请重试。")}
         </span>
-        {onRedial ? (
-          <button type="button" className={s.redialBtn} onClick={onRedial}>
-            重新发起通话
-          </button>
-        ) : null}
+        <span className={s.noticeActions}>
+          {actionLabel && onAction ? (
+            <Button variant="outline" size="sm" onClick={onAction}>
+              {actionLabel}
+            </Button>
+          ) : null}
+          {onRedial ? (
+            <button type="button" className={s.redialBtn} onClick={onRedial}>
+              重新发起通话
+            </button>
+          ) : null}
+          {onDismiss ? (
+            <CloseButton aria-label="关闭通话提示" size="sm" onClick={onDismiss} />
+          ) : null}
+        </span>
       </div>
     );
   }

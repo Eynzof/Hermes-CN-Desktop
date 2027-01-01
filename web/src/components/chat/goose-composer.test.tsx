@@ -377,4 +377,26 @@ describe("GooseComposer model picker button", () => {
     expect(html).not.toContain("Claudia 思考中 ·");
     expect(html).not.toContain("7:27");
   });
+
+  it("H340b: renders the real-time live voice call button beside the mic button and disables dictation while live call is active", () => {
+    const htmlIdle = renderComposer(
+      <GooseComposer
+        voiceConfig={{ stt: { enabled: true } }}
+        liveVoiceCall={{ visible: true, active: false, onToggle: () => {} }}
+      />,
+    );
+    expect(htmlIdle).toContain('data-testid="composer-live-voice-btn"');
+    expect(htmlIdle).toContain('aria-label="实时语音通话"');
+    expect(htmlIdle).toContain('aria-label="语音输入（最多 120 秒）"');
+
+    const htmlActive = renderComposer(
+      <GooseComposer
+        voiceConfig={{ stt: { enabled: true } }}
+        liveVoiceCall={{ visible: true, active: true, onToggle: () => {} }}
+      />,
+    );
+    expect(htmlActive).toContain('data-testid="composer-live-voice-btn"');
+    expect(htmlActive).toContain('aria-label="结束实时语音通话"');
+    expect(htmlActive).toContain('aria-label="实时语音通话进行中"');
+  });
 });

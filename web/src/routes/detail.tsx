@@ -155,6 +155,7 @@ import { settleStoppingTurn } from "@/lib/session-workspace";
 import { readSessionTurnState } from "@/stores/session-turn-state";
 import { useSessionPreviewPanel } from "@/hooks/use-session-preview-panel";
 import { useComposerBottomInset } from "@/hooks/use-composer-bottom-inset";
+import { useLiveVoiceCall } from "@/hooks/use-live-voice-call";
 import {
   chatMessageProjectionOptionsFromRuntime,
   hermesUIMessagesToChatMessages,
@@ -1210,6 +1211,7 @@ export function DetailRoute() {
 
   const topBarSub = !chatAgent && isOtherProfile ? `档案 ${ownerProfile}` : undefined;
   const h232 = useDetailH232Controls({ sessionId: restSessionId ?? taskId, runtimeSessionId, ownerProfile, title, sessionData, sessionSummary, pendingAdmissions: runtime.pendingAdmissions, runtimeSurfaceMode: runtime.sessionSurfaceMode, runtimeIsBusy, stopping: Boolean(stop?.waiting), isBotChat: Boolean(chatAgent), onStop });
+  const liveVoiceCall = useLiveVoiceCall({ profile: ownerProfile, sessionKey: taskId, config, disabled: h232.composerLocked, messages: chatMessages });
   const previewToggleTitle = formatPreviewToggleTitle(detectHostOS() === "macos", subagentActive);
   const sessionYoloControl = {
     sessionYolo: sessionYolo.sessionYolo, globalYolo: sessionYolo.globalYolo,
@@ -1330,6 +1332,7 @@ export function DetailRoute() {
                 stopWaiting={stop?.waiting}
                 composerLocked={h232.composerLocked}
                 imSurfaceDock={h232.imSurfaceDock}
+                liveVoiceCallBar={liveVoiceCall.barProps}
               />
               {!h232.composerLocked && <GooseComposer
                 draftScopeKey={routeDraftKey ?? taskId ?? ""} draftControllerRef={draftControllerRef}
@@ -1398,6 +1401,7 @@ export function DetailRoute() {
               telemetry={composerTelemetry}
               subagents={composerSubagents}
               sessionYolo={sessionYoloControl}
+              liveVoiceCall={liveVoiceCall.composerControl}
             />}
             </div>
           </div>

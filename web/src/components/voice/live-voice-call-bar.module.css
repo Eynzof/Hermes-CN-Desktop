@@ -1,4 +1,5 @@
 .dock {
+  pointer-events: auto;
   border: 1px solid var(--h-line-strong);
   border-radius: var(--h-radius-xl);
   background: var(--h-bg-pane);
@@ -253,6 +254,7 @@
 }
 
 .noticeBar {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -266,6 +268,13 @@
   font-size: var(--h-font-size-sm);
   color: var(--h-text-2);
   min-width: 0;
+}
+
+.noticeActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .noticeBar[data-tone="warn"] {
