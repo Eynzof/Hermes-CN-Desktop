@@ -16,6 +16,14 @@
   box-sizing: border-box;
 }
 
+/* macOS Tauri UnifiedCompact titlebar centers native traffic lights ~2-3pt below
+   the 44px strip midpoint. Shift the header content box with layout padding
+   (4px-grid compliant -> y=4..44, center 24px, no transform blur) while keeping
+   .sidebarTopStrip locked at 44px so Rail 1 never moves. */
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]) .header {
+  padding-top: 4px;
+}
+
 .brand {
   flex: 1 1 auto;
   min-width: 0;

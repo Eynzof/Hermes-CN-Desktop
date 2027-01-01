@@ -1172,21 +1172,13 @@
   margin-top: 12px;
 }
 
-.debugHeroActions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.debugHeroActions span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--h-text-3);
-  font-size: 11px;
-  white-space: nowrap;
-}
+.debugHeroActions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.debugHeroButtonRow { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.debugHeroMetaRow { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 8px; color: var(--h-text-3); font-size: 11px; line-height: 1.4; }
+.debugHeroMetaLink { color: var(--h-text-2); white-space: nowrap; }
+.debugHeroMetaLink:hover:not(:disabled) { color: var(--h-text); text-decoration: underline; text-underline-offset: 2px; }
+.debugHeroMetaDot { color: var(--h-text-3); user-select: none; }
+.debugHeroMetaHint { display: inline-flex; align-items: center; gap: 4px; color: var(--h-text-3); white-space: nowrap; }
 
 .aboutDebugGrid {
   display: grid;
@@ -3220,6 +3212,11 @@ button.providerWebsiteButton:hover {
   .debugHeroActions {
     grid-column: 1 / -1;
     align-items: flex-start;
+  }
+
+  .debugHeroButtonRow,
+  .debugHeroMetaRow {
+    justify-content: flex-start;
   }
 
   .codingAgentToolbar {

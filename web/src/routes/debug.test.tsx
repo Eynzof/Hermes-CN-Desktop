@@ -26,7 +26,10 @@ it("uses the bundled developer link until the About feed supplies a fresh issue 
     community: { ...community, feedbackLinks: [] },
   });
   const view = render(<DebugRoute />);
-  fireEvent.click(screen.getByText(/开发者可前往 GitHub/));
+  const issueButton = screen.getByRole("button", { name: /让你的 AI 向 GitHub 仓库上报 Issue/ });
+  expect(issueButton.getAttribute("title")).toContain("已脱敏");
+  expect(issueButton.getAttribute("title")).toContain("GitHub");
+  fireEvent.click(issueButton);
   expect(openExternalUrl).toHaveBeenLastCalledWith(community.feedbackLinks[0].href);
 
   vi.mocked(useAboutConfig).mockReturnValue({
@@ -38,7 +41,7 @@ it("uses the bundled developer link until the About feed supplies a fresh issue 
     },
   });
   view.rerender(<DebugRoute />);
-  fireEvent.click(screen.getByText(/开发者可前往 GitHub/));
+  fireEvent.click(screen.getByRole("button", { name: /让你的 AI 向 GitHub 仓库上报 Issue/ }));
   expect(openExternalUrl).toHaveBeenLastCalledWith(updated);
 });
 
@@ -46,6 +49,7 @@ it("renders DiagnosticsTabs by default, hides them when showHubTabs=false (PE mo
   vi.mocked(useAboutConfig).mockReturnValue(BUNDLED_ABOUT_CONFIG);
   (window as { hermesDesktop?: unknown }).hermesDesktop = {
     exportDebugBundle: vi.fn(),
+    prepareFeedbackPreview: vi.fn(),
   };
 
   render(
@@ -56,6 +60,12 @@ it("renders DiagnosticsTabs by default, hides them when showHubTabs=false (PE mo
 
   expect(screen.getByRole("tab", { name: "调试与排障" }).getAttribute("aria-selected")).toBe("true");
   expect(screen.getByRole("tab", { name: "健康检查" }).querySelector("svg")).not.toBeNull();
+  const feedbackBtn = screen.getByRole("button", { name: "应用内反馈与诊断上报" });
+  const exportBtn = screen.getByRole("button", { name: "导出诊断包" });
+  expect(feedbackBtn.parentElement).toBe(exportBtn.parentElement);
+  const issueBtn = screen.getByRole("button", { name: /让你的 AI 向 GitHub 仓库上报 Issue/ });
+  expect(issueBtn.parentElement).not.toBe(feedbackBtn.parentElement);
+  expect(issueBtn.parentElement?.textContent).toContain("导出后自动打开文件夹");
   const bodyText = screen.getByTestId("debug-route").textContent ?? "";
   expect(bodyText).toContain("密钥凭据");
   expect(bodyText).toContain("邮箱");

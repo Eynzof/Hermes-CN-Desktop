@@ -31,10 +31,31 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container: debug-content / inline-size;
 }
 
-.heroCard {
+/* Beat .aboutHero in settings.module.css regardless of CSS bundle order. */
+.content .heroCard {
   flex-shrink: 0;
+  margin-bottom: 12px;
+  padding: 16px 20px;
+}
+
+/* Stack hero actions below body whenever the main column itself is narrow
+   (e.g. 960x680 window with the 392px sidebar open), not only <=900px viewport. */
+@container debug-content (max-width: 760px) {
+  .content .heroCard {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .content .heroCard > [data-debug-hero-actions="true"] {
+    grid-column: 1 / -1;
+    align-items: flex-start;
+  }
+
+  .content .heroCard > [data-debug-hero-actions="true"] > div {
+    justify-content: flex-start;
+  }
 }
 
 .debugSection {
