@@ -21,6 +21,7 @@ use crate::{tray, turn_notify};
 
 const MAX_SPOOL_FRAMES: usize = 2048;
 const MAX_SPOOL_BYTES: usize = 8 * 1024 * 1024;
+// Keep the reader and spool bounded independently of Base64 uploads.
 pub(crate) const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const WRITER_GRACE: Duration = Duration::from_millis(200);
 
@@ -562,11 +563,10 @@ pub async fn gateway_link_send(
     link_id: u64,
     data: String,
 ) -> AppResult<Option<LinkClose>> {
-    outbound::check_frame_size(data.len())?;
-    let observed = turn_notify::parse_outbound(&data);
+    let (frame, observed) = outbound::prepare(data)?;
     {
         let mut inner = state.inner.lock()?;
-        if let Some(closed) = outbound::enqueue(&mut inner, link_id, data)? {
+        if let Some(closed) = outbound::enqueue(&mut inner, link_id, frame)? {
             return Ok(Some(closed));
         }
         if let Some(outbound) = observed {

@@ -40,19 +40,57 @@ function ipcFailure(linkId: number, error: unknown): Close {
 
 const IPC_TIMEOUT = new Error("Gateway IPC timed out");
 
-async function bounded<T>(promise: Promise<T>): Promise<T> {
+const MIB = 1024 * 1024;
+const MAX_OUTBOUND_FRAME_BYTES = 72 * MIB;
+const IPC_TIMEOUT_MS = 5_000;
+const LARGE_SEND_TIMEOUT_MS = 30_000;
+
+function exceedsUtf8Limit(data: string, limit: number): boolean {
+  // A UTF-16 code unit costs 1–3 bytes. Ordinary messages and ASCII Base64
+  // need no second copy of the frame, even at the limit.
+  if (data.length > limit) return true;
+  if (data.length * 3 <= limit || !/[^\x00-\x7f]/.test(data)) return false;
+
+  const encoder = new TextEncoder();
+  const buffer = new Uint8Array(64 * 1024);
+  let bytes = 0;
+  for (let offset = 0; offset < data.length;) {
+    // One extra code unit lets encodeInto stop before a split surrogate pair.
+    const { read, written } = encoder.encodeInto(data.slice(offset, offset + buffer.length + 1), buffer);
+    bytes += written;
+    if (bytes > limit) return true;
+    offset += read;
+  }
+  return false;
+}
+
+function validationReply(data: string, message: string): string | null {
+  // Parse only rejected writes. A notification or a server-request response
+  // has no local pending call to settle.
+  let frame;
+  try {
+    frame = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof frame?.method !== "string" ||
+      (typeof frame.id !== "string" && !Number.isFinite(frame.id))) return null;
+  return JSON.stringify({ jsonrpc: "2.0", id: frame.id, error: { code: -32600, message } });
+}
+
+async function bounded<T>(promise: Promise<T>, timeoutMs = IPC_TIMEOUT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       promise,
-      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(IPC_TIMEOUT), 5_000); }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(IPC_TIMEOUT), timeoutMs); }),
     ]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** WebSocket subset consumed by GatewayClient. Only poll carries frame data.
+/** WebSocket subset consumed by GatewayClient. Only poll delivers peer frames.
  * The unconditional first pull covers a wake that raced the open reply. */
 export class TauriLinkSocket {
   static readonly CONNECTING = 0;
@@ -71,7 +109,7 @@ export class TauriLinkSocket {
   private polling = false;
   private dirty = false;
   private writing = false;
-  private readonly outgoing: string[] = [];
+  private readonly outgoing: { data: string; timeoutMs: number }[] = [];
 
   constructor(readonly url: string) {
     void this.open();
@@ -189,7 +227,11 @@ export class TauriLinkSocket {
   send(data: string) {
     if (this.readyState === TauriLinkSocket.CLOSED) throw new Error("Gateway link closed");
     if (this.outgoing.length >= 256) throw new Error("Gateway send queue full");
-    this.outgoing.push(data);
+    if (exceedsUtf8Limit(data, MAX_OUTBOUND_FRAME_BYTES)) {
+      throw new Error("单条消息或附件过大（超过 72 MB 传输上限），请压缩或拆分后重试。");
+    }
+    const timeoutMs = exceedsUtf8Limit(data, MIB) ? LARGE_SEND_TIMEOUT_MS : IPC_TIMEOUT_MS;
+    this.outgoing.push({ data, timeoutMs });
     void this.flush();
   }
 
@@ -198,9 +240,22 @@ export class TauriLinkSocket {
     this.writing = true;
     try {
       while (this.readyState === TauriLinkSocket.OPEN && this.outgoing.length) {
-        const closed = await bounded(invokeCommand<LinkClose | null>("gateway_link_send", {
-          linkId: this.linkId, data: this.outgoing.shift(),
-        }));
+        const { data, timeoutMs } = this.outgoing.shift()!;
+        let closed: LinkClose | null;
+        try {
+          closed = await bounded(invokeCommand<LinkClose | null>("gateway_link_send", {
+            linkId: this.linkId, data,
+          }), timeoutMs);
+        } catch (error) {
+          const failure = error as TauriIpcError;
+          if (failure?.code !== "invalid_request") throw error;
+          if (this.readyState !== TauriLinkSocket.OPEN) return;
+          // Rust rejected this frame before enqueue. No peer cursor or ACK
+          // belongs to the synthetic error, and subsequent writes can proceed.
+          const reply = validationReply(data, failure.message || "消息未能发送，请检查内容后重试。");
+          if (reply) this.onmessage?.({ data: reply });
+          continue;
+        }
         if (closed) {
           this.wake(); // drain all preceding frames before the classified close
           break;

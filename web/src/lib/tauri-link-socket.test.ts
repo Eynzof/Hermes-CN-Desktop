@@ -147,6 +147,154 @@ describe("TauriLinkSocket", () => {
     expect(socket.onclose).toHaveBeenCalledWith(expect.objectContaining({ origin: "ipc_timeout" }));
   });
 
+  it("rejects only frames above 72 MiB synchronously, counting UTF-8 bytes before enqueue", async () => {
+    ipc.invoke.mockImplementation((command) => {
+      if (command === "gateway_link_open") return status();
+      if (command === "gateway_link_poll") return page(0, []);
+    });
+    const socket = new TauriLinkSocket(url);
+    socket.onclose = vi.fn();
+    try {
+      await vi.waitFor(() => expect(socket.readyState).toBe(TauriLinkSocket.OPEN));
+      const limit = 72 * 1024 * 1024;
+      const message = "单条消息或附件过大（超过 72 MB 传输上限），请压缩或拆分后重试。";
+      expect(() => socket.send("x".repeat(limit + 1))).toThrow(message);
+      expect(() => socket.send("图".repeat(limit / 3) + "!")).toThrow(message);
+      expect(calls("gateway_link_send")).toHaveLength(0);
+      socket.send("x".repeat(limit));
+      socket.send("next");
+      await vi.waitFor(() => expect(calls("gateway_link_send").length).toBe(2));
+      expect(calls("gateway_link_send")[1].data).toBe("next");
+      expect(socket.onclose).not.toHaveBeenCalled();
+    } finally {
+      socket.close();
+    }
+  });
+
+  it("rejects just the invalid RPC through GatewayClient and keeps concurrent requests on the same link", async () => {
+    const message = "请求参数无效：隔离网关仅支持默认档案";
+    const replies: string[] = [];
+    ipc.invoke.mockImplementation((command, args) => {
+      if (command === "gateway_link_open") return status();
+      if (command === "gateway_link_poll") return page(args.ackIdx, !args.ackIdx
+        ? [JSON.stringify({ method: "event", params: { type: "gateway.ready" } })] : replies.splice(0));
+      if (command === "gateway_link_send") {
+        const { id, method } = JSON.parse(args.data);
+        if (method === "image.attach_bytes") throw { code: "invalid_request", message };
+        if (method === "session.list") {
+          replies.push(JSON.stringify({ jsonrpc: "2.0", id, result: { ok: true } }));
+          if (replies.length === 2) wake(3);
+        }
+      }
+    });
+    const client = new GatewayClient();
+    try {
+      await client.connect();
+      const results = await Promise.allSettled([
+        client.request("session.list"),
+        client.request("image.attach_bytes", { profile: "work" }),
+        client.request("session.list"),
+      ]);
+      expect(results).toMatchObject([
+        { status: "fulfilled", value: { ok: true } },
+        { status: "rejected", reason: { code: -32600, message } },
+        { status: "fulfilled", value: { ok: true } },
+      ]);
+      expect(client.socketOpen).toBe(true);
+      expect(calls("gateway_link_open")).toHaveLength(1);
+      expect(calls("gateway_link_close")).toHaveLength(0);
+      expect(calls("gateway_link_poll").at(-1)?.ackIdx).toBe(3);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("drops invalid outbound JSON, notifications and responses without replying to unrelated calls", async () => {
+    ipc.invoke.mockImplementation((command) => {
+      if (command === "gateway_link_open") return status();
+      if (command === "gateway_link_poll") return page(0, []);
+      if (command === "gateway_link_send") throw { code: "invalid_request", message: "无效的消息" };
+    });
+    const socket = new TauriLinkSocket(url);
+    socket.onmessage = vi.fn();
+    socket.onerror = vi.fn();
+    socket.onclose = vi.fn();
+    try {
+      for (const data of ["{", '{"method":"notify"}', '{"id":"srq-1","result":{}}', '{"id":0,"method":"bad"}']) {
+        socket.send(data);
+      }
+      await vi.waitFor(() => expect(socket.onmessage).toHaveBeenCalledOnce());
+      expect(JSON.parse(vi.mocked(socket.onmessage).mock.calls[0]![0].data)).toEqual({
+        jsonrpc: "2.0", id: 0, error: { code: -32600, message: "无效的消息" },
+      });
+      expect(socket.onerror).not.toHaveBeenCalled();
+      expect(socket.onclose).not.toHaveBeenCalled();
+    } finally {
+      socket.close();
+    }
+  });
+
+  it("allows large sends more than five seconds but never replays a timed-out write", async () => {
+    vi.useFakeTimers();
+    const first = deferred<null>();
+    ipc.invoke.mockImplementation((command, args) => {
+      if (command === "gateway_link_open") return status();
+      if (command === "gateway_link_poll") return page(0, []);
+      if (command === "gateway_link_send") return args.data.startsWith("图") ? first.promise : new Promise(() => {});
+    });
+    const socket = new TauriLinkSocket(url);
+    socket.onclose = vi.fn();
+    await vi.waitFor(() => expect(socket.readyState).toBe(TauriLinkSocket.OPEN));
+    socket.send("图".repeat(512 * 1024));
+    socket.send("x".repeat(20 * 1024 * 1024));
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(socket.onclose).not.toHaveBeenCalled();
+    first.resolve(null);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(calls("gateway_link_send").length).toBe(2);
+    expect(socket.onclose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.onclose).toHaveBeenCalledWith(expect.objectContaining({ origin: "ipc_timeout" }));
+  });
+
+  it("still fails the link on a stale sender", async () => {
+    ipc.invoke.mockImplementation((command) => {
+      if (command === "gateway_link_open") return status();
+      if (command === "gateway_link_poll") return page(0, []);
+      if (command === "gateway_link_send") throw { code: "gateway_ws", message: "已切换到新的实时连接" };
+    });
+    const socket = new TauriLinkSocket(url);
+    socket.onclose = vi.fn();
+    socket.send("one");
+    socket.send("two");
+    await vi.waitFor(() => expect(socket.onclose).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: "ipc", reason: "已切换到新的实时连接" }),
+    ));
+    expect(calls("gateway_link_send")).toHaveLength(1);
+  });
+
+  it("drains the peer's last message when a send returns a classified close", async () => {
+    const peer = { linkId: 1, code: 4401, reason: "expired", origin: "peer", terminalAuth: true, retryable: false };
+    let closed = false;
+    ipc.invoke.mockImplementation((command) => {
+      if (command === "gateway_link_open") return status();
+      if (command === "gateway_link_poll") return closed ? { ...page(0, ["tail"]), closed: peer } : page(0, []);
+      if (command === "gateway_link_send") {
+        closed = true;
+        return peer;
+      }
+    });
+    const socket = new TauriLinkSocket(url);
+    const seen: string[] = [];
+    socket.onmessage = ({ data }) => seen.push(data);
+    socket.onclose = (event) => seen.push(event.reason);
+    await vi.waitFor(() => expect(calls("gateway_link_poll")).toHaveLength(1));
+    socket.send("one");
+    socket.send("two");
+    await vi.waitFor(() => expect(seen).toEqual(["tail", "expired"]));
+    expect(calls("gateway_link_send")).toHaveLength(1);
+  });
+
   it("selects TauriLinkSocket and closes without ACK when GatewayClient rejects malformed JSON", async () => {
     ipc.invoke.mockImplementation((command, args) => {
       if (command === "gateway_link_open") return status();

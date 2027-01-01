@@ -26,8 +26,10 @@ const PREVIEW_FILE_CHANGED: &str = "preview-file-changed";
 const TEXT_PREVIEW_MAX_BYTES: u64 = 512 * 1024;
 /// Cap inline image data URLs so a giant asset can't balloon the IPC payload.
 const IMAGE_PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
-/// Bound desktop file payloads before serializing a response.
-const FILE_DATA_URL_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Match Core's image.attach_bytes limit for native selections and transcodes.
+const FILE_DATA_URL_MAX_BYTES: u64 = 25 * 1024 * 1024;
+/// Media previews and workspace reads have a separate IPC budget.
+const FILE_PREVIEW_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Bytes sampled from the head of a file to decide text vs binary.
 const BINARY_SNIFF_BYTES: usize = 4096;
 /// Match the upstream `hermes:fs:writeText` cap (1 MB). The spot editor's save
@@ -203,12 +205,15 @@ pub fn read_attachment_data_url(
         .unwrap_or_default()
         .to_ascii_lowercase();
     let bytes = bounded_bytes(selected.file, FILE_DATA_URL_MAX_BYTES).map_err(|err| {
-        if crate::image_transcode::is_heic_extension(&ext) && err.to_string().contains("文件过大")
-        {
-            AppError::InvalidRequest(crate::image_transcode::HEIC_TOO_LARGE_ERROR.into())
-        } else {
-            err
+        if !matches!(err, AppError::InvalidRequest(_)) {
+            return err;
         }
+        let message = if crate::image_transcode::is_heic_extension(&ext) {
+            crate::image_transcode::HEIC_TOO_LARGE_ERROR
+        } else {
+            "文件过大，超过 25 MB，请压缩后重试。"
+        };
+        AppError::InvalidRequest(message.into())
     })?;
     if let Some(transcoded) = crate::image_transcode::transcode_non_web_image_for_upload(
         &bytes,
@@ -232,12 +237,12 @@ pub fn read_media_data_url(input: MediaInput, state: State<'_, AppState>) -> App
     let media = MediaGrant::checked(
         &decode_file_url_path(&input.path)?,
         &capability_registry::private_dirs(&state)?,
-        FILE_DATA_URL_MAX_BYTES,
+        FILE_PREVIEW_MAX_BYTES,
     )?;
     if media.mime == "image/heic" || crate::image_transcode::is_heic_isobmff(&media.bytes) {
         let transcoded = crate::image_transcode::transcode_heic_for_upload(
             &media.bytes,
-            FILE_DATA_URL_MAX_BYTES as usize,
+            FILE_PREVIEW_MAX_BYTES as usize,
         )?;
         return Ok(data_url(transcoded.mime, transcoded.bytes));
     }
@@ -343,7 +348,7 @@ pub fn read_workspace_file_bytes(
     let opened = workspace(&state, &input.grant)?.open(&input.path)?;
     Ok(tauri::ipc::Response::new(bounded_bytes(
         opened.file,
-        FILE_DATA_URL_MAX_BYTES,
+        FILE_PREVIEW_MAX_BYTES,
     )?))
 }
 
@@ -927,6 +932,45 @@ mod h310_regressions {
     }
 
     #[test]
+    fn read_attachment_data_url_accepts_large_images_but_keeps_inline_previews_small() {
+        use crate::preview_sandbox::PreviewSandboxHandle;
+        use tauri::Manager;
+
+        let state = AppState::new();
+        state.inner.lock().unwrap().preview_sandbox =
+            Some(PreviewSandboxHandle::dummy_for_tests(false));
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        let state = app.state::<AppState>();
+        let dir = tempfile::tempdir().unwrap();
+        let mib = 1024 * 1024;
+        assert_eq!(IMAGE_PREVIEW_MAX_BYTES, 8 * mib);
+        for bytes in [20 * mib, 25 * mib, 25 * mib + 1] {
+            let name = format!("{bytes}.png");
+            let path = dir.path().join(&name);
+            fs::File::create(&path).unwrap().set_len(bytes).unwrap();
+            capability_registry::grant_attachments(&state, None, [&path]).unwrap();
+            let preview = read_file_preview(dir.path().to_str().unwrap(), &name).unwrap();
+            assert!(preview.data_url.is_none());
+            let result = read_attachment_data_url(
+                AttachmentInput {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                state.clone(),
+            );
+            if bytes > 25 * mib {
+                let err = result.unwrap_err();
+                assert_eq!(err.code(), "invalid_request");
+                assert!(err.to_string().contains("25 MB"));
+            } else {
+                let url = result.unwrap();
+                let encoded = url.strip_prefix("data:image/png;base64,").unwrap();
+                assert_eq!(encoded.len() as u64, bytes.div_ceil(3) * 4);
+            }
+        }
+    }
+
+    #[test]
     fn read_attachment_data_url_rejects_invalid_heic_with_clear_chinese_message() {
         use crate::preview_sandbox::PreviewSandboxHandle;
         use tauri::Manager;
@@ -975,7 +1019,7 @@ mod h310_regressions {
 
         let dir = tempfile::tempdir().unwrap();
 
-        // 1. Oversized (> 16 MiB) `.heic` must surface HEIC_TOO_LARGE_ERROR instead of generic/unsupported.
+        // 1. Oversized (> 25 MiB) `.heic` must surface HEIC_TOO_LARGE_ERROR instead of generic/unsupported.
         let big_heic = dir.path().join("48mp_photo.HEIC");
         {
             let file = fs::File::create(&big_heic).unwrap();

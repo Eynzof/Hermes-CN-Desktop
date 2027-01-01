@@ -210,8 +210,18 @@ describe("transport · debug-bus integration", () => {
     await expect(readImageBytesFromPath("/local/photo.png")).resolves.toEqual({
       filename: "photo.png", contentBase64: "TE9DQUw=", mimeType: "image/png",
     });
-    await expect(readImageBytesFromPath("/local/sibling.png")).resolves.toBeNull();
+    await expect(readImageBytesFromPath("/local/sibling.png")).rejects.toThrow(/权限/);
     expect(readWorkspaceFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ code: "invalid_request", message: "请求参数无效：文件过大，超过 25 MB，请压缩后重试。" }, "文件过大，超过 25 MB，请压缩后重试。"],
+    [new Error("请求地址超出允许范围：预览授权无效或已过期，请重新打开"), "预览授权无效或已过期，请重新打开"],
+    ["文件操作失败：无法打开所选文件，请重新选择", "无法打开所选文件，请重新选择"],
+  ] as const)("surfaces native image read failures for ordinary images (%s)", async (failure, reason) => {
+    const readAttachmentDataUrl = vi.fn().mockRejectedValue(failure);
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), readAttachmentDataUrl };
+    await expect(readImageBytesFromPath("/local/photo.png")).rejects.toThrow(reason);
   });
 
   it("readImageBytesFromPath rewrites transcoded HEIC filenames and returns the real MIME type", async () => {
