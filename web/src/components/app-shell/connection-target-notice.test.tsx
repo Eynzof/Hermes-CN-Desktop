@@ -133,5 +133,9 @@ describe("ConnectionTargetNotice + ExternalCoreLanguageBanner (H366)", () => {
     expect(css).not.toMatch(/\.heading\s+span\s*\{[^}]*--h-font-mono/s);
     expect(css).toContain("min-height: 40px;");
     expect(css).toContain("var(--h-line-soft)");
+    const codePillTextRule = css.match(/\.codePillText\s*\{[^}]*\}/)?.[0] ?? "";
+    // Preserve descenders (g/p/q/y/j) and CJK glyphs inside overflow: hidden URL pill
+    expect(codePillTextRule).toContain("line-height: 16px");
+    expect(codePillTextRule).not.toMatch(/line-height:\s*(?:1(?:\.0+)?|100%)\s*(?:;|$)/);
   });
 });
