@@ -238,8 +238,9 @@ describe("AppShell mobile web drawer adaptation (H326)", () => {
     expect(screen.queryByTestId("sidebar-resize-handle")).toBeNull();
     expect(screen.queryByTestId("mobile-drawer-backdrop")).toBeNull();
 
-    // Top-left drawer trigger exists and opens drawer
+    // Top-left drawer trigger exists and opens drawer; desktop expand wrap stays unmounted on mobile
     expect(screen.getByTestId("mobile-drawer-trigger-wrap")).toBeTruthy();
+    expect(screen.queryByTestId("desktop-sidebar-expand-wrap")).toBeNull();
   });
 
   it("opens drawer overlay with backdrop on trigger click and auto-closes via backdrop, Escape, inner toggle, and route changes", () => {
@@ -350,6 +351,20 @@ describe("AppShell mobile web drawer adaptation (H326)", () => {
     expect(shell.getAttribute("data-mobile-viewport")).toBeNull();
     expect(shell.getAttribute("data-sidebar-visible")).toBe("true");
     expect(store.get(sidebarCollapsedAtom)).toBe(false);
+
+    // H341: collapsed desktop renders expand button on the left wrap, never inside top-right floating toolbar
+    act(() => {
+      store.set(sidebarCollapsedAtom, true);
+    });
+    expect(shell.getAttribute("data-sidebar-visible")).toBe("false");
+    expect(screen.getByTestId("shell-floating-toolbar").querySelector('[aria-controls="app-sidebar"]')).toBeNull();
+    const desktopExpandBtn = screen
+      .getByTestId("desktop-sidebar-expand-wrap")
+      .querySelector('[aria-label="展开侧边栏"]') as HTMLButtonElement;
+    expect(desktopExpandBtn).toBeTruthy();
+    fireEvent.click(desktopExpandBtn);
+    expect(store.get(sidebarCollapsedAtom)).toBe(false);
+    expect(screen.queryByTestId("desktop-sidebar-expand-wrap")).toBeNull();
   });
 
   it("streamlines ShellFloatingToolbar on 393px mobile while retaining notifications, profile, and theme controls", () => {

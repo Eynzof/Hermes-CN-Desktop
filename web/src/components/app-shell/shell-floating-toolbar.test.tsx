@@ -159,7 +159,7 @@ describe("ShellFloatingToolbar notification bell trigger (Monoid 1.11)", () => {
 it.each([
   ["MacIntel", "⌘⇧A", "⌘N", "⌘\\", "Meta"],
   ["Win32", "Ctrl+Shift+A", "Ctrl+N", "Ctrl+\\", "Control"],
-])("renders native %s hints and restores a collapsed sidebar without keyboard or hover", (platform, bell, chat, toggle, mod) => {
+])("renders native %s hints and keeps collapsed sidebar expand button out of top-right floating toolbar", (platform, bell, chat, toggle, mod) => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
   const store = createStore();
   render(
@@ -185,7 +185,11 @@ it.each([
   expect(collapse.getAttribute("aria-keyshortcuts")).toBe(mod + "+\\");
   fireEvent.click(collapse);
   expect(store.get(sidebarCollapsedAtom)).toBe(true);
-  fireEvent.click(screen.getByTestId("shell-floating-toolbar").querySelector('[aria-label="展开侧边栏"]')!);
-  expect(store.get(sidebarCollapsedAtom)).toBe(false);
+  const toolbar = screen.getByTestId("shell-floating-toolbar");
+  expect(toolbar.querySelector('[aria-label="展开侧边栏"]')).toBeNull();
+  expect(toolbar.querySelector('[aria-controls="app-sidebar"]')).toBeNull();
+  expect(screen.getByTestId("floating-command-palette-trigger")).toBeTruthy();
+  expect(screen.getByTestId("floating-notifications-trigger")).toBeTruthy();
+  expect(screen.getByTestId("floating-theme-toggle")).toBeTruthy();
   if (platform === "Win32") expect(document.body.innerHTML).not.toMatch(/[⌘⌥⌃⇧]/);
 });

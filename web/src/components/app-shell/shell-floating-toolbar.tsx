@@ -1,6 +1,5 @@
-import { isMobileViewportAtom, sidebarCollapsedAtom } from "@/stores/sidebar-collapse";
+import { isMobileViewportAtom } from "@/stores/sidebar-collapse";
 import { ariaShortcut } from "@/lib/keymap";
-import { SidebarToggle } from "./sidebar-toggle";
 import { getShortcutHint } from "@/lib/shortcut-registry";
 import { memo, useEffect, useRef } from "react";
 import { useAtomValue, useSetAtom } from "jotai";
@@ -44,7 +43,6 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
   const ThemeIcon = isDarkTheme ? UiSunIcon : UiMoonIcon;
   const themeToggleLabel = `切换到${isDarkTheme ? "浅色" : "深色"}模式`;
   const isMobileViewport = useAtomValue(isMobileViewportAtom);
-  const collapsed = useAtomValue(sidebarCollapsedAtom);
   const searchShortcut = getShortcutHint("command-palette.toggle");
   const inboxShortcut = getShortcutHint("notifications-inbox.toggle");
   const urgentPulse = inboxBadge.badgeMode === "urgent" && !dndControls.dndActive;
@@ -91,7 +89,6 @@ function ShellFloatingToolbarInner({ onWidthChange }: ShellFloatingToolbarProps)
         aria-label="全局快捷工具"
         data-no-drag
       >
-        {collapsed && !isMobileViewport ? <SidebarToggle className={s.iconBtn} /> : null}
         {!isMobileViewport ? (
           <button
             type="button"
