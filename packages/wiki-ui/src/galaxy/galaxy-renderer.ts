@@ -1,6 +1,7 @@
 import { clamp, mix, smooth, rng } from "./galaxy-math";
 import * as shaders from "./galaxy-shaders";
-import { materials } from "./galaxy-materials";
+import { core, type Crystal } from "./crystal-geometry";
+import { crystalFrag, factFrag, factVertex } from "./crystal-shaders";
 import type { Point, RGB } from "./galaxy-types";
 
 export interface Disk {
@@ -18,20 +19,6 @@ export interface World extends Point {
   r: number;
   opacity: number;
 }
-export interface Star extends World {
-  star: true;
-  seed: number;
-  hue: RGB;
-}
-export interface Planet extends World {
-  star: false;
-  sun: RGB;
-  tilt: number;
-  opening: number;
-  material: number;
-  rotation: number;
-  rings: number;
-}
 export interface Frame {
   w: number;
   h: number;
@@ -39,7 +26,7 @@ export interface Frame {
   time: number;
   white: boolean;
   shift: [number, number];
-  bodies: (Star | Planet)[];
+  bodies: Crystal[];
   disk: Disk;
 }
 type Data = Float32Array<ArrayBuffer>;
@@ -98,8 +85,6 @@ class Resources {
     for (let i = 0; i < gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS); i++) {
       const name = gl.getActiveUniform(program, i)!.name;
       uniforms[name] = gl.getUniformLocation(program, name);
-      const j = ["gas", "granule", "stone"].indexOf(name);
-      if (j !== -1) gl.uniform1i(uniforms[name], j);
     }
     return { program, uniforms };
   }
@@ -316,10 +301,8 @@ function makeSky(count: number, bright: boolean) {
 
 export class GalaxyRenderer {
   private readonly bg;
-  private readonly halo;
-  private readonly star;
-  private readonly planet;
-  private readonly ring;
+  private readonly glass;
+  private readonly facts;
   private readonly line;
   private readonly particle;
   private readonly cache;
@@ -349,10 +332,8 @@ export class GalaxyRenderer {
     const gl = (this.gl = resources.gl);
     const quad = (fragment: string) => resources.program(shaders.quadVertex, fragment);
     this.bg = quad(shaders.background);
-    this.halo = quad(shaders.starHalo);
-    this.star = quad(shaders.starDisk);
-    this.planet = quad(shaders.planet);
-    this.ring = quad(shaders.ring);
+    this.glass = quad(crystalFrag);
+    this.facts = resources.program(factVertex, factFrag);
     const debug = gl.getExtension("WEBGL_debug_renderer_info");
     this.software =
       !!debug &&
@@ -385,28 +366,6 @@ export class GalaxyRenderer {
   filter(mask: Uint8Array<ArrayBuffer> | null) {
     this.lastKey = null;
     this.galaxy.filter(mask);
-  }
-  async prepare() {
-    const gl = this.gl;
-    const images = await Promise.all(
-      materials.map(async (src) => {
-        const image = new Image();
-        image.src = src;
-        await image.decode();
-        return image;
-      }),
-    );
-    if (this.disposed || gl.isContextLost()) return;
-    for (const [index, img] of images.entries()) {
-      this.resources.texture(index);
-      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.generateMipmap(gl.TEXTURE_2D);
-    }
-    if (gl.getError() !== gl.NO_ERROR) throw Error("无法上传星图材质");
   }
   reset() {
     this.lineCount = 0;
@@ -543,38 +502,40 @@ export class GalaxyRenderer {
     blend(true);
     if (this.dotCount) points(this.dotGeo, 0);
     gl.bindVertexArray(null);
-    use(this.halo);
-    if (day) gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_COLOR);
-    else gl.blendFunc(gl.ONE, gl.ONE);
-    for (const o of bodies)
-      if (o.star) {
-        gl.uniform1f(this.halo.uniforms.seed, o.seed);
-        gl.uniform3f(this.halo.uniforms.hue, ...o.hue);
-        draw(this.halo, o, 6);
-      }
+    // Compositing in eye-space order lets the rear faces and link paths
+    // transmit through the quartz. Each crystal owns its inclusions.
     blend();
-    gl.depthMask(true);
-    use(this.star);
-    for (const o of bodies)
-      if (o.star) {
-        gl.uniform1f(this.star.uniforms.seed, o.seed);
-        gl.uniform3f(this.star.uniforms.hue, ...o.hue);
-        draw(this.star, o, 1.04);
-      }
-    for (const p of [this.planet, this.ring]) {
-      use(p);
-      for (const o of bodies)
-        if (!o.star && (p === this.planet || o.rings)) {
-          gl.uniform3f(p.uniforms.sun, ...o.sun);
-          gl.uniform1f(p.uniforms.tilt, o.tilt);
-          gl.uniform1f(p.uniforms.opening, o.opening);
-          gl.uniform1i(p.uniforms.rings, o.rings);
-          if (p === this.planet) {
-            gl.uniform1i(p.uniforms.kind, o.material);
-            gl.uniform1f(p.uniforms.rotation, o.rotation);
-          }
-          draw(p, o, p === this.ring ? 2.22 : 1.15);
-        }
+    const glass = this.glass;
+    const drawCut = (o: Crystal) => {
+      use(glass);
+      const u = glass.uniforms;
+      gl.uniform1i(u.count, o.planes.length / 4);
+      gl.uniform1i(u.edges, o.hull.length / 3);
+      gl.uniform3fv(u["hull[0]"], o.hull);
+      gl.uniform4fv(u["facets[0]"], o.planes);
+      gl.uniformMatrix3fv(u.axes, false, o.axes);
+      gl.uniform1f(u.strength, o.strength);
+      gl.uniform1f(u.accent, o.accent);
+      gl.uniform1f(u.highlight, o.highlight);
+      gl.uniform1f(u.history, o.history);
+      draw(glass, o, 1.17);
+    };
+    for (const o of bodies) {
+      if (o.opacity < 0.001 || o.r < 0.4) continue;
+      drawCut(o);
+      if (o.hub) drawCut(core(o));
+      if (o.facts === 0 || o.r < 8) continue;
+      use(this.facts);
+      const u = this.facts.uniforms;
+      gl.uniform4f(u.center, o.x, o.y, o.z, o.r);
+      gl.uniformMatrix3fv(u.axes, false, o.axes);
+      gl.uniform2f(u.chamber, o.cut.shoulder, o.cut.apothem);
+      gl.uniform1f(u.seed, o.seed);
+      gl.uniform1f(u.fade, o.opacity);
+      gl.uniform1f(u.dpr, dpr);
+      gl.uniform1f(u.compression, Math.min(1, Math.sqrt(72 / o.facts)));
+      gl.drawArrays(gl.POINTS, 0, o.facts);
     }
+    gl.depthMask(true);
   }
 }

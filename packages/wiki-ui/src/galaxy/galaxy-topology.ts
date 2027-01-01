@@ -8,7 +8,6 @@ import type {
   LayoutCache,
   Page,
   Relation,
-  RGB,
   System,
   Topology,
   Vertex,
@@ -28,7 +27,7 @@ class Topic implements Page {
   slot = 0;
   orbit = 0;
   angle = 0;
-  material = 0;
+  births: Birth[] = [];
   tilt = 0;
   constructor(
     readonly uid: string,
@@ -37,12 +36,6 @@ class Topic implements Page {
     readonly node?: GraphNode,
   ) {}
 }
-const hues: RGB[] = [
-  [0.51, 0.78, 1],
-  [1, 0.62, 0.235],
-  [0.72, 0.62, 1],
-  [0.39, 0.78, 1],
-];
 function star(page: Page, index: number): System {
   const system = Object.assign(page, {
     star: true,
@@ -50,7 +43,6 @@ function star(page: Page, index: number): System {
     mass: 0,
     recent: 0,
     affinity: new Map<System, number>(),
-    hue: index ? hues[index % 4] : ([1, 0.55, 0.137] as RGB),
     pitch: 0,
     span: 0,
     anchor: { angle: 0, radius: 0, z: 0 },
@@ -222,6 +214,7 @@ export function buildTopology(
     }
   }
   for (const v of vertices) {
+    if (v.fact) v.page.births.push(v);
     if (v.page.drift) continue;
     const s = v.page.system;
     s.mass++;
@@ -267,7 +260,7 @@ export function buildTopology(
 }
 
 /** Inclusive birth cutoff shared by the GPU density field and hit testing. */
-export function visiblePrefix(vertices: readonly Vertex[], cutoff: number | null) {
+export function visiblePrefix(vertices: readonly Birth[], cutoff: number | null) {
   if (cutoff === null) return vertices.length;
   let lo = 0,
     hi = vertices.length;

@@ -6,14 +6,15 @@ import { WikiKnowledgeGraph, type WikiKnowledgeGraphHandle } from "../components
 import { readAnchors, saveAnchors } from "../galaxy/galaxy-anchors";
 import { drawScene } from "../galaxy/galaxy-scene";
 import { hitTest, placeLabels } from "../galaxy/galaxy-input";
-import type { Frame, Planet } from "../galaxy/galaxy-renderer";
+import type { Frame } from "../galaxy/galaxy-renderer";
+import { crystal as makeCrystal, equator } from "../galaxy/crystal-geometry";
 import { indexNotesGraph, type ClarifyItemDto } from "../notes";
 import { installCanvas2DMock } from "./canvas-mock";
 
 // Only replace the GL driver. Use the real lazy import, topology, input, camera,
 // context lifecycle, HUD, plate snapshot and selection paths.
+const createRenderer = vi.hoisted(() => vi.fn());
 const renderer = vi.hoisted(() => ({
-  prepare: vi.fn(async () => {}),
   dispose: vi.fn(),
   load: vi.fn(),
   filter: vi.fn(),
@@ -23,7 +24,7 @@ const renderer = vi.hoisted(() => ({
   path: vi.fn(),
 }));
 vi.mock("../galaxy/galaxy-scene", { spy: true });
-vi.mock("../galaxy/galaxy-renderer", () => ({ GalaxyRenderer: { create: () => renderer } }));
+vi.mock("../galaxy/galaxy-renderer", () => ({ GalaxyRenderer: { create: createRenderer } }));
 
 const pages = [
   { uid: "home", title: "个人资料", kind: "profile", createdAt: 10, updatedAt: 10, shortcut: null },
@@ -52,6 +53,7 @@ let lost = false;
 beforeEach(() => {
   localStorage.clear();
   lost = false;
+  createRenderer.mockImplementation(() => renderer);
   vi.stubGlobal("WebGL2RenderingContext", class {});
   restore = installCanvas2DMock();
   const ctx = document.createElement("canvas").getContext("2d");
@@ -124,7 +126,7 @@ describe("galaxy lifecycle", () => {
     lost = false;
     fireEvent(original, new Event("webglcontextrestored"));
     await waitFor(() => expect(canvas().dataset.renderer).toBe("webgl2"));
-    expect(renderer.prepare).toHaveBeenCalledTimes(2);
+    expect(createRenderer).toHaveBeenCalledTimes(2);
     expect(canvas()).toBe(original);
     vi.useFakeTimers();
     lost = true;
@@ -136,14 +138,16 @@ describe("galaxy lifecycle", () => {
     expect(graphRef.current!.getPlateSnapshot!().onExportGalaxy).toBeUndefined();
     expect(screen.queryByTestId("galaxy-showcase")).toBeNull();
     fireEvent(original, new Event("webglcontextrestored"));
-    expect(renderer.prepare).toHaveBeenCalledTimes(2);
+    expect(createRenderer).toHaveBeenCalledTimes(2);
     expect(renderer.dispose).toHaveBeenCalledTimes(2);
     expect(error).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("cleans up failed texture loads and ignores stale storage", async () => {
-    renderer.prepare.mockRejectedValueOnce(new Error("texture"));
+  it("cleans up failed renderer initialization and ignores stale storage", async () => {
+    renderer.load.mockImplementationOnce(() => {
+      throw new Error("shader");
+    });
     localStorage.setItem("wiki:galaxy:v3:broken", "{");
     expect(readAnchors("broken").anchors.size).toBe(0);
     localStorage.setItem(
@@ -333,37 +337,25 @@ describe("WebGL2 graph controls", () => {
     const scene = step(1800);
     expect(renderer.filter.mock.lastCall![0]).toEqual(Uint8Array.of(1, 1, 0, 0));
     expect(scene.focus?.uid).toBe("planet");
-    const body = (renderer.render.mock.lastCall![0] as Frame).bodies.find((b) => !b.star)!;
-    expect(body.r).toBeGreaterThan(116);
+    const body = (renderer.render.mock.lastCall![0] as Frame).bodies.find((b) => !b.hub)!;
+    expect(body.r).toBeGreaterThan(100);
     expect(renderer.dot).toHaveBeenCalledWith(body.x + body.r + 4, body.y, body.z, 9, expect.any(Array), 1);
     const ring = renderer.path.mock.calls.find(([path]) => path[0].x === body.x + body.r + 7);
     expect(ring?.[1]).toEqual(renderer.dot.mock.lastCall![4]);
   });
 
-  it("maps a tilted ring using upward-positive shader coordinates and rejects the mirrored gap", async () => {
+  it("maps a tilted crystal and equator using upward-positive shader coordinates and rejects the mirrored gap", async () => {
     const { first } = await mountDrivenGraph();
-    const page = first.topology.pages.get("planet")!;
+    const page = { ...first.topology.pages.get("planet")!, incoming: 8, tilt: Math.PI / 6 };
     const disk = vi.mocked(drawScene).mock.results[0].value.disk;
-    const tilt = Math.PI / 6;
-    const planet: Planet = {
-      x: 300,
-      y: 240,
-      z: 0,
-      r: 100,
-      star: false,
-      rings: 1,
-      tilt,
-      opening: 0.23,
-      material: 0,
-      rotation: 0,
-      opacity: 1,
-      sun: [0, 0, 1],
-    };
-    const projection = { disk, markers: [{ ...planet, planet, page }] };
-    const x = planet.x + 180 * Math.cos(tilt),
-      dy = 180 * Math.sin(tilt);
-    expect(hitTest(projection, first.topology, x, planet.y - dy)).toBe(page);
-    expect(hitTest(projection, first.topology, x, planet.y + dy)).toBeUndefined();
+    const body = makeCrystal({ x: 300, y: 240, z: 0, r: 100, opacity: 1 }, page, 39, 0, 0, 0, false, 0);
+    const { radius } = equator(body);
+    const projection = { disk, markers: [{ ...body, crystal: body, page }] };
+    const x = body.x + radius * Math.cos(body.tilt),
+      dy = radius * Math.sin(body.tilt);
+    expect(hitTest(projection, first.topology, body.x, body.y)).toBe(page);
+    expect(hitTest(projection, first.topology, x, body.y - dy)).toBe(page);
+    expect(hitTest(projection, first.topology, x, body.y + dy)).toBeUndefined();
   });
 
   it("hands a single label slot to a matched page even beside a brighter unrelated star", async () => {

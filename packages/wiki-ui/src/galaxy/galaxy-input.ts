@@ -1,3 +1,4 @@
+import { insideCrystal } from "./crystal-geometry";
 import { clamp } from "./galaxy-math";
 import type { Page, Topology } from "./galaxy-types";
 import type { Camera, Marker, Projection } from "./galaxy-scene";
@@ -5,21 +6,13 @@ import type { Camera, Marker, Projection } from "./galaxy-scene";
 export function hitTest(projection: Projection, topology: Topology, x: number, y: number) {
   let closest: Page | undefined,
     score = Infinity;
-  for (const { x: cx, y: cy, r, page, planet } of projection.markers) {
+  for (const { x: cx, y: cy, r, page, crystal } of projection.markers) {
     const u = x - cx,
       v = cy - y,
       l = Math.hypot(u, v);
-    if (l < Math.max(12, r + 4) && l < score) {
+    if (l < score && (crystal ? insideCrystal(crystal, u, v) : l < Math.max(12, r + 4))) {
       score = l;
       closest = page;
-    }
-    if (planet?.rings) {
-      const c = Math.cos(planet.tilt),
-        s = Math.sin(planet.tilt);
-      // Reconstruct the same NDC-up point and plane normal as the ring shader.
-      const z = ((u * s - v * c) * Math.sqrt(1 - planet.opening ** 2)) / planet.opening;
-      const radius = Math.hypot(u, v, z) / r;
-      if (radius >= 1.193 && radius <= 2.21 && !closest) closest = page;
     }
   }
   const { disk: d } = projection;
@@ -228,10 +221,10 @@ export function placeLabels(
     )
     .slice(0, 64)
     .map((m) => {
-      const rx = m.planet?.rings ? 2.18 * m.r : m.r;
+      const rx = m.crystal ? 1.2 * m.r : m.r;
       return { x: m.x - rx, y: m.y - m.r, w: rx * 2, h: m.r * 2 };
     });
-  for (const { x, y, r, page } of candidates) {
+  for (const { x, y, r, page, crystal } of candidates) {
     if (used >= pool.childElementCount) break;
     if (!matches && (page.owner !== page || r < 6 || page.drift) && page !== hover && candidates.length > 10)
       continue;
@@ -244,14 +237,22 @@ export function placeLabels(
     const w = clamp(widthPx, 24, 152),
       h = 24,
       g = r + 8;
-    const places = [
-      [x + g, y - h / 2],
-      [x - w - g, y - h / 2],
+    const placements = [
+      [x + g + (crystal ? r * 0.2 : 0), y - h / 2],
+      [x - w - g - (crystal ? r * 0.2 : 0), y - h / 2],
       [x - w / 2, y + g],
       [x - w / 2, y - h - g],
     ];
-    // Leave a route around the corner of a ringed planet or a tight group of matches.
-    if (matches || page.owner !== page) {
+    const places = crystal ? [placements[2], placements[3], placements[0], placements[1]] : placements;
+    if (crystal) {
+      // The open drawer can leave only a half-column beside a small system.
+      // Keep a label near its tip, then try sliding it along the side.
+      const inset = clamp(x - w / 2, 12, width - 12 - w);
+      places.push([inset, y + g], [inset, y - h - g]);
+      for (const [left, middle] of placements.slice(0, 2))
+        places.push([left, middle - h], [left, middle + h]);
+    }
+    if (crystal || matches || page.owner !== page) {
       places.push([x + g, y + g], [x - w - g, y + g], [x + g, y - h - g], [x - w - g, y - h - g]);
     }
     for (const [left, upper] of places) {
@@ -263,6 +264,9 @@ export function placeLabels(
       el.hidden = false;
       if (el.textContent !== label) el.textContent = label;
       if (el.dataset.uid !== page.uid) el.dataset.uid = page.uid;
+      const kind = page.star ? "hub" : "topic";
+      if (!crystal) delete el.dataset.cut;
+      else if (el.dataset.cut !== kind) el.dataset.cut = kind;
       el.style.width = w + "px";
       el.style.transform = "translate(" + box.x + "px," + box.y + "px)";
       break;
