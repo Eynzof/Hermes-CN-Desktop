@@ -480,7 +480,7 @@ export function handleWanderWikiRoute(
       clarifyCreated: 0,
       skippedEntries: 0,
       provider: "deepseek",
-      model: "deepseek-v3.2",
+      model: "deepseek-flash",
       seq: state.seq,
     };
     return { handled: true, data: resp };

@@ -95,7 +95,7 @@ export const DEMO_SYNTHETIC_WAV_DATA_URL = buildSyntheticWavDataUrl();
 export const DEMO_CONFIG_RAW_YAML = [
   "# Hermes 中文社区桌面版配置（演示沙箱）",
   "model:",
-  "  default: deepseek-v3.2",
+  "  default: deepseek-flash",
   "  provider: deepseek",
   "  supports_vision: true",
   "fallback_providers:",

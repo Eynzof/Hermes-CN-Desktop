@@ -87,7 +87,7 @@ export function toMessagesResponse(record: DemoSessionRecord): MessagesResponse 
 
 export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
   const ts = (minsAgo: number) => (nowSec - minsAgo * 60) * 1000;
-  const dsRoute = makeRoute("deepseek-v3.2", "deepseek", "DeepSeek", "demo-route-ds-v1");
+  const dsRoute = makeRoute("deepseek-flash", "deepseek", "DeepSeek", "demo-route-ds-v1");
   const qwenRoute = makeRoute("qwen3.5-plus", "dashscope", "阿里云百炼", "demo-route-qwen-v1");
 
   const devUi: HermesUIMessage[] = [
@@ -174,9 +174,9 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
       ],
       metadata: {
         persistedId: 2,
-        model: "deepseek-v3.2",
+        model: "deepseek-flash",
         finishReason: "stop",
-        executedRoute: { model: "deepseek-v3.2", provider: "deepseek" },
+        executedRoute: { model: "deepseek-flash", provider: "deepseek" },
         usage: {
           tokensInput: 4_820,
           tokensOutput: 1_240,
@@ -184,8 +184,8 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
           cacheRead: 3_120,
           apiCalls: 4,
           contextUsed: 12_400,
-          contextMax: 128_000,
-          contextPercent: 10,
+          contextMax: 1_048_576,
+          contextPercent: 1,
         },
         timing: { ttftMs: 420, durationMs: 3_680, startedAt: ts(114), completedAt: ts(110) },
       },
@@ -280,9 +280,9 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
       ],
       metadata: {
         persistedId: 4,
-        model: "deepseek-v3.2",
+        model: "deepseek-flash",
         finishReason: "stop",
-        executedRoute: { model: "deepseek-v3.2", provider: "deepseek" },
+        executedRoute: { model: "deepseek-flash", provider: "deepseek" },
         usage: {
           tokensInput: 6_140,
           tokensOutput: 1_580,
@@ -290,8 +290,8 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
           cacheRead: 4_560,
           apiCalls: 4,
           contextUsed: 18_200,
-          contextMax: 128_000,
-          contextPercent: 14,
+          contextMax: 1_048_576,
+          contextPercent: 2,
         },
         timing: { ttftMs: 380, durationMs: 3_120, startedAt: ts(28), completedAt: ts(25) },
       },
@@ -300,7 +300,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
 
   const botDevUi: HermesUIMessage[] = [
     { id: "demo-bot-dev-u1", sessionId: "demo-bot-dev", role: "user", createdAt: ts(26), status: "complete", parts: [{ type: "text", text: "确认一下桌面端当前分支的构建体积和快捷键改动状态。" }], metadata: { persistedId: 1 } },
-    { id: "demo-bot-dev-a1", sessionId: "demo-bot-dev", role: "assistant", createdAt: ts(24), status: "complete", parts: [{ type: "text", text: "已核对完毕：\n- 导出快捷键与 `session-export.ts` 路径脱敏已就绪，12 条单测全绿；\n- `demo-sandbox` 独立懒加载分包，冷启动主包增量 0 KB。\n随时在这里继续给我派桌面端研发任务。" }], metadata: { persistedId: 2, model: "deepseek-v3.2", finishReason: "stop" } },
+    { id: "demo-bot-dev-a1", sessionId: "demo-bot-dev", role: "assistant", createdAt: ts(24), status: "complete", parts: [{ type: "text", text: "已核对完毕：\n- 导出快捷键与 `session-export.ts` 路径脱敏已就绪，12 条单测全绿；\n- `demo-sandbox` 独立懒加载分包，冷启动主包增量 0 KB。\n随时在这里继续给我派桌面端研发任务。" }], metadata: { persistedId: 2, model: "deepseek-flash", finishReason: "stop" } },
   ];
 
   const botOfficeUi: HermesUIMessage[] = [
@@ -331,7 +331,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
         parent_session_id: null,
         source: "gui",
         user_id: "demo-user",
-        model: "deepseek-v3.2",
+        model: "deepseek-flash",
         provider: "deepseek",
         title: "桌面端新增快捷键面板与对话导出优化",
         preview: "已更新到 v2：新增本地路径脱敏开关与导出快捷键，12 条单测通过",
@@ -367,7 +367,7 @@ export function createDemoSessions(nowSec: number): DemoSessionRecord[] {
         parent_session_id: null,
         source: "gui",
         user_id: "demo-user",
-        model: "deepseek-v3.2",
+        model: "deepseek-flash",
         provider: "deepseek",
         title: "Bot Chat",
         preview: "已核对快捷键注册优先级与 pnpm web:build 分包体积，随时可以继续迭代。",
