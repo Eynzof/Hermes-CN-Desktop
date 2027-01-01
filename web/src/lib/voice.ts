@@ -3,7 +3,10 @@ import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON } from "@/lib/transport";
 import { recordFeatureUsed } from "@/lib/telemetry-features";
 import {
+  DOUBAO_LIVE_PROVIDER_ID,
+  DOUBAO_PROVIDER_ID,
   normalizeAutoTtsMode,
+  normalizeLiveProviderId,
   type VoiceAutoTtsMode,
 } from "@/lib/voice-config";
 
@@ -284,7 +287,10 @@ export async function probeAudioProvider(
   profile?: string | null,
 ): Promise<AudioProbeResult> {
   const capability = request.capability ?? "live";
-  const normalizedProvider = request.provider === "doubao-live" ? "doubao" : request.provider;
+  const normalizedProvider =
+    normalizeLiveProviderId(request.provider) === DOUBAO_LIVE_PROVIDER_ID
+      ? DOUBAO_PROVIDER_ID
+      : request.provider;
   const resourceId = request.resourceId?.trim() || null;
   const speaker = request.speaker?.trim() || null;
   const payload: Record<string, string> = {

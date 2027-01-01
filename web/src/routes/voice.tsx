@@ -12,6 +12,7 @@ import { activeProfileAtom } from "@/stores/ui";
 import { DOUBAO_KERNEL_UPGRADE_NOTICE, getElevenLabsVoices } from "@/lib/voice";
 import { getVoiceLiveStatus } from "@/lib/voice-live-protocol";
 import {
+  AUTO_LIVE_PROVIDER_ID,
   DOUBAO_LIVE_DEFAULT_RESOURCE_ID,
   DOUBAO_LIVE_DEFAULT_SPEAKER,
   DOUBAO_LIVE_PROVIDER_ID,
@@ -24,6 +25,7 @@ import {
   getVoiceConfigValue,
   normalizeLiveProviderId,
   normalizeSttTtsProviderId,
+  resolveAutoLiveTarget,
   resolveDraftAutoTtsMode,
   sanitizeSecretInput,
   voiceLiveProviderOptions,
@@ -422,8 +424,12 @@ function VoiceRouteInner({
   // P2-12: normalize "volcengine" aliases so the header subtitle displays "豆包语音".
   const sttId = normalizeSttTtsProviderId(typeof existingStt === "string" ? existingStt : undefined, "local");
   const ttsId = normalizeSttTtsProviderId(typeof existingTts === "string" ? existingTts : undefined, "edge");
+  const liveSummaryLabel =
+    liveId === AUTO_LIVE_PROVIDER_ID
+      ? `自动选择（${voiceProviderShortLabel("live", resolveAutoLiveTarget(envVars, voiceLiveStatus))}）`
+      : voiceProviderShortLabel("live", liveId);
   const sub =
-    `实时通话：${voiceProviderShortLabel("live", liveId)} · ` +
+    `实时通话：${liveSummaryLabel} · ` +
     `语音识别：${voiceProviderShortLabel("stt", sttId)} · ` +
     `回复朗读：${voiceProviderShortLabel("tts", ttsId)}`;
 
@@ -433,6 +439,7 @@ function VoiceRouteInner({
         draft={activeDraft}
         schema={schema}
         envVars={envVars}
+        voiceLiveStatus={voiceLiveStatus}
         liveProviders={liveProviders}
         sttProviders={sttProviders}
         ttsProviders={ttsProviders}

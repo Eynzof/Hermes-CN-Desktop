@@ -5,8 +5,11 @@ import type {
   ElevenLabsVoicesResponse,
   EnvVarInfo,
 } from "@hermes/protocol";
+import type { VoiceLiveStatusResponse } from "@/lib/voice-live-protocol";
 import { DOUBAO_KERNEL_UPGRADE_NOTICE } from "@/lib/voice";
 import {
+  AUTO_LIVE_PROVIDER_ID,
+  CHAINED_LIVE_PROVIDER_ID,
   DOUBAO_STT_DEFAULT_RESOURCE_ID,
   DOUBAO_STT_RESOURCE_OPTIONS,
   DOUBAO_TTS_DEFAULT_RESOURCE_ID,
@@ -66,6 +69,21 @@ function fieldOptionLabel(key: string, value: string, elevenLabsVoices?: ElevenL
   if (key === "stt.doubao.resource_id") {
     return DOUBAO_STT_RESOURCE_OPTIONS.find((item) => item.value === value)?.label ?? value;
   }
+  if (key === "voice.gpt_live.auth") {
+    if (value === "auto") return "自动（优先 ChatGPT 订阅，回退密钥）";
+    if (value === "subscription") return "仅使用 ChatGPT 订阅";
+    if (value === "api_key") return "仅使用 OpenAI API Key";
+  }
+  if (key === "voice.grok_live.auth") {
+    if (value === "auto") return "自动（优先 SuperGrok 订阅，回退密钥）";
+    if (value === "subscription") return "仅使用 SuperGrok 订阅";
+    if (value === "api_key") return "仅使用 xAI API Key";
+  }
+  if (key === "voice.gemini_live.turn_detection") {
+    if (value === "patient") return "宽松（允许较长停顿）";
+    if (value === "balanced") return "均衡（默认）";
+    if (value === "snappy") return "灵敏（快速响应）";
+  }
   return value;
 }
 
@@ -73,15 +91,21 @@ export function VoiceEnvBadge({
   envVars,
   envKey,
   requiredEnvKeys,
+  acceptedEnvKeys,
+  engineAvailable,
   compact = false,
   localFreeLabel,
+  neutralLabel,
   kernelUnsupported = false,
 }: {
   envVars?: Record<string, EnvVarInfo>;
   envKey?: string;
   requiredEnvKeys?: readonly string[];
+  acceptedEnvKeys?: readonly string[];
+  engineAvailable?: boolean;
   compact?: boolean;
   localFreeLabel?: string;
+  neutralLabel?: string;
   kernelUnsupported?: boolean;
 }) {
   const keys = requiredEnvKeys && requiredEnvKeys.length > 0
@@ -89,12 +113,15 @@ export function VoiceEnvBadge({
     : envKey
       ? [envKey]
       : [];
+  const accepted = acceptedEnvKeys && acceptedEnvKeys.length > 0 ? acceptedEnvKeys : keys;
   const isDoubaoKeys = keys.includes(VOLCENGINE_VOICE_API_KEY_ENV_KEY);
   const configured = isDoubaoKeys
     ? doubaoCredentialsConfigured(envVars)
-    : keys.length > 0
-      ? envKeysConfigured(envVars, keys)
-      : true;
+    : acceptedEnvKeys && acceptedEnvKeys.length > 0
+      ? acceptedEnvKeys.some((key) => Boolean(envVars?.[key]?.is_set)) || engineAvailable === true
+      : keys.length > 0
+        ? envKeysConfigured(envVars, keys) || engineAvailable === true
+        : true;
 
   if (kernelUnsupported) {
     return (
@@ -103,6 +130,9 @@ export function VoiceEnvBadge({
       </span>
     );
   }
+  if (neutralLabel) {
+    return <span className={s.badge}>{neutralLabel}</span>;
+  }
   if (keys.length === 0) {
     return (
       <span className={s.badge} data-tone="ok">
@@ -110,6 +140,7 @@ export function VoiceEnvBadge({
       </span>
     );
   }
+  const matchedAccepted = accepted.filter((key) => Boolean(envVars?.[key]?.is_set));
   const fullLabel = isDoubaoKeys
     ? doubaoApiKeyConfigured(envVars)
       ? `${VOLCENGINE_VOICE_API_KEY_ENV_KEY} 已配置`
@@ -117,8 +148,10 @@ export function VoiceEnvBadge({
         ? "旧版 App ID / Access Token 已配置"
         : "需要配置新版 API Key（或旧版 App ID + Access Token）"
     : configured
-      ? `${keys.join(" / ")} 已配置`
-      : `需要 ${keys.join("、")}`;
+      ? matchedAccepted.length > 0
+        ? `${matchedAccepted.join(" / ")} 已配置`
+        : "账号订阅或凭据已就绪"
+      : `需要 ${accepted.join(" 或 ")}`;
   const label = compact ? (configured ? "已配置" : "需密钥") : configured ? "密钥已配置" : "需要配置密钥";
   return (
     <span className={s.badge} data-tone={configured ? "ok" : "warn"} title={fullLabel}>
@@ -132,6 +165,7 @@ export function VoiceProviderPicker({
   value,
   providers,
   envVars,
+  voiceLiveStatus,
   disabled = false,
   onChange,
 }: {
@@ -139,6 +173,7 @@ export function VoiceProviderPicker({
   value: string;
   providers: VoiceProviderMeta[];
   envVars?: Record<string, EnvVarInfo>;
+  voiceLiveStatus?: VoiceLiveStatusResponse | null;
   disabled?: boolean;
   onChange?: (provider: string) => void;
 }) {
@@ -163,8 +198,15 @@ export function VoiceProviderPicker({
               envVars={envVars}
               envKey={provider.envKey}
               requiredEnvKeys={provider.requiredEnvKeys}
+              acceptedEnvKeys={provider.acceptedEnvKeys}
+              engineAvailable={
+                kind === "live" && voiceLiveStatus?.supported
+                  ? voiceLiveStatus.engines[provider.id]?.available
+                  : undefined
+              }
               compact
-              localFreeLabel={provider.id === "chained" ? "免额外密钥" : undefined}
+              neutralLabel={provider.id === AUTO_LIVE_PROVIDER_ID ? "自动路由" : undefined}
+              localFreeLabel={provider.id === CHAINED_LIVE_PROVIDER_ID ? "免额外密钥" : undefined}
               kernelUnsupported={provider.kernelUnsupported}
             />
           </span>
@@ -301,6 +343,7 @@ export function VoiceApiKeyField({
   envKey,
   value,
   configured,
+  fallbackConfigured = false,
   busy,
   clearing,
   onChange,
@@ -311,6 +354,7 @@ export function VoiceApiKeyField({
   envKey: string;
   value: string;
   configured: boolean;
+  fallbackConfigured?: boolean;
   busy: boolean;
   clearing: boolean;
   onChange: (next: string) => void;
@@ -326,7 +370,13 @@ export function VoiceApiKeyField({
           type="password"
           value={value}
           disabled={busy || clearing}
-          placeholder={configured ? "已配置密钥，留空保持不变" : "请输入 API Key"}
+          placeholder={
+            configured
+              ? "已配置密钥，留空保持不变"
+              : fallbackConfigured
+                ? "当前档案已有可用凭据，留空将自动复用"
+                : "请输入 API Key"
+          }
           autoComplete="off"
           onChange={(event) => onChange(event.target.value)}
         />

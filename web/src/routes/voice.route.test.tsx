@@ -1524,4 +1524,86 @@ describe("VoiceRoute warm revisit & draft preservation", () => {
       expect.anything(),
     );
   });
+
+  it("renders Chinese auto subtitle and 7 deduplicated Core VOICE_CHAT_MODES without auto配置 or raw IDs", async () => {
+    const core7Schema: ConfigSchemaResponse = {
+      category_order: ["stt", "tts", "voice"],
+      fields: {
+        "voice.voice_chat_mode": {
+          type: "select",
+          description: "Desktop voice conversation engine",
+          category: "voice",
+          options: ["auto", "chained", "gpt-live", "grok-live", "gemini-live", "doubao-live", "elevenlabs-live"],
+        },
+        "stt.provider": {
+          type: "select",
+          description: "Speech-to-text provider",
+          category: "stt",
+          options: ["doubao", "local", "openai"],
+        },
+        "tts.provider": {
+          type: "select",
+          description: "Text-to-speech provider",
+          category: "tts",
+          options: ["doubao", "edge", "openai"],
+        },
+      },
+    };
+    const autoConfig = {
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { voice_chat_mode: "auto", auto_tts: false, max_recording_seconds: 120 },
+    };
+    const emptyCoreStatus = {
+      ok: true,
+      supported: true,
+      selected: "auto",
+      mode: "chained",
+      greeting: true,
+      engines: {
+        "gpt-live": { available: false },
+        "grok-live": { available: false },
+        "gemini-live": { available: false },
+        "doubao-live": { available: false },
+        "elevenlabs-live": { available: false },
+      },
+    };
+
+    const store = createStore();
+    store.set(activeProfileAtom, "default");
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    qc.setQueryData(["config", "default"], autoConfig);
+    qc.setQueryData(["config-schema"], core7Schema);
+    qc.setQueryData(["env", "default"], {});
+    qc.setQueryData(["audio-voice-live-status", "default"], emptyCoreStatus);
+
+    render(
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={qc}>
+          <ConfirmProvider>
+            <VoiceRoute />
+          </ConfirmProvider>
+        </QueryClientProvider>
+      </JotaiProvider>,
+    );
+
+    // Header subtitle shows Chinese auto label + resolved fallback target, never raw "auto".
+    expect(screen.getByText(/实时通话：自动选择（分段串联）/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("实时通话：auto");
+    expect(document.body.textContent).not.toContain("auto配置");
+    expect(document.body.textContent).not.toContain("桌面端暂时还没有它的说明");
+
+    const liveGrid = screen.getByTestId("voice-provider-grid-live");
+    expect(within(liveGrid).getAllByRole("button")).toHaveLength(7);
+    expect(screen.getByTestId("auto-live-summary")).toBeTruthy();
+
+    // Quick switch button jumps to Doubao config drawer cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "切换并配置豆包语音" }));
+    expect(screen.getByTestId("doubao-config-drawer")).toBeTruthy();
+
+    // Switching to Grok Live opens canonical provider config with space-safe Chinese heading.
+    fireEvent.click(within(liveGrid).getByRole("button", { name: /Grok 实时语音/ }));
+    const grokDrawer = screen.getByTestId("other-live-drawer");
+    expect(grokDrawer.textContent).toContain("Grok 实时语音配置");
+  });
 });

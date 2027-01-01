@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "@hermes/protocol";
 import type { SessionVisualState } from "@/lib/session-activity";
+import { sessionDisplayTitle } from "@/lib/session-title";
 import {
   formatHoverRelativeTime,
   isSessionRecommendedArchive,
@@ -220,5 +221,54 @@ describe("workbench-session-summary", () => {
       message_count: 2,
     });
     expect(resolveWorkbenchRowSummary(atFileTruncatedSess, completed)).toBe("检查鉴权字段");
+
+    // Windows backtick-truncated @file: and @image: previews never leak raw directives or local paths.
+    const winTruncatedBacktickSess = makeSession({
+      title: null,
+      preview: "@file:`C:\\Users\\Administrator\\AppData\\Local\\Temp\\hermes-desktop\\...",
+      message_count: 2,
+    });
+    expect(sessionDisplayTitle(winTruncatedBacktickSess)).toBe("文件对话");
+    const winTruncatedRow2 = resolveWorkbenchRowSummary(winTruncatedBacktickSess, completed);
+    expect(winTruncatedRow2).toBe("共 2 条消息");
+    expect(winTruncatedRow2).not.toContain("@file:");
+    expect(winTruncatedRow2).not.toContain("C:\\Users");
+
+    const winQuotedFileSess = makeSession({
+      title: "需求核对",
+      preview: "@file:`C:\\Users\\Administrator\\Desktop\\q1 report.pdf`",
+      message_count: 2,
+    });
+    expect(resolveWorkbenchRowSummary(winQuotedFileSess, completed)).toBe("文件：q1 report.pdf");
+
+    const macImageOnlySess = makeSession({
+      title: "界面走查",
+      preview: "@image:/private/tmp/photo.png",
+      message_count: 2,
+    });
+    expect(resolveWorkbenchRowSummary(macImageOnlySess, completed)).toBe("图片：photo.png");
+
+    const macImageUntitledSess = makeSession({
+      title: null,
+      preview: "@image:/private/tmp/photo.png",
+      message_count: 2,
+    });
+    expect(sessionDisplayTitle(macImageUntitledSess)).toBe("图片：photo.png");
+    expect(resolveWorkbenchRowSummary(macImageUntitledSess, completed)).toBe("共 2 条消息");
+
+    const macImageWithProseSess = makeSession({
+      title: "样式排查",
+      preview: "@image:/private/tmp/shot.png 核对按钮间距",
+      message_count: 2,
+    });
+    expect(resolveWorkbenchRowSummary(macImageWithProseSess, completed)).toBe("核对按钮间距");
+
+    const winTruncatedImageSess = makeSession({
+      title: null,
+      preview: "@image:`C:\\Users\\Administrator\\Pictures\\Very Long Screenshot...",
+      message_count: 2,
+    });
+    expect(sessionDisplayTitle(winTruncatedImageSess)).toBe("图片对话");
+    expect(resolveWorkbenchRowSummary(winTruncatedImageSess, completed)).toBe("共 2 条消息");
   });
 });

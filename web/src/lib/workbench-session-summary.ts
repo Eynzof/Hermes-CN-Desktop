@@ -199,10 +199,10 @@ export function resolveWorkbenchRowSummary(
         return cleanedPreview;
       }
 
-      // 3b. Attachment-only file/folder preview when distinct from formal title
+      // 3b. Attachment-only file/folder/image preview when distinct from formal title
       if (!cleanedPreview && session.preview) {
         const parsedPreview = sanitizeAttachmentMarkersForPreview(session.preview);
-        if (parsedPreview.attachments.some((item) => item.name && item.kind !== "image")) {
+        if (parsedPreview.attachments.some((item) => item.name)) {
           const summary = formatAttachmentFallbackSummary(parsedPreview.attachments);
           if (summary && isDistinctFromTitle(summary, title)) {
             return summary;

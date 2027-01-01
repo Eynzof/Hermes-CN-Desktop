@@ -24,6 +24,7 @@ import {
 } from "@/components/voice/voice-provider-controls";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { DOUBAO_KERNEL_UPGRADE_NOTICE, type AudioProbeResult } from "@/lib/voice";
+import type { VoiceLiveStatusResponse } from "@/lib/voice-live-protocol";
 import {
   DOUBAO_LIVE_PROVIDER_ID,
   DOUBAO_PROVIDER_ID,
@@ -60,6 +61,7 @@ export interface VoiceSettingsViewProps {
   draft: VoiceSettingsDraft;
   schema: ConfigSchemaResponse;
   envVars?: Record<string, EnvVarInfo>;
+  voiceLiveStatus?: VoiceLiveStatusResponse | null;
   liveProviders?: VoiceProviderMeta[];
   sttProviders: VoiceProviderMeta[];
   ttsProviders: VoiceProviderMeta[];
@@ -105,6 +107,7 @@ export function VoiceSettingsView({
   draft,
   schema,
   envVars,
+  voiceLiveStatus,
   liveProviders,
   sttProviders,
   ttsProviders,
@@ -289,6 +292,7 @@ export function VoiceSettingsView({
       <VoiceOverviewStrip
         draft={draft}
         envVars={envVars}
+        voiceLiveStatus={voiceLiveStatus}
         kernelCapabilities={caps}
         probeResult={probeResult}
         onJumpToSection={jumpToSection}
@@ -299,6 +303,7 @@ export function VoiceSettingsView({
           draft={draft}
           schema={schema}
           envVars={envVars}
+          voiceLiveStatus={voiceLiveStatus}
           providers={effectiveLiveProviders}
           kernelCapabilities={caps}
           liveStatusError={liveStatusError}
@@ -320,6 +325,7 @@ export function VoiceSettingsView({
           onTestLiveConnection={onTestLiveConnection}
           onAuditionDoubaoVoice={onAuditionDoubaoVoice}
           onToggleUnified={handleToggleDoubaoUnified}
+          onOpenDoubaoConfig={openDoubaoConfig}
         />
 
         <section className={s.card} id="voice-sec-stt" data-tour="voice-stt-section">

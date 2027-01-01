@@ -215,4 +215,64 @@ describe("user-attachments parser & preview sanitizer (H367)", () => {
       expect(elapsed).toBeLessThan(20);
     }
   });
+
+  it("sanitizes Windows @file:/@image: paths, quoted paths, and SQLite-truncated unclosed backticks linearly", () => {
+    const winTruncatedFile = sanitizeAttachmentMarkersForPreview(
+      "@file:`C:\\Users\\Administrator\\AppData\\Local\\Temp\\hermes-desktop\\...",
+    );
+    expect(winTruncatedFile.text).toBe("");
+    expect(winTruncatedFile.hasAttachments).toBe(true);
+    expect(formatAttachmentFallbackSummary(winTruncatedFile.attachments)).toBe("文件对话");
+
+    const winQuotedWithProse = sanitizeAttachmentMarkersForPreview(
+      "@file:`C:\\Users\\Administrator\\Documents\\my report.pdf` 请提取核心结论",
+    );
+    expect(winQuotedWithProse.text).toBe("请提取核心结论");
+    expect(winQuotedWithProse.attachments).toEqual([{ kind: "file", name: "my report.pdf" }]);
+
+    const macImageOnly = sanitizeAttachmentMarkersForPreview("@image:/private/tmp/photo.png");
+    expect(macImageOnly.text).toBe("");
+    expect(macImageOnly.hasAttachments).toBe(true);
+    expect(formatAttachmentFallbackSummary(macImageOnly.attachments)).toBe("图片：photo.png");
+
+    const macImageWithScreenshotAndProse = sanitizeAttachmentMarkersForPreview(
+      "@image:/private/tmp/shot.png [screenshot] 检查顶部留白",
+    );
+    expect(macImageWithScreenshotAndProse.text).toBe("检查顶部留白");
+    expect(macImageWithScreenshotAndProse.attachments).toEqual([{ kind: "image", name: "shot.png" }]);
+
+    const winTruncatedImage = sanitizeAttachmentMarkersForPreview(
+      "@image:`C:\\Users\\Administrator\\Pictures\\Screen Shot 2027...",
+    );
+    expect(winTruncatedImage.text).toBe("");
+    expect(winTruncatedImage.hasAttachments).toBe(true);
+    expect(formatAttachmentFallbackSummary(winTruncatedImage.attachments)).toBe("图片对话");
+
+    const macTruncatedImage = sanitizeAttachmentMarkersForPreview(
+      "@image:/private/tmp/very-long-screenshot-name...",
+    );
+    expect(macTruncatedImage.text).toBe("");
+    expect(macTruncatedImage.hasAttachments).toBe(true);
+    expect(formatAttachmentFallbackSummary(macTruncatedImage.attachments)).toBe("图片对话");
+
+    // Fenced code blocks containing @image: or backtick-wrapped @file: remain untouched.
+    const fenced = [
+      "```text",
+      "@image:/private/tmp/example.png",
+      "@file:`C:\\Users\\Administrator\\AppData\\Local\\test.txt`",
+      "```",
+    ].join("\n");
+    const fencedResult = sanitizeAttachmentMarkersForPreview(fenced);
+    expect(fencedResult.hasAttachments).toBe(false);
+    expect(fencedResult.text).toContain("@image:/private/tmp/example.png");
+    expect(fencedResult.text).toContain("C:\\Users\\Administrator\\AppData\\Local\\test.txt");
+
+    // Adversarial unclosed backticks remain strictly O(N).
+    const adversarialPreview = `@file:\`C:\\Users\\Admin\\${"a".repeat(80_000)}`;
+    const start = performance.now();
+    const res = sanitizeAttachmentMarkersForPreview(adversarialPreview);
+    expect(performance.now() - start).toBeLessThan(20);
+    expect(res.text).toBe("");
+    expect(res.hasAttachments).toBe(true);
+  });
 });

@@ -1,4 +1,4 @@
-import { ImConnectIcon, ModelBrandIcon } from "@hermes/icons";
+import { AiTurboIcon, ImConnectIcon, ModelBrandIcon } from "@hermes/icons";
 import {
   CapabilityBrandIcon,
   resolveCapabilityBrand,
@@ -11,11 +11,18 @@ export interface VoiceBrandIconProps {
 }
 
 export function VoiceBrandIcon({ providerId, size = 20 }: VoiceBrandIconProps) {
-  const key = providerId.trim().toLowerCase();
+  const key = providerId.trim().toLowerCase().replace(/_/g, "-");
   if (key === "doubao" || key === "doubao-live" || key.includes("volc")) {
     return (
       <span className={s.wrap} data-size={size} aria-hidden="true">
         <ModelBrandIcon brand="doubao" size={16} />
+      </span>
+    );
+  }
+  if (key === "auto") {
+    return (
+      <span className={s.wrap} data-size={size} aria-hidden="true">
+        <AiTurboIcon size={16} />
       </span>
     );
   }
@@ -26,9 +33,15 @@ export function VoiceBrandIcon({ providerId, size = 20 }: VoiceBrandIconProps) {
       </span>
     );
   }
+  if (key === "gpt-live" || key === "gptlive" || key === "live") {
+    return <CapabilityBrandIcon brand="openai" fallback="voice" size={size} />;
+  }
+  if (key === "elevenlabs-live" || key === "elevenlabslive" || key === "eleven-live" || key === "11labs") {
+    return <CapabilityBrandIcon brand="elevenlabs" fallback="voice" size={size} />;
+  }
   return (
     <CapabilityBrandIcon
-      brand={resolveCapabilityBrand(providerId, false, "voice")}
+      brand={resolveCapabilityBrand(key, false, "voice")}
       fallback="voice"
       size={size}
     />

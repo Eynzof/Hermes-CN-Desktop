@@ -2,12 +2,19 @@ import { describe, expect, it } from "vitest";
 import type { ConfigSchemaResponse, EnvVarInfo } from "@hermes/protocol";
 
 import {
+  AUTO_LIVE_PROVIDER_ID,
+  CANONICAL_VOICE_CHAT_MODES,
+  CHAINED_LIVE_PROVIDER_ID,
   DOUBAO_LIVE_DEFAULT_SPEAKER,
   DOUBAO_LIVE_PROVIDER_ID,
   DOUBAO_STT_RESOURCE_OPTIONS,
   DOUBAO_TTS_DEFAULT_RESOURCE_ID,
   DOUBAO_TTS_DEFAULT_SPEAKER,
   DOUBAO_TTS_RESOURCE_OPTIONS,
+  ELEVENLABS_LIVE_PROVIDER_ID,
+  GEMINI_LIVE_PROVIDER_ID,
+  GPT_LIVE_PROVIDER_ID,
+  GROK_LIVE_PROVIDER_ID,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
   VOLCENGINE_VOICE_API_KEY_ENV_KEY,
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
@@ -22,9 +29,13 @@ import {
   formatRedactedVoicePreview,
   hasVoiceCredentialConfigured,
   isRedactedVoiceSecret,
+  normalizeLiveProviderId,
+  resolveAutoLiveTarget,
   voiceLiveProviderOptions,
   voiceProviderEnvKey,
+  voiceProviderLabel,
   voiceProviderOptions,
+  voiceProviderShortLabel,
   voiceSectionProviderOptions,
   voiceSettingsDraftFromConfig,
   type VoiceSettingsDraft,
@@ -392,7 +403,12 @@ describe("H301 Doubao live voice contract & redacted secret guards", () => {
     expect(capsOld.supportsDoubao).toBe(false);
 
     const liveOptsOld = voiceLiveProviderOptions(schema, "doubao-live", { ok: false, supported: false, engines: {} });
-    expect(liveOptsOld.map((item) => item.id)).toEqual(["doubao-live", "openai", "elevenlabs", "chained"]);
+    expect(liveOptsOld.map((item) => item.id)).toEqual([
+      DOUBAO_LIVE_PROVIDER_ID,
+      GPT_LIVE_PROVIDER_ID,
+      ELEVENLABS_LIVE_PROVIDER_ID,
+      CHAINED_LIVE_PROVIDER_ID,
+    ]);
     expect(liveOptsOld.find((item) => item.id === "doubao-live")?.kernelUnsupported).toBe(true);
 
     const sttSectionOld = voiceSectionProviderOptions("stt", schema, "local", { ok: false, supported: false, engines: {} });
@@ -504,5 +520,141 @@ describe("H301 Doubao live voice contract & redacted secret guards", () => {
       "seed-tts-2.0",
       "volc.service_type.10029",
     ]);
+  });
+
+  it("canonicalizes all Core live mode aliases, deduplicates real 7-mode schema, and mirrors Core AUTO_ORDER", () => {
+    expect(normalizeLiveProviderId("openai")).toBe(GPT_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("gptlive")).toBe(GPT_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("live")).toBe(GPT_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("gpt_live")).toBe(GPT_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("elevenlabs")).toBe(ELEVENLABS_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("elevenlabslive")).toBe(ELEVENLABS_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("eleven-live")).toBe(ELEVENLABS_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("11labs")).toBe(ELEVENLABS_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("grok")).toBe(GROK_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("groklive")).toBe(GROK_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("grok-voice")).toBe(GROK_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("xai")).toBe(GROK_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("gemini")).toBe(GEMINI_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("geminilive")).toBe(GEMINI_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("doubao")).toBe(DOUBAO_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("volcengine")).toBe(DOUBAO_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("volcengine-live")).toBe(DOUBAO_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("auto")).toBe(AUTO_LIVE_PROVIDER_ID);
+    expect(normalizeLiveProviderId("chained")).toBe(CHAINED_LIVE_PROVIDER_ID);
+
+    const coreSchema: ConfigSchemaResponse = {
+      ...schema,
+      fields: {
+        ...schema.fields,
+        "voice.voice_chat_mode": {
+          type: "select",
+          description: "Desktop voice conversation engine",
+          category: "voice",
+          options: [...CANONICAL_VOICE_CHAT_MODES],
+        },
+      },
+    };
+    const coreStatus = {
+      ok: true,
+      supported: true,
+      selected: "auto",
+      mode: "chained",
+      engines: {
+        "gpt-live": { available: false },
+        "grok-live": { available: false },
+        "gemini-live": { available: false },
+        "doubao-live": { available: false },
+        "elevenlabs-live": { available: false },
+      },
+    };
+    const options = voiceLiveProviderOptions(coreSchema, "auto", coreStatus);
+    expect(options.map((item) => item.id)).toEqual([
+      "doubao-live",
+      "auto",
+      "chained",
+      "gpt-live",
+      "grok-live",
+      "gemini-live",
+      "elevenlabs-live",
+    ]);
+    expect(new Set(options.map((item) => item.id)).size).toBe(7);
+    for (const item of options) {
+      expect(item.label).not.toBe(item.id);
+      expect(item.description).not.toContain("桌面端暂时还没有它的说明");
+    }
+
+    // Legacy config aliases normalize on read and persist canonical IDs without fabricating doubao_live.
+    const legacyOpenAiDraft = voiceSettingsDraftFromConfig({
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { voice_chat_mode: "openai" },
+    });
+    expect(legacyOpenAiDraft.liveProvider).toBe("gpt-live");
+    const openAiPatch = buildVoiceSavePatch(
+      { stt: { provider: "local" }, tts: { provider: "edge" }, voice: { voice_chat_mode: "openai" } },
+      legacyOpenAiDraft,
+    );
+    expect((openAiPatch.voice as Record<string, unknown>).voice_chat_mode).toBe("gpt-live");
+    expect((openAiPatch.voice as Record<string, unknown>).doubao_live).toBeUndefined();
+
+    const legacyElevenDraft = voiceSettingsDraftFromConfig({
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { voice_chat_mode: "elevenlabs" },
+    });
+    expect(legacyElevenDraft.liveProvider).toBe("elevenlabs-live");
+    expect(voiceProviderEnvKey("live", "openai")).toBe("VOICE_TOOLS_OPENAI_KEY");
+    expect(voiceProviderEnvKey("live", "gpt-live")).toBe("VOICE_TOOLS_OPENAI_KEY");
+    expect(voiceProviderEnvKey("live", "grok-live")).toBe("XAI_API_KEY");
+    expect(voiceProviderEnvKey("live", "gemini-live")).toBe("GEMINI_API_KEY");
+    expect(voiceProviderEnvKey("live", "elevenlabs-live")).toBe("ELEVENLABS_API_KEY");
+    expect(voiceProviderLabel("live", "auto")).toBe("自动选择");
+    expect(voiceProviderShortLabel("live", "auto")).toBe("自动选择");
+
+    // AUTO_ORDER resolution: empty -> chained; Doubao/ElevenLabs only -> still chained;
+    // OpenAI / Grok / Gemini ready -> picks in Core order.
+    const makeSet = (): EnvVarInfo => ({
+      is_set: true,
+      redacted_value: "••••",
+      description: "",
+      url: null,
+      category: "voice",
+      is_password: true,
+      tools: [],
+      advanced: false,
+    });
+    expect(resolveAutoLiveTarget({}, coreStatus)).toBe("chained");
+    expect(
+      resolveAutoLiveTarget(
+        {
+          [VOLCENGINE_VOICE_API_KEY_ENV_KEY]: makeSet(),
+          ELEVENLABS_API_KEY: makeSet(),
+        },
+        {
+          ...coreStatus,
+          engines: {
+            ...coreStatus.engines,
+            "doubao-live": { available: true },
+            "elevenlabs-live": { available: true },
+          },
+        },
+      ),
+    ).toBe("chained");
+    expect(resolveAutoLiveTarget({ GOOGLE_API_KEY: makeSet() })).toBe("gemini-live");
+    expect(resolveAutoLiveTarget({ XAI_API_KEY: makeSet(), GEMINI_API_KEY: makeSet() })).toBe("grok-live");
+    expect(resolveAutoLiveTarget({ OPENAI_API_KEY: makeSet(), XAI_API_KEY: makeSet() })).toBe("gpt-live");
+    expect(
+      resolveAutoLiveTarget(
+        {},
+        {
+          ...coreStatus,
+          engines: {
+            ...coreStatus.engines,
+            "grok-live": { available: true, source: "SuperGrok sign-in" },
+          },
+        },
+      ),
+    ).toBe("grok-live");
   });
 });

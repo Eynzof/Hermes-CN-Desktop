@@ -405,7 +405,9 @@ export function useVoiceActions({
             ? "仅清除此专用密钥；如果当前档案已配置通用 OpenAI 密钥，语音服务仍可能继续使用。"
             : envKey === "XAI_API_KEY"
               ? "仅清除此密钥；如果当前档案已登录 xAI 账号，服务仍可能继续使用。"
-              : "清除后，依赖此凭据的语音服务将停止生效。";
+              : envKey === "GEMINI_API_KEY"
+                ? "仅清除此密钥；如果当前档案已配置通用 Google 密钥，服务仍可能继续使用。"
+                : "清除后，依赖此凭据的语音服务将停止生效。";
         const ok = await confirm({
           title: "清除语音 API Key",
           body: `将从档案「${targetProfile}」移除该语音凭据。${sharedNote}${fallbackNote}此操作不可撤销。`,

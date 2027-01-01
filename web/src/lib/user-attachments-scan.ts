@@ -13,6 +13,15 @@ export interface ScannedBracketTag {
   complete: boolean;
 }
 
+export interface ScannedAtDirective {
+  kind: ScannedAttachmentKind;
+  keyword: "file" | "folder" | "image";
+  raw: string;
+  rawPath: string;
+  end: number;
+  complete: boolean;
+}
+
 const WORKSPACE_OPEN = "[Hermes UI Workspace]";
 const WORKSPACE_CLOSE = "[/Hermes UI Workspace]";
 const IMAGE_OPEN = "[Hermes UI Image]";
@@ -23,6 +32,16 @@ const BRACKET_TAG_PREFIXES: ReadonlyArray<{ prefix: string; kind: ScannedAttachm
   { prefix: "[user attached file:", kind: "file" },
   { prefix: "[user attached directory:", kind: "directory" },
   { prefix: "[user attached image:", kind: "image" },
+];
+
+const AT_DIRECTIVE_PREFIXES: ReadonlyArray<{
+  prefix: string;
+  keyword: "file" | "folder" | "image";
+  kind: ScannedAttachmentKind;
+}> = [
+  { prefix: "@file:", keyword: "file", kind: "file" },
+  { prefix: "@folder:", keyword: "folder", kind: "directory" },
+  { prefix: "@image:", keyword: "image", kind: "image" },
 ];
 
 export function updateFenceState(line: string, active: FenceState | null): FenceState | null {
@@ -152,6 +171,94 @@ export function scanUserAttachedBracketTag(text: string, start: number): Scanned
     raw: text.slice(start, i),
     end: i,
     complete: false,
+  };
+}
+
+/**
+ * O(N) linear scanner for leading `@file:`, `@folder:`, and `@image:` directives.
+ * Supports unquoted paths, backtick/single/double-quoted paths (including spaces),
+ * and SQLite-truncated unclosed quoted or ellipsis-terminated paths without regex backtracking.
+ */
+export function scanLeadingAtDirective(text: string, start: number): ScannedAtDirective | null {
+  if (start >= text.length || text[start] !== "@") return null;
+  const head = text.slice(start, start + 8).toLowerCase();
+  let matched: (typeof AT_DIRECTIVE_PREFIXES)[number] | null = null;
+  for (const entry of AT_DIRECTIVE_PREFIXES) {
+    if (head.startsWith(entry.prefix)) {
+      matched = entry;
+      break;
+    }
+  }
+  if (!matched) return null;
+
+  const valueStart = start + matched.prefix.length;
+  if (valueStart >= text.length) return null;
+
+  const first = text[valueStart];
+  if (first === "`" || first === "\"" || first === "'") {
+    let i = valueStart + 1;
+    while (i < text.length && text[i] !== "\n" && text[i] !== first) {
+      i += 1;
+    }
+    if (i < text.length && text[i] === first) {
+      const after = i + 1;
+      if (
+        after < text.length &&
+        text[after] !== " " &&
+        text[after] !== "\t" &&
+        text[after] !== "\r" &&
+        text[after] !== "\n"
+      ) {
+        return null;
+      }
+      const rawPath = text.slice(valueStart + 1, i);
+      if (!rawPath) return null;
+      return {
+        kind: matched.kind,
+        keyword: matched.keyword,
+        raw: text.slice(start, after),
+        rawPath,
+        end: after,
+        complete: true,
+      };
+    }
+    // Unclosed quote/backtick (SQLite preview truncation before closing delimiter).
+    const rawPath = text.slice(valueStart + 1, i);
+    if (!rawPath) return null;
+    return {
+      kind: matched.kind,
+      keyword: matched.keyword,
+      raw: text.slice(start, i),
+      rawPath,
+      end: i,
+      complete: false,
+    };
+  }
+
+  if (first === " " || first === "\t" || first === "\r" || first === "\n") {
+    return null;
+  }
+
+  let i = valueStart;
+  while (
+    i < text.length &&
+    text[i] !== " " &&
+    text[i] !== "\t" &&
+    text[i] !== "\r" &&
+    text[i] !== "\n"
+  ) {
+    i += 1;
+  }
+  if (i === valueStart) return null;
+  const rawPath = text.slice(valueStart, i);
+  const truncated = rawPath.endsWith("...") || rawPath.endsWith("…");
+  return {
+    kind: matched.kind,
+    keyword: matched.keyword,
+    raw: text.slice(start, i),
+    rawPath,
+    end: i,
+    complete: !truncated,
   };
 }
 

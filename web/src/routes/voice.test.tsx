@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ConfigSchemaResponse, EnvVarInfo } from "@hermes/protocol";
 
 import {
+  CANONICAL_VOICE_CHAT_MODES,
   DOUBAO_LIVE_PROVIDER_ID,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
   VOLCENGINE_VOICE_API_KEY_ENV_KEY,
@@ -369,5 +370,151 @@ describe("VoiceSettingsView (H301 live voice & Doubao redesign)", () => {
     expect(htmlBoth).toContain('data-testid="doubao-api-key-priority-note"');
     expect(htmlBoth).toContain("优先使用新版 API Key");
     expect(htmlBoth).not.toContain('data-testid="doubao-legacy-creds-body"');
+  });
+
+  it("renders all 7 Core VOICE_CHAT_MODES cleanly without duplicates, raw English IDs, fallback copy, or misleading auto badges", () => {
+    const coreVoiceSchema: ConfigSchemaResponse = {
+      ...legacySchema,
+      fields: {
+        ...legacySchema.fields,
+        "voice.voice_chat_mode": {
+          type: "select",
+          description: "Desktop voice conversation engine",
+          category: "voice",
+          options: [...CANONICAL_VOICE_CHAT_MODES],
+        },
+        "stt.provider": {
+          ...legacySchema.fields["stt.provider"]!,
+          options: ["doubao", "local", "groq", "openai", "xai", "elevenlabs"],
+        },
+        "tts.provider": {
+          ...legacySchema.fields["tts.provider"]!,
+          options: ["doubao", "edge", "openai", "elevenlabs", "neutts"],
+        },
+      },
+    };
+    const emptyLiveStatus = {
+      ok: true,
+      supported: true,
+      selected: "auto",
+      mode: "chained",
+      greeting: true,
+      engines: {
+        "gpt-live": { available: false, reason: "no key" },
+        "grok-live": { available: false, reason: "no key" },
+        "gemini-live": { available: false, reason: "no key" },
+        "doubao-live": { available: false, reason: "no key" },
+        "elevenlabs-live": { available: false, reason: "no key" },
+      },
+    };
+    const autoDraft = voiceSettingsDraftFromConfig({
+      stt: { enabled: true, provider: "local" },
+      tts: { provider: "edge" },
+      voice: { voice_chat_mode: "auto", auto_tts: false, max_recording_seconds: 120 },
+    });
+    const liveOptions = voiceLiveProviderOptions(coreVoiceSchema, "auto", emptyLiveStatus);
+    expect(liveOptions.map((item) => item.id)).toEqual([
+      "doubao-live",
+      "auto",
+      "chained",
+      "gpt-live",
+      "grok-live",
+      "gemini-live",
+      "elevenlabs-live",
+    ]);
+
+    const html = ReactDOMServer.renderToStaticMarkup(
+      <VoiceSettingsView
+        draft={autoDraft}
+        schema={coreVoiceSchema}
+        envVars={{}}
+        voiceLiveStatus={emptyLiveStatus}
+        liveProviders={liveOptions}
+        sttProviders={voiceSectionProviderOptions("stt", coreVoiceSchema, autoDraft.sttProvider, emptyLiveStatus)}
+        ttsProviders={voiceSectionProviderOptions("tts", coreVoiceSchema, autoDraft.ttsProvider, emptyLiveStatus)}
+        kernelCapabilities={detectVoiceKernelCapabilities(coreVoiceSchema, emptyLiveStatus)}
+      />,
+    );
+
+    // Zero fallback developer placeholder copy and zero "auto配置" glitch.
+    expect(html).not.toContain("内核支持这个服务商，但桌面端暂时还没有它的说明");
+    expect(html).not.toContain("auto配置");
+
+    // Extract the live provider grid slice to assert exact 7 cards, zero duplicates, zero raw IDs, accurate key badges.
+    const liveGridStart = html.indexOf('data-testid="voice-provider-grid-live"');
+    const liveGridEnd = html.indexOf('data-testid="auto-live-summary"', liveGridStart);
+    expect(liveGridStart).toBeGreaterThan(-1);
+    expect(liveGridEnd).toBeGreaterThan(liveGridStart);
+    const liveGridHtml = html.slice(liveGridStart, liveGridEnd);
+
+    const cardButtons = liveGridHtml.match(/<button /g) ?? [];
+    expect(cardButtons).toHaveLength(7);
+
+    // Exact Chinese labels present once each as card titles; raw IDs never appear as card titles.
+    for (const label of [
+      "火山引擎 · 豆包语音",
+      "自动选择",
+      "分段串联模式",
+      "OpenAI 实时语音",
+      "Grok 实时语音",
+      "Gemini 实时语音",
+      "ElevenLabs 实时语音",
+    ]) {
+      expect(liveGridHtml.split(`<span>${label}</span>`).length - 1).toBe(1);
+    }
+    for (const rawId of ["gpt-live", "grok-live", "gemini-live", "elevenlabs-live", ">auto<"]) {
+      expect(liveGridHtml).not.toContain(rawId);
+    }
+    // Official brand assets render for OpenAI / xAI / Gemini / ElevenLabs (no generic mic fallback).
+    expect((liveGridHtml.match(/<img /g) ?? []).length).toBe(4);
+    expect(liveGridHtml).not.toContain('data-hermes-icon="ai-voice"');
+
+    // All 5 keyed live engines show 需密钥, chained shows 免额外密钥, auto shows 自动路由, zero 免密钥.
+    expect((liveGridHtml.match(/需密钥/g) ?? []).length).toBe(5);
+    expect(liveGridHtml).toContain("免额外密钥");
+    expect(liveGridHtml).toContain("自动路由");
+    expect(liveGridHtml).not.toContain(">免密钥<");
+
+    // Overview strip card 1 must show Chinese "自动选择" and neutral "自动回退" (never raw "auto" or green "已配置").
+    const overviewStart = html.indexOf('data-testid="voice-overview-strip"');
+    const overviewEnd = html.indexOf("</section>", overviewStart);
+    const overviewHtml = html.slice(overviewStart, overviewEnd);
+    const firstTileEnd = overviewHtml.indexOf("</button>");
+    const firstTileHtml = overviewHtml.slice(0, firstTileEnd);
+    expect(firstTileHtml).toContain("自动选择");
+    expect(firstTileHtml).toContain("自动回退");
+    expect(firstTileHtml).toContain("当前自动回退：分段串联");
+    expect(firstTileHtml).not.toContain(">auto<");
+    expect(firstTileHtml).not.toContain('data-tone="ok">已配置');
+
+    // Dedicated auto summary drawer renders instead of empty key form.
+    expect(html).toContain('data-testid="auto-live-summary"');
+    expect(html).toContain("自动选择说明");
+    expect(html).toContain("避免复用识别或朗读密钥产生静默计费");
+    expect(html).not.toContain('data-testid="other-live-drawer"');
+
+    // When an AUTO_ORDER engine (e.g. gpt-live) IS ready, overview & summary show the matched engine.
+    const readyStatus = {
+      ...emptyLiveStatus,
+      mode: "gpt-live",
+      engines: {
+        ...emptyLiveStatus.engines,
+        "gpt-live": { available: true, source: "OpenAI API key" },
+      },
+    };
+    const htmlReady = ReactDOMServer.renderToStaticMarkup(
+      <VoiceSettingsView
+        draft={autoDraft}
+        schema={coreVoiceSchema}
+        envVars={envVars}
+        voiceLiveStatus={readyStatus}
+        liveProviders={voiceLiveProviderOptions(coreVoiceSchema, "auto", readyStatus)}
+        sttProviders={voiceSectionProviderOptions("stt", coreVoiceSchema, autoDraft.sttProvider, readyStatus)}
+        ttsProviders={voiceSectionProviderOptions("tts", coreVoiceSchema, autoDraft.ttsProvider, readyStatus)}
+        kernelCapabilities={detectVoiceKernelCapabilities(coreVoiceSchema, readyStatus)}
+      />,
+    );
+    expect(htmlReady).toContain("已匹配 OpenAI");
+    expect(htmlReady).toContain("当前自动匹配：OpenAI 实时语音");
   });
 });

@@ -109,7 +109,7 @@
 
 .providerGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   gap: 12px;
   margin: 12px 0;
 }
@@ -261,6 +261,27 @@
 .liveSubHead span {
   font-size: var(--h-font-size-xs);
   color: var(--h-text-3);
+}
+
+.autoRules {
+  display: grid;
+  gap: 8px;
+}
+
+.autoRuleRow {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  font-size: var(--h-font-size-xs);
+  line-height: var(--h-line-height-normal);
+  color: var(--h-text-2);
+}
+
+.autoRuleLabel {
+  color: var(--h-text-3);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .credentialLinkBar {

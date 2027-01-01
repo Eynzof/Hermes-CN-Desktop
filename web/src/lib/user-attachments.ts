@@ -3,12 +3,14 @@ import {
   findOutsideFenceMatchIndex,
   mapOutsideCodeFences,
   parseBracketMarkerOnlyLine,
+  scanLeadingAtDirective,
   scanUserAttachedBracketTag,
   stripImageBlocksLinear,
   stripImageFullPreamblesLinear,
   stripWorkspaceBlocksLinear,
   updateFenceState,
   type FenceState,
+  type ScannedAtDirective,
   type ScannedAttachmentKind,
 } from "./user-attachments-scan";
 
@@ -65,10 +67,10 @@ const MIME_TOKEN_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
 const BARE_FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}$/;
 const DESKTOP_ATTACHMENT_DIR = ".hermes/desktop-attachments/";
 
-const LEADING_FILE_OR_FOLDER_DIRECTIVE_RE =
-  /^[ \t]*@(file|folder):(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)(?:[ \t]+|\r?\n|$)/i;
 const ATTACHED_CONTEXT_PREVIEW_RE = /(?:^|\s)--- Attached Context ---[\s\S]*$/i;
 const CONTEXT_WARNINGS_PREVIEW_RE = /(?:^|\s)--- Context Warnings ---[\s\S]*$/i;
+const TRUNCATED_LOCAL_PATH_PREFIX_RE = /^(?:\/|~\/|[A-Za-z]:|\.hermes(?:[\\/]|$))/i;
+const AT_DIRECTIVE_HINT_RE = /@(?:file|folder|image):/i;
 
 export function attachmentFileNameFromPath(path: string): string {
   const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -412,10 +414,37 @@ function cleanTruncatedAttachmentPath(raw: string): string {
   return name && name !== "." && name !== ".." ? name : "";
 }
 
+function shouldStripPreviewDirective(dir: ScannedAtDirective, inLeadingPreamble: boolean): boolean {
+  const normalizedPath = dir.rawPath.replace(/\\/g, "/");
+  if (dir.kind === "directory") {
+    return (
+      isAbsoluteLocalPath(dir.rawPath) ||
+      normalizedPath.startsWith(".hermes/") ||
+      (!dir.complete && TRUNCATED_LOCAL_PATH_PREFIX_RE.test(dir.rawPath.trim()))
+    );
+  }
+  const canonicalFileRef = `@file:${normalizedPath}`;
+  if (dir.kind === "image") {
+    return (
+      isAbsoluteLocalPath(dir.rawPath) ||
+      normalizedPath.startsWith(".hermes/") ||
+      desktopAttachmentLabel(canonicalFileRef) !== null ||
+      isAttachedFileDirectivePath(canonicalFileRef, normalizedPath, { inLeadingPreamble }) ||
+      (!dir.complete && TRUNCATED_LOCAL_PATH_PREFIX_RE.test(dir.rawPath.trim()))
+    );
+  }
+  return (
+    isAttachedFileDirectivePath(canonicalFileRef, normalizedPath, { inLeadingPreamble }) ||
+    normalizedPath.startsWith(".hermes/") ||
+    (!dir.complete && TRUNCATED_LOCAL_PATH_PREFIX_RE.test(dir.rawPath.trim()))
+  );
+}
+
 /**
  * Strip ALL user attachment wire markers (`[User attached file: ...]`,
- * `[User attached directory: ...]`, `@file:...`, `@folder:...`, `--- Attached Context ---`)
- * from title/preview strings, including SQLite-collapsed single-line and truncated forms.
+ * `[User attached directory: ...]`, `@file:...`, `@folder:...`, `@image:...`,
+ * `--- Attached Context ---`) from title/preview strings, including SQLite-collapsed
+ * single-line and truncated forms.
  */
 export function sanitizeAttachmentMarkersForPreview(
   raw: string | null | undefined,
@@ -423,9 +452,9 @@ export function sanitizeAttachmentMarkersForPreview(
   if (!raw) return { text: "", hasAttachments: false, attachments: [] };
 
   // Ultra-fast O(N) C++ substring guard so large non-attachment previews never enter scanners.
+  const hasDirectiveHint = raw.includes("@") && AT_DIRECTIVE_HINT_RE.test(raw);
   if (
-    !raw.includes("@file:") &&
-    !raw.includes("@folder:") &&
+    !hasDirectiveHint &&
     !raw.includes("---") &&
     !raw.includes("attached") &&
     !raw.includes("Attached") &&
@@ -444,55 +473,75 @@ export function sanitizeAttachmentMarkersForPreview(
   const warnHit = findOutsideFenceMatchIndex(text, CONTEXT_WARNINGS_PREVIEW_RE);
   if (warnHit) text = text.slice(0, warnHit.index);
 
-  // 1. Leading balanced `[User attached file|directory|image: ...]` markers (handles SQLite
-  //    newline collapse, nested brackets like `logs[v2]`, adjacent markers, and truncated tails).
+  // 1. Leading balanced `[User attached file|directory|image: ...]` markers and
+  //    leading `@file:` / `@folder:` / `@image:` directives (handles SQLite newline
+  //    collapse, nested brackets, quoted Windows/macOS paths, and truncated tails).
   const firstNonWs = text.search(/\S/);
-  if (firstNonWs >= 0 && !text.slice(firstNonWs).startsWith("```") && !text.slice(firstNonWs).startsWith("~~~")) {
+  if (
+    firstNonWs >= 0 &&
+    !text.slice(firstNonWs).startsWith("```") &&
+    !text.slice(firstNonWs).startsWith("~~~")
+  ) {
     let pos = firstNonWs;
     let peeledLeading = false;
+    let peeledImage = false;
     while (pos < text.length) {
       const tag = scanUserAttachedBracketTag(text, pos);
-      if (!tag) break;
-      hasAttachments = true;
-      peeledLeading = true;
-      if (tag.complete) {
-        const name = cleanTruncatedAttachmentPath(tag.path);
-        if (name) attachments.push({ kind: tag.kind, name });
-        pos = tag.end;
-        while (pos < text.length && (text[pos] === " " || text[pos] === "\t" || text[pos] === "\n")) {
-          pos += 1;
+      if (tag) {
+        hasAttachments = true;
+        peeledLeading = true;
+        if (tag.kind === "image") peeledImage = true;
+        if (tag.complete) {
+          const name = cleanTruncatedAttachmentPath(tag.path);
+          if (name) attachments.push({ kind: tag.kind, name });
+          pos = tag.end;
+          while (pos < text.length && (text[pos] === " " || text[pos] === "\t" || text[pos] === "\n")) {
+            pos += 1;
+          }
+          continue;
         }
-      } else {
         attachments.push({ kind: tag.kind, name: "" });
         pos = text.length;
         break;
       }
+
+      const dir = scanLeadingAtDirective(text, pos);
+      if (dir && shouldStripPreviewDirective(dir, true)) {
+        hasAttachments = true;
+        peeledLeading = true;
+        if (dir.kind === "image") peeledImage = true;
+        const name = dir.complete ? cleanTruncatedAttachmentPath(dir.rawPath) : "";
+        attachments.push({ kind: dir.kind, name });
+        pos = dir.end;
+        while (pos < text.length && (text[pos] === " " || text[pos] === "\t" || text[pos] === "\n")) {
+          pos += 1;
+        }
+        continue;
+      }
+
+      if (peeledImage && text.startsWith("[screenshot]", pos)) {
+        const afterShot = pos + "[screenshot]".length;
+        if (
+          afterShot === text.length ||
+          text[afterShot] === " " ||
+          text[afterShot] === "\t" ||
+          text[afterShot] === "\n"
+        ) {
+          pos = afterShot;
+          while (pos < text.length && (text[pos] === " " || text[pos] === "\t" || text[pos] === "\n")) {
+            pos += 1;
+          }
+          continue;
+        }
+      }
+
+      break;
     }
     if (peeledLeading) text = text.slice(pos);
   }
 
-  // 2. Leading `@file:...` / `@folder:...` directives outside code fences.
-  if (!text.trimStart().startsWith("```") && !text.trimStart().startsWith("~~~")) {
-    while (true) {
-      const match = LEADING_FILE_OR_FOLDER_DIRECTIVE_RE.exec(text);
-      if (!match) break;
-      const directiveKind = match[1]!.toLowerCase() === "folder" ? "directory" : "file";
-      const fullRef = `@${match[1]!.toLowerCase()}:${match[2]!}`;
-      const rawPath = normalizeAttachmentRefPath(fullRef);
-      const shouldStrip =
-        directiveKind === "directory"
-          ? isAbsoluteLocalPath(rawPath) || rawPath.startsWith(".hermes/")
-          : isAttachedFileDirectivePath(fullRef, rawPath, { inLeadingPreamble: true });
-      if (!shouldStrip) break;
-      hasAttachments = true;
-      const name = cleanTruncatedAttachmentPath(rawPath);
-      if (name) attachments.push({ kind: directiveKind, name });
-      text = text.slice(match[0].length);
-    }
-  }
-
-  // 3. Remaining standalone marker lines outside fenced code blocks.
-  if (text.includes("[") || text.includes("@file:") || text.includes("@folder:")) {
+  // 2. Remaining standalone marker lines outside fenced code blocks.
+  if (text.includes("[") || (text.includes("@") && AT_DIRECTIVE_HINT_RE.test(text))) {
     const kept: string[] = [];
     let activeFence: FenceState | null = null;
     let seenProse = false;
@@ -514,6 +563,10 @@ export function sanitizeAttachmentMarkersForPreview(
         continue;
       }
 
+      if (t === "[screenshot]" && attachments.some((item) => item.kind === "image")) {
+        continue;
+      }
+
       if (t.startsWith("[")) {
         const wholeLineTags = parseBracketMarkerOnlyLine(t);
         if (wholeLineTags) {
@@ -532,24 +585,12 @@ export function sanitizeAttachmentMarkersForPreview(
         }
       }
 
-      const fm = FILE_DIRECTIVE_LINE_RE.exec(t);
-      if (fm) {
-        const rawPath = normalizeAttachmentRefPath(t);
-        if (isAttachedFileDirectivePath(t, rawPath, { inLeadingPreamble: !seenProse })) {
+      if (t.startsWith("@")) {
+        const dir = scanLeadingAtDirective(t, 0);
+        if (dir && dir.end === t.length && shouldStripPreviewDirective(dir, !seenProse)) {
           hasAttachments = true;
-          const name = cleanTruncatedAttachmentPath(rawPath);
-          if (name) attachments.push({ kind: "file", name });
-          continue;
-        }
-      }
-
-      const dm = FOLDER_DIRECTIVE_LINE_RE.exec(t);
-      if (dm) {
-        const rawPath = normalizeAttachmentRefPath(t);
-        if (isAbsoluteLocalPath(rawPath)) {
-          hasAttachments = true;
-          const name = cleanTruncatedAttachmentPath(rawPath);
-          if (name) attachments.push({ kind: "directory", name });
+          const name = dir.complete ? cleanTruncatedAttachmentPath(dir.rawPath) : "";
+          attachments.push({ kind: dir.kind, name });
           continue;
         }
       }
@@ -572,7 +613,7 @@ export function formatAttachmentFallbackSummary(
   attachments: readonly { kind: UserAttachmentKind; name: string }[],
 ): string {
   if (attachments.length === 0) return "";
-  const first = attachments[0]!;
+  const first = attachments.find((item) => item.name) ?? attachments[0]!;
   const prefix = first.kind === "directory" ? "文件夹" : first.kind === "image" ? "图片" : "文件";
   const base = first.name ? `${prefix}：${first.name}` : `${prefix}对话`;
   return attachments.length === 1 ? base : `${base} 等 ${attachments.length} 项`;

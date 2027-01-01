@@ -4,8 +4,30 @@ export type VoiceAutoTtsMode = "off" | "voice_only" | "all";
 export const VOLCENGINE_VOICE_API_KEY_ENV_KEY = "VOLCENGINE_VOICE_API_KEY";
 export const VOLCENGINE_VOICE_APP_ID_ENV_KEY = "VOLCENGINE_VOICE_APP_ID";
 export const VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY = "VOLCENGINE_VOICE_ACCESS_TOKEN";
+export const AUTO_LIVE_PROVIDER_ID = "auto";
+export const CHAINED_LIVE_PROVIDER_ID = "chained";
+export const GPT_LIVE_PROVIDER_ID = "gpt-live";
+export const GROK_LIVE_PROVIDER_ID = "grok-live";
+export const GEMINI_LIVE_PROVIDER_ID = "gemini-live";
 export const DOUBAO_LIVE_PROVIDER_ID = "doubao-live";
+export const ELEVENLABS_LIVE_PROVIDER_ID = "elevenlabs-live";
 export const DOUBAO_PROVIDER_ID = "doubao";
+
+export const AUTO_LIVE_FALLBACK_ORDER = [
+  GPT_LIVE_PROVIDER_ID,
+  GROK_LIVE_PROVIDER_ID,
+  GEMINI_LIVE_PROVIDER_ID,
+] as const;
+
+export const CANONICAL_VOICE_CHAT_MODES = [
+  AUTO_LIVE_PROVIDER_ID,
+  CHAINED_LIVE_PROVIDER_ID,
+  GPT_LIVE_PROVIDER_ID,
+  GROK_LIVE_PROVIDER_ID,
+  GEMINI_LIVE_PROVIDER_ID,
+  DOUBAO_LIVE_PROVIDER_ID,
+  ELEVENLABS_LIVE_PROVIDER_ID,
+] as const;
 
 export const DOUBAO_LIVE_DEFAULT_RESOURCE_ID = "volc.speech.dialog";
 export const DOUBAO_STT_DEFAULT_RESOURCE_ID = "volc.bigasr.sauc.duration";
@@ -30,8 +52,10 @@ export interface VoiceProviderMeta {
   notice?: string;
   envKey?: string;
   requiredEnvKeys?: readonly string[];
+  acceptedEnvKeys?: readonly string[];
   configKeys: readonly string[];
   local?: boolean;
+  auto?: boolean;
   unsupported?: boolean;
   kernelUnsupported?: boolean;
 }
@@ -151,9 +175,20 @@ const DOUBAO_REQUIRED_ENV_KEYS = [
   VOLCENGINE_VOICE_API_KEY_ENV_KEY,
 ] as const;
 
+const OPENAI_LIVE_ACCEPTED_ENV_KEYS = [
+  "VOICE_TOOLS_OPENAI_KEY",
+  "OPENAI_API_KEY",
+] as const;
+
+const GEMINI_LIVE_ACCEPTED_ENV_KEYS = [
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GEMINI_LIVE_API_KEY",
+] as const;
+
 export const LIVE_PROVIDER_META: Record<string, VoiceProviderMeta> = {
-  "doubao-live": {
-    id: "doubao-live",
+  [DOUBAO_LIVE_PROVIDER_ID]: {
+    id: DOUBAO_LIVE_PROVIDER_ID,
     label: "火山引擎 · 豆包语音",
     shortLabel: "豆包语音",
     description: "国内直连低延迟，支持端到端双向实时语音、中文自然打断与实时字幕。",
@@ -167,29 +202,77 @@ export const LIVE_PROVIDER_META: Record<string, VoiceProviderMeta> = {
       "voice.doubao_live.instructions",
     ],
   },
-  openai: {
-    id: "openai",
-    label: "OpenAI 实时语音",
-    shortLabel: "OpenAI",
-    description: "支持直接与对话模型联动，英文及多语种表达流畅自然。",
-    envKey: "VOICE_TOOLS_OPENAI_KEY",
-    configKeys: ["voice.openai.model", "voice.openai.voice"],
+  [AUTO_LIVE_PROVIDER_ID]: {
+    id: AUTO_LIVE_PROVIDER_ID,
+    label: "自动选择",
+    shortLabel: "自动选择",
+    description:
+      "按已配置密钥依次匹配 OpenAI、Grok 或 Gemini 实时语音，未配置时回退分段串联（不含豆包与 ElevenLabs，避免复用密钥产生静默计费）。",
+    auto: true,
+    configKeys: [],
   },
-  elevenlabs: {
-    id: "elevenlabs",
-    label: "ElevenLabs 语音",
-    shortLabel: "ElevenLabs",
-    description: "高拟真表现力人声，支持自定义音色克隆与细腻停顿。",
-    envKey: "ELEVENLABS_API_KEY",
-    configKeys: ["voice.elevenlabs.model_id", "voice.elevenlabs.voice_id"],
-  },
-  chained: {
-    id: "chained",
+  [CHAINED_LIVE_PROVIDER_ID]: {
+    id: CHAINED_LIVE_PROVIDER_ID,
     label: "分段串联模式",
     shortLabel: "分段串联",
     description: "依次调用下方已选的语音识别与回复朗读，支持工具执行并兼容本地与免费语音。",
     local: true,
     configKeys: [],
+  },
+  [GPT_LIVE_PROVIDER_ID]: {
+    id: GPT_LIVE_PROVIDER_ID,
+    label: "OpenAI 实时语音",
+    shortLabel: "OpenAI",
+    description: "端到端双向实时语音，支持 OpenAI API Key 或 ChatGPT 订阅，可联动工具执行。",
+    envKey: "VOICE_TOOLS_OPENAI_KEY",
+    acceptedEnvKeys: OPENAI_LIVE_ACCEPTED_ENV_KEYS,
+    configKeys: [
+      "voice.gpt_live.model",
+      "voice.gpt_live.voice",
+      "voice.gpt_live.auth",
+      "voice.gpt_live.instructions",
+    ],
+  },
+  [GROK_LIVE_PROVIDER_ID]: {
+    id: GROK_LIVE_PROVIDER_ID,
+    label: "Grok 实时语音",
+    shortLabel: "Grok",
+    description: "xAI 实时语音对话通道，支持 xAI API Key 或 SuperGrok 订阅，可随时打断并联动工具。",
+    envKey: "XAI_API_KEY",
+    acceptedEnvKeys: ["XAI_API_KEY"],
+    configKeys: [
+      "voice.grok_live.model",
+      "voice.grok_live.voice",
+      "voice.grok_live.auth",
+      "voice.grok_live.instructions",
+    ],
+  },
+  [GEMINI_LIVE_PROVIDER_ID]: {
+    id: GEMINI_LIVE_PROVIDER_ID,
+    label: "Gemini 实时语音",
+    shortLabel: "Gemini",
+    description: "Google Gemini 双向实时语音，支持多语种低延迟交流与可调断句灵敏度。",
+    envKey: "GEMINI_API_KEY",
+    acceptedEnvKeys: GEMINI_LIVE_ACCEPTED_ENV_KEYS,
+    configKeys: [
+      "voice.gemini_live.model",
+      "voice.gemini_live.voice",
+      "voice.gemini_live.turn_detection",
+      "voice.gemini_live.instructions",
+    ],
+  },
+  [ELEVENLABS_LIVE_PROVIDER_ID]: {
+    id: ELEVENLABS_LIVE_PROVIDER_ID,
+    label: "ElevenLabs 实时语音",
+    shortLabel: "ElevenLabs",
+    description: "高拟真表现力实时人声，支持细腻停顿与自定义音色，需配置 ElevenLabs API Key。",
+    envKey: "ELEVENLABS_API_KEY",
+    acceptedEnvKeys: ["ELEVENLABS_API_KEY"],
+    configKeys: [
+      "voice.elevenlabs_live.model",
+      "voice.elevenlabs_live.voice",
+      "voice.elevenlabs_live.instructions",
+    ],
   },
 };
 
@@ -345,10 +428,21 @@ export const TTS_PROVIDER_META: Record<string, VoiceProviderMeta> = {
 };
 
 export const VOICE_FIELD_LABELS: Record<string, string> = {
-  "voice.openai.model": "实时语音模型",
-  "voice.openai.voice": "默认音色",
-  "voice.elevenlabs.model_id": "实时语音模型",
-  "voice.elevenlabs.voice_id": "默认音色",
+  "voice.gpt_live.model": "实时语音模型",
+  "voice.gpt_live.voice": "默认音色",
+  "voice.gpt_live.auth": "认证方式",
+  "voice.gpt_live.instructions": "实时对话提示词（可选）",
+  "voice.grok_live.model": "实时语音模型",
+  "voice.grok_live.voice": "默认音色",
+  "voice.grok_live.auth": "认证方式",
+  "voice.grok_live.instructions": "实时对话提示词（可选）",
+  "voice.gemini_live.model": "实时语音模型",
+  "voice.gemini_live.voice": "默认音色",
+  "voice.gemini_live.turn_detection": "断句灵敏度",
+  "voice.gemini_live.instructions": "实时对话提示词（可选）",
+  "voice.elevenlabs_live.model": "实时语音模型",
+  "voice.elevenlabs_live.voice": "默认音色",
+  "voice.elevenlabs_live.instructions": "实时对话提示词（可选）",
   "stt.doubao.resource_id": "豆包识别资源 ID",
   "stt.local.model": "本地识别模型",
   "stt.local.language": "识别语言",
@@ -385,9 +479,18 @@ export const VOICE_FIELD_LABELS: Record<string, string> = {
 };
 
 export const VOICE_FIELD_PLACEHOLDERS: Record<string, string> = {
-  "voice.openai.model": "gpt-realtime",
-  "voice.openai.voice": "cedar",
-  "voice.elevenlabs.model_id": "eleven_flash_v2_5",
+  "voice.gpt_live.model": "gpt-live-1",
+  "voice.gpt_live.voice": "cedar",
+  "voice.gpt_live.instructions": "例如：回复保持口语化，每次不超过三句话",
+  "voice.grok_live.model": "grok-voice-latest",
+  "voice.grok_live.voice": "ara",
+  "voice.grok_live.instructions": "例如：回复保持口语化，每次不超过三句话",
+  "voice.gemini_live.model": "gemini-3.8-live",
+  "voice.gemini_live.voice": "Kore",
+  "voice.gemini_live.instructions": "例如：回复保持口语化，每次不超过三句话",
+  "voice.elevenlabs_live.model": "eleven_realtime_v1_mini",
+  "voice.elevenlabs_live.voice": "brian",
+  "voice.elevenlabs_live.instructions": "例如：回复保持口语化，每次不超过三句话",
   "stt.doubao.resource_id": DOUBAO_STT_DEFAULT_RESOURCE_ID,
   "stt.local.model": "base",
   "stt.local.language": "zh",
@@ -417,9 +520,18 @@ export const VOICE_FIELD_PLACEHOLDERS: Record<string, string> = {
 };
 
 export const VOICE_SELECT_OPTIONS: Record<string, string[]> = {
-  "voice.openai.model": ["gpt-realtime", "gpt-4o-realtime-preview"],
-  "voice.openai.voice": ["cedar", "marin", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"],
-  "voice.elevenlabs.model_id": ["eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_multilingual_v2"],
+  "voice.gpt_live.auth": ["auto", "subscription", "api_key"],
+  "voice.gpt_live.voice": [
+    "cedar", "marin", "quartz", "ripple", "vesper", "willow", "stone",
+    "gleam", "meridian", "bossa", "tempo", "beacon", "delta", "cinder",
+  ],
+  "voice.grok_live.auth": ["auto", "subscription", "api_key"],
+  "voice.grok_live.voice": ["ara", "eve", "rex", "sal", "leo"],
+  "voice.gemini_live.voice": [
+    "Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr", "Laomedeia",
+  ],
+  "voice.gemini_live.turn_detection": ["patient", "balanced", "snappy"],
+  "voice.elevenlabs_live.model": ["eleven_realtime_v1_mini", "eleven_realtime_v1_max"],
   "stt.doubao.resource_id": DOUBAO_STT_RESOURCE_OPTIONS.map((item) => item.value),
   "stt.local.model": ["tiny", "base", "small", "medium", "large-v3"],
   "stt.openai.model": ["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "gpt-transcribe"],
@@ -432,3 +544,111 @@ export const VOICE_SELECT_OPTIONS: Record<string, string[]> = {
     "marin", "nova", "onyx", "sage", "shimmer", "verse",
   ],
 };
+
+const LIVE_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  openai: GPT_LIVE_PROVIDER_ID,
+  gptlive: GPT_LIVE_PROVIDER_ID,
+  live: GPT_LIVE_PROVIDER_ID,
+  grok: GROK_LIVE_PROVIDER_ID,
+  groklive: GROK_LIVE_PROVIDER_ID,
+  "grok-voice": GROK_LIVE_PROVIDER_ID,
+  xai: GROK_LIVE_PROVIDER_ID,
+  gemini: GEMINI_LIVE_PROVIDER_ID,
+  geminilive: GEMINI_LIVE_PROVIDER_ID,
+  doubao: DOUBAO_LIVE_PROVIDER_ID,
+  volcengine: DOUBAO_LIVE_PROVIDER_ID,
+  "volcengine-live": DOUBAO_LIVE_PROVIDER_ID,
+  elevenlabs: ELEVENLABS_LIVE_PROVIDER_ID,
+  elevenlabslive: ELEVENLABS_LIVE_PROVIDER_ID,
+  "eleven-live": ELEVENLABS_LIVE_PROVIDER_ID,
+  "11labs": ELEVENLABS_LIVE_PROVIDER_ID,
+};
+
+export function normalizeLiveProviderId(raw?: string | null): string {
+  const trimmed = raw?.trim().toLowerCase().replace(/_/g, "-") ?? "";
+  if (!trimmed) return DOUBAO_LIVE_PROVIDER_ID;
+  return LIVE_PROVIDER_ALIASES[trimmed] ?? trimmed;
+}
+
+export function normalizeSttTtsProviderId(raw: string | null | undefined, fallback: string): string {
+  const trimmed = raw?.trim().toLowerCase() ?? "";
+  if (!trimmed) return fallback;
+  if (trimmed === "volcengine") return DOUBAO_PROVIDER_ID;
+  return trimmed;
+}
+
+export function isDoubaoProviderId(provider: string | undefined | null): boolean {
+  const normalized = provider?.trim().toLowerCase().replace(/_/g, "-") ?? "";
+  return (
+    normalized === DOUBAO_PROVIDER_ID ||
+    normalized === DOUBAO_LIVE_PROVIDER_ID ||
+    normalized === "volcengine" ||
+    normalized === "volcengine-live"
+  );
+}
+
+export function providerMeta(kind: VoiceConfigKind, id: string): VoiceProviderMeta {
+  const normalizedId = kind === "live" ? normalizeLiveProviderId(id) : id;
+  const catalog = kind === "live" ? LIVE_PROVIDER_META : kind === "stt" ? STT_PROVIDER_META : TTS_PROVIDER_META;
+  return catalog[normalizedId] ?? {
+    id: normalizedId,
+    label: normalizedId,
+    shortLabel: normalizedId,
+    description: "内核支持这个服务商，但桌面端暂时还没有它的说明。",
+    configKeys: [],
+  };
+}
+
+export function voiceProviderEnvKey(kind: VoiceConfigKind, provider: string): string | undefined {
+  return providerMeta(kind, provider).envKey;
+}
+
+export function voiceProviderRequiredEnvKeys(kind: VoiceConfigKind, provider: string): readonly string[] {
+  const meta = providerMeta(kind, provider);
+  if (meta.requiredEnvKeys && meta.requiredEnvKeys.length > 0) return meta.requiredEnvKeys;
+  return meta.envKey ? [meta.envKey] : [];
+}
+
+export function voiceProviderAcceptedEnvKeys(kind: VoiceConfigKind, provider: string): readonly string[] {
+  const meta = providerMeta(kind, provider);
+  if (meta.acceptedEnvKeys && meta.acceptedEnvKeys.length > 0) return meta.acceptedEnvKeys;
+  return voiceProviderRequiredEnvKeys(kind, provider);
+}
+
+export function voiceProviderLabel(kind: VoiceConfigKind, provider: string): string {
+  return providerMeta(kind, provider).label;
+}
+
+export function voiceProviderShortLabel(kind: VoiceConfigKind, provider: string): string {
+  const meta = providerMeta(kind, provider);
+  return meta.shortLabel ?? meta.label;
+}
+
+export function doubaoLiveSpeakerShortLabel(speakerId: string | undefined): string {
+  const trimmed = speakerId?.trim() ?? "";
+  if (!trimmed) return DOUBAO_LIVE_SPEAKER_OPTIONS[0]!.shortLabel!;
+  const matched = DOUBAO_LIVE_SPEAKER_OPTIONS.find(
+    (item) => item.value === trimmed || item.shortLabel === trimmed || item.label === trimmed,
+  );
+  return matched?.shortLabel ?? trimmed;
+}
+
+export function doubaoTtsSpeakerShortLabel(speakerId: string | undefined): string {
+  const trimmed = speakerId?.trim() ?? "";
+  if (!trimmed) return DOUBAO_TTS_SPEAKER_OPTIONS[0]!.shortLabel!;
+  const matched = DOUBAO_TTS_SPEAKER_OPTIONS.find(
+    (item) => item.value === trimmed || item.shortLabel === trimmed || item.label === trimmed,
+  );
+  return matched?.shortLabel ?? trimmed;
+}
+
+export function doubaoResourceShortLabel(resourceId: string | undefined): string {
+  const trimmed = resourceId?.trim() ?? "";
+  if (!trimmed) return DOUBAO_LIVE_RESOURCE_OPTIONS[0]!.shortLabel!;
+  const all = [
+    ...DOUBAO_LIVE_RESOURCE_OPTIONS,
+    ...DOUBAO_STT_RESOURCE_OPTIONS,
+    ...DOUBAO_TTS_RESOURCE_OPTIONS,
+  ];
+  return all.find((item) => item.value === trimmed)?.shortLabel ?? trimmed;
+}
