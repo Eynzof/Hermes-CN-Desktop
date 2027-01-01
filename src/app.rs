@@ -567,6 +567,7 @@ pub fn run_with_extensions(
             web_process::swap_web_process,
             commands::file_dialogs::pick_files,
             commands::file_dialogs::pick_directory,
+            commands::file_dialogs::classify_dropped_paths,
             commands::file_dialogs::create_workspace_project,
             commands::file_dialogs::open_workspace_path,
             commands::file_dialogs::open_external_url,

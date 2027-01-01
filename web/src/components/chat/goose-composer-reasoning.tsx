@@ -10,11 +10,15 @@ import {
 import type { MoaPresetConfig, ModelOptionsResult } from "@hermes/protocol";
 import { formatMoaPresetReasoningSummary, isMoaProvider } from "@/lib/moa-display";
 import {
+  isReasoningEffort,
+  normalizeReasoningEffort,
   REASONING_EFFORTS,
   REASONING_EFFORT_DEFAULT_LABEL,
   REASONING_EFFORT_LABELS,
+  reasoningEffortFullLabel,
   reasoningEffortShortLabel,
   type ReasoningEffort,
+  type ReasoningEffortDisplay,
 } from "@/lib/reasoning-effort";
 import type {
   ComposerModelPickerProps,
@@ -27,23 +31,36 @@ export interface ReasoningSupportState {
   supported: boolean;
   reason?: string;
   isMoa?: boolean;
+  /** Explicit per-model supported reasoning tiers from Core catalog metadata, when declared. */
+  allowedEfforts?: readonly ReasoningEffort[];
 }
 
-export function reasoningEffortHint(value: ReasoningEffort | null | undefined): string {
+export function reasoningEffortHint(value: ReasoningEffortDisplay | null | undefined): string {
   return reasoningEffortShortLabel(value);
 }
 
-export function reasoningEffortTitle(value: ReasoningEffort | null | undefined): string {
+export function reasoningEffortTitle(value: ReasoningEffortDisplay | null | undefined): string {
   return value
-    ? `思考强度：${REASONING_EFFORT_LABELS[value]}`
+    ? `思考强度：${reasoningEffortFullLabel(value)}`
     : `思考强度：${REASONING_EFFORT_DEFAULT_LABEL}`;
+}
+
+function normalizeDeclaredEfforts(raw: readonly string[] | null | undefined): readonly ReasoningEffort[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const unique: ReasoningEffort[] = [];
+  for (const item of raw) {
+    const normalized = normalizeReasoningEffort(item);
+    if (normalized && !unique.includes(normalized)) unique.push(normalized);
+  }
+  return unique.length > 0 ? unique : undefined;
 }
 
 /**
  * 判断当前会话模型是否支持思考深度调节。
  * - 若调用方显式给出 `reasoningPicker.supported`，优先采信；
  * - 若 Core 下发的 `provider.capabilities[model]` 明确标明不支持推理且不可控，判定为不支持；
- * - 本地/自定义模型或尚未加载元数据时保持可用，不阻塞思考强度切换。
+ * - 若 Core 下发了明确的 `reasoning_efforts` 档位列表，透传给选择器标注/禁用不支持的档位；
+ * - 本地/自定义模型或尚未加载元数据时保持全部档位可用，不阻塞思考强度切换。
  */
 export function resolveModelReasoningSupport(
   selected: ComposerModelSelection | null | undefined,
@@ -69,26 +86,28 @@ export function resolveModelReasoningSupport(
       reason: reasoningPicker.disabledReason || "当前模型不支持思考深度调节",
     };
   }
+
+  const provider = activeModel && options?.providers?.length
+    ? (activeProvider
+      ? options.providers.find((item) => item.slug === activeProvider)
+      : options.providers.find((item) => item.models?.includes(activeModel)))
+    : undefined;
+  const meta = activeModel ? provider?.capabilities?.[activeModel] : undefined;
+  const allowedEfforts = normalizeDeclaredEfforts(meta?.reasoning_efforts);
+
   if (reasoningPicker.supported === true || sessionModelStatus) {
-    return { supported: true };
+    return allowedEfforts ? { supported: true, allowedEfforts } : { supported: true };
   }
 
-  if (!activeModel || !options?.providers?.length) {
-    return { supported: true };
-  }
-
-  const provider = activeProvider
-    ? options.providers.find((item) => item.slug === activeProvider)
-    : options.providers.find((item) => item.models?.includes(activeModel));
-  const meta = provider?.capabilities?.[activeModel];
   if (!meta) return { supported: true };
 
   if (
     meta.supports_reasoning_control === true ||
     meta.supports_reasoning === true ||
-    meta.reasoning === true
+    meta.reasoning === true ||
+    allowedEfforts
   ) {
-    return { supported: true };
+    return allowedEfforts ? { supported: true, allowedEfforts } : { supported: true };
   }
 
   if (meta.supports_reasoning === false || meta.reasoning === false) {
@@ -219,6 +238,16 @@ interface ModelPickerReasoningBarProps {
   onOpenMoaSettings?: () => void;
 }
 
+interface ReasoningBarOption {
+  key: string;
+  effort: ReasoningEffort | null;
+  label: string;
+  title: string;
+  active: boolean;
+  inherited: boolean;
+  unsupported: boolean;
+}
+
 export function ModelPickerReasoningBar({
   reasoningPicker,
   support,
@@ -227,7 +256,7 @@ export function ModelPickerReasoningBar({
   onOpenMoaSettings,
 }: ModelPickerReasoningBarProps) {
   const groupRef = useRef<HTMLDivElement>(null);
-  const { value, onSelect, disabled, disabledReason } = reasoningPicker;
+  const { value, override, onSelect, disabled, disabledReason } = reasoningPicker;
 
   if (support.isMoa) {
     const slotSummary = formatMoaPresetReasoningSummary(moaPreset);
@@ -260,16 +289,50 @@ export function ModelPickerReasoningBar({
   }
 
   const isDisabled = Boolean(disabled || switchingModel || !support.supported);
+  const explicitOverride = override !== undefined ? override : value;
+  const isFollowingDefault = explicitOverride === null;
+  const allowedSet = support.allowedEfforts ? new Set(support.allowedEfforts) : null;
 
   const hintText = !support.supported
     ? (support.reason || "当前模型不支持思考深度调节")
     : disabled
       ? (disabledReason || "当前状态暂不可切换思考深度")
-      : value === "none"
+      : explicitOverride === "none"
         ? "关闭思考，回答更快、更省 Token"
-        : value === null
-          ? "未指定时使用模型默认深度，仅作用于当前对话"
-          : "强度越高思考越深入，仅作用于当前对话";
+        : explicitOverride === "ultra"
+          ? "当前生效：极限（可改选下方档位或点「跟随默认」）"
+          : isFollowingDefault
+            ? (value !== null
+              ? `跟随默认（当前生效：${reasoningEffortShortLabel(value)}），仅作用于当前对话`
+              : "跟随模型或档案默认设置，仅作用于当前对话")
+            : "强度越高思考越深入，仅作用于当前对话";
+
+  const options: ReasoningBarOption[] = [
+    {
+      key: "default",
+      effort: null,
+      label: "跟随默认",
+      title: value !== null && isFollowingDefault
+        ? `跟随模型或档案默认设置（当前生效：${reasoningEffortShortLabel(value)}）`
+        : "恢复跟随模型或档案默认设置",
+      active: isFollowingDefault,
+      inherited: false,
+      unsupported: false,
+    },
+    ...REASONING_EFFORTS.map((effort) => {
+      const unsupported = Boolean(allowedSet && !allowedSet.has(effort));
+      const label = REASONING_EFFORT_LABELS[effort];
+      return {
+        key: effort,
+        effort,
+        label,
+        title: unsupported ? `${label}（当前模型不支持）` : label,
+        active: !isFollowingDefault && explicitOverride === effort,
+        inherited: isFollowingDefault && isReasoningEffort(value) && value === effort,
+        unsupported,
+      };
+    }),
+  ];
 
   const handleGroupKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isDisabled) return;
@@ -308,24 +371,23 @@ export function ModelPickerReasoningBar({
         aria-disabled={isDisabled || undefined}
         onKeyDown={handleGroupKeyDown}
       >
-        {REASONING_EFFORTS.map((effort) => {
-          const isActive = value === effort;
-          return (
-            <button
-              key={effort}
-              type="button"
-              role="radio"
-              aria-checked={isActive}
-              className={s.segment}
-              data-active={isActive ? "true" : undefined}
-              disabled={isDisabled}
-              title={REASONING_EFFORT_LABELS[effort]}
-              onClick={() => void onSelect(effort)}
-            >
-              {REASONING_EFFORT_LABELS[effort]}
-            </button>
-          );
-        })}
+        {options.map((option) => (
+          <button
+            key={option.key}
+            type="button"
+            role="radio"
+            aria-checked={option.active}
+            className={s.segment}
+            data-active={option.active ? "true" : undefined}
+            data-inherited={option.inherited ? "true" : undefined}
+            data-unsupported={option.unsupported ? "true" : undefined}
+            disabled={isDisabled || option.unsupported}
+            title={option.title}
+            onClick={() => void onSelect(option.effort)}
+          >
+            {option.label}
+          </button>
+        ))}
       </div>
     </div>
   );

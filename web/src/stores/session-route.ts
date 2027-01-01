@@ -6,7 +6,7 @@ import { getGatewayClient } from "@/lib/gateway-client";
 import { humanizeGatewayError } from "@/lib/gateway-result";
 import { formatModelConfirmDialog } from "@/lib/model-confirm-copy";
 import { requestConfigSet } from "@/lib/gateway-rpc";
-import type { ReasoningEffort } from "@/lib/reasoning-effort";
+import { isReasoningEffort, type ReasoningEffort, type ReasoningEffortDisplay } from "@/lib/reasoning-effort";
 import { launchProfile, sessionProfileOf } from "@/lib/session-profile";
 import {
   parseRouteView,
@@ -60,8 +60,8 @@ export const mountedSessionOwnerAtom = atom<{
 export const sessionRouteByKeyAtom = atom<Record<string, AuthoritativeRouteRecord>>({});
 
 export interface PendingReasoningRecord {
-  effort: ReasoningEffort;
-  previousEffort: ReasoningEffort | null;
+  effort: ReasoningEffort | null;
+  previousEffort: ReasoningEffortDisplay | null;
   deferredOnServer: boolean;
 }
 
@@ -527,7 +527,7 @@ export interface UseMidTurnRouteControlsOptions {
   queueKey: string | null;
   runtimeIsBusy: boolean;
   authoritativeRoute: RouteView | null;
-  activeReasoningEffort: ReasoningEffort | null;
+  activeReasoningEffort: ReasoningEffortDisplay | null;
   ensureGatewaySession: () => Promise<string>;
   setSessionModel: (
     sessionId: string,
@@ -539,10 +539,10 @@ export interface UseMidTurnRouteControlsOptions {
   clearModelConfirmToken?: (sessionId: string, ownerProfile?: string | null) => void;
   setSessionReasoningEffort: (
     sessionId: string,
-    effort: ReasoningEffort,
+    effort: ReasoningEffort | null,
     ownerProfile?: string | null,
   ) => Promise<ConfigSetResult>;
-  setPickedEffort: (sessionIds: ReadonlyArray<string | null | undefined>, effort: ReasoningEffort | null) => void;
+  setPickedEffort: (sessionIds: ReadonlyArray<string | null | undefined>, effort: ReasoningEffort | null | undefined) => void;
   appendNotice: (input: { sessionId: string; text: string; level?: "info" | "warning" | "error" | "system" }) => void;
 }
 
@@ -614,7 +614,7 @@ export function useMidTurnRouteControls({
     if (!deferredOnServer) {
       void ensureGatewaySession()
         .then((sid) => setSessionReasoningEffort(sid, targetEffort, ownerProfile))
-        .catch(() => setPickedEffort([runtimeSessionId, taskId], previousEffort))
+        .catch(() => setPickedEffort([runtimeSessionId, taskId], isReasoningEffort(previousEffort) ? previousEffort : undefined))
         .finally(() => { promotingKeysRef.current.delete(sessionKey); });
     } else {
       promotingKeysRef.current.delete(sessionKey);
@@ -639,7 +639,7 @@ export function useMidTurnRouteControls({
     }
   }, [appendNotice, ensureGatewaySession, ownerProfile, pendingReasoning, runtimeSessionId, sessionIds, setPendingReasoning, taskId]);
 
-  const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort) => {
+  const onReasoningEffortSelect = useCallback(async (effort: ReasoningEffort | null) => {
     if (runtimeIsBusy) {
       if (effort === activeReasoningEffort) {
         if (pendingReasoning?.deferredOnServer) await onCancelPendingReasoning();
@@ -655,7 +655,7 @@ export function useMidTurnRouteControls({
       let deferredOnServer = false;
       try {
         const sid = await ensureGatewaySession();
-        const result = await requestConfigSet({ session_id: sid, key: "reasoning", value: effort, ...(ownerProfile ? { profile: ownerProfile } : {}) });
+        const result = await requestConfigSet({ session_id: sid, key: "reasoning", value: effort ?? "", ...(ownerProfile ? { profile: ownerProfile } : {}) });
         deferredOnServer = Boolean(result.deferred || result.status === "deferred");
       } catch {
         // Retain client-side pending slot and apply once the turn settles.
@@ -669,7 +669,7 @@ export function useMidTurnRouteControls({
       const sid = await ensureGatewaySession();
       await setSessionReasoningEffort(sid, effort, ownerProfile);
     } catch (error) {
-      setPickedEffort([runtimeSessionId, taskId], null);
+      setPickedEffort([runtimeSessionId, taskId], isReasoningEffort(activeReasoningEffort) ? activeReasoningEffort : undefined);
       console.error("设置思考强度失败：", error);
     }
   }, [activeReasoningEffort, ensureGatewaySession, onCancelPendingReasoning, ownerProfile, pendingReasoning?.deferredOnServer, pendingReasoning?.previousEffort, runtimeIsBusy, runtimeSessionId, sessionIds, setPendingReasoning, setPickedEffort, setSessionReasoningEffort, taskId]);
@@ -717,7 +717,7 @@ export function useMidTurnRouteControls({
   }, [appendNotice, authoritativeRoute, clearModelConfirmToken, clearPendingRoute, ensureGatewaySession, ownerProfile, queueKey, runtimeSessionId, sessionIds, setSessionModel, taskId]);
 
   return {
-    pendingReasoningEffort: pendingReasoning?.effort ?? null,
+    pendingReasoningEffort: (pendingReasoning ? (pendingReasoning.effort ?? "default") : null) as ReasoningEffort | "default" | null,
     canCancelPendingRoute,
     onReasoningEffortSelect,
     onCancelPendingReasoning,

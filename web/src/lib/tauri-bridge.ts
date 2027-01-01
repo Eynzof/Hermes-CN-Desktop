@@ -24,6 +24,7 @@ import type {
   GuideState,
 } from "@hermes/protocol";
 import type {
+  ClassifiedDroppedPath,
   ClipboardFile,
   ClipboardMediaResult,
   WebMemory,
@@ -102,6 +103,17 @@ export {
   showBootstrapOverlay,
 };
 export type { BootstrapOverlayTone, TauriIpcError };
+
+export async function classifyDroppedPaths(paths: string[]): Promise<ClassifiedDroppedPath[] | null> {
+  if (typeof window === "undefined") return null;
+  const classify = window.hermesDesktop?.classifyDroppedPaths;
+  if (typeof classify !== "function") return null;
+  try {
+    return await classify(paths);
+  } catch {
+    return null;
+  }
+}
 
 export interface NetworkProxyConfig {
   schemaVersion: 1;
@@ -303,6 +315,16 @@ const tauriBridge = {
 
   async pickDirectory(): Promise<FilePickerResult> {
     return invokeCommand("pick_directory");
+  },
+
+  async classifyDroppedPaths(paths: string[]): Promise<ClassifiedDroppedPath[] | null> {
+    if (runtime.platform !== "tauri") return null;
+    if (!paths.length) return [];
+    try {
+      return await invokeCommand<ClassifiedDroppedPath[]>("classify_dropped_paths", { paths });
+    } catch {
+      return null;
+    }
   },
 
   async createWorkspaceProject(): Promise<FilePickerResult> {

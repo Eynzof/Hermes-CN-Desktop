@@ -1,3 +1,7 @@
+.directoryIcon {
+  color: var(--h-text-2);
+}
+
 .retryButton {
   display: inline-flex;
   align-items: center;

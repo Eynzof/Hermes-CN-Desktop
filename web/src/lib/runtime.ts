@@ -109,6 +109,11 @@ export interface ElectronFilePickerResult {
   paths: string[];
 }
 
+export interface ClassifiedDroppedPath {
+  path: string;
+  isDirectory: boolean;
+}
+
 export interface DownloadExternalImageInput {
   url: string;
 }
@@ -451,6 +456,7 @@ declare global {
       swapWebProcess?(): Promise<boolean>;
       pickFiles?(): Promise<ElectronFilePickerResult>;
       pickDirectory?(): Promise<ElectronFilePickerResult>;
+      classifyDroppedPaths?(paths: string[]): Promise<ClassifiedDroppedPath[] | null>;
       requestMicrophoneAccess?(): Promise<boolean>;
       getMicrophoneBlocked?(): Promise<boolean>;
       resetMicrophonePermission?(): Promise<void>;

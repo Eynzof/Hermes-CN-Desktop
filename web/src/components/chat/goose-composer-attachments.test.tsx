@@ -528,4 +528,169 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
     rerender(<AttachmentTray attachments={[browserHeic]} onRemove={vi.fn()} />);
     expect(screen.getByRole("img", { name: "broken-browser.heic" })).toBeTruthy();
   });
+
+  it("H354: classifies dropped directories via native bridge, renders folder chip, and warns on browser folder drop", async () => {
+    const dirAtt = createPathAttachment("D:\\rdsh\\logs.png", 0, { isDirectory: true });
+    expect(dirAtt.kind).toBe("directory");
+    expect(dirAtt.name).toBe("logs.png");
+    expect(attachmentDetail(dirAtt)).toBe("文件夹");
+
+    let dropHandler: ((payload: { phase: "enter" | "over" | "drop" | "leave"; paths: string[] }) => void) | null = null;
+    const classifyDroppedPaths = vi.fn(async (paths: string[]) =>
+      paths.map((p) => ({ path: p, isDirectory: p.endsWith("logs") })),
+    );
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      classifyDroppedPaths,
+      onFileDrop: (handler) => {
+        dropHandler = handler;
+        return () => {
+          dropHandler = null;
+        };
+      },
+    };
+    const onSend = vi.fn(async (_payload?: unknown) => {});
+    render(
+      <MemoryRouter>
+        <GooseComposer submitShortcut="enter" onSend={onSend} />
+      </MemoryRouter>,
+    );
+
+    expect(dropHandler).toBeTruthy();
+    act(() => {
+      dropHandler?.({ phase: "drop", paths: ["D:\\rdsh\\logs", "D:\\rdsh\\err.txt"] });
+    });
+
+    await waitFor(() => expect(classifyDroppedPaths).toHaveBeenCalledWith(["D:\\rdsh\\logs", "D:\\rdsh\\err.txt"]));
+    await waitFor(() => expect(screen.getByText("文件夹")).toBeTruthy());
+    const dirChip = screen.getByText("logs").closest("[data-kind]") as HTMLElement;
+    expect(dirChip.getAttribute("data-kind")).toBe("directory");
+    expect(dirChip.querySelector("svg")).toBeTruthy();
+    const fileChip = screen.getByText("err.txt").closest("[data-kind]") as HTMLElement;
+    expect(fileChip.getAttribute("data-kind")).toBe("file");
+
+    // Submit and verify the directory attachment arrives with kind === "directory"
+    const textarea = screen.getByRole("textbox", { name: "输入消息" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]).toMatchObject({
+      attachments: [
+        expect.objectContaining({ path: "D:\\rdsh\\logs", kind: "directory", name: "logs" }),
+        expect.objectContaining({ path: "D:\\rdsh\\err.txt", kind: "file", name: "err.txt" }),
+      ],
+    });
+
+    // Browser HTML5 folder drop shows clear Chinese guidance instead of rejecting a 0-byte pseudo-file.
+    cleanup();
+    delete window.hermesDesktop;
+    render(
+      <MemoryRouter>
+        <GooseComposer />
+      </MemoryRouter>,
+    );
+    const box = document.querySelector('[data-part="composer-box"]') as HTMLElement;
+    const validFile = new File(["ok"], "note.txt", { type: "text/plain" });
+    fireEvent.drop(box, {
+      dataTransfer: {
+        types: ["Files"],
+        getData: () => "",
+        files: [new File([], "logs"), validFile],
+        items: [
+          {
+            kind: "file",
+            webkitGetAsEntry: () => ({ isDirectory: true }),
+            getAsFile: () => new File([], "logs"),
+          },
+          {
+            kind: "file",
+            webkitGetAsEntry: () => ({ isDirectory: false }),
+            getAsFile: () => validFile,
+          },
+        ],
+      },
+    });
+    expect(screen.getByText("网页端暂不支持直接拖入文件夹，请改选其中的具体文件。")).toBeTruthy();
+    expect(screen.getByText("note.txt")).toBeTruthy();
+  });
+
+  it("H354 P1-3: awaits in-flight classifyDroppedPaths on immediate Enter, includes the folder, prevents duplicate send, and never leaks chip into next draft", async () => {
+    let dropHandler: ((payload: { phase: "enter" | "over" | "drop" | "leave"; paths: string[] }) => void) | null = null;
+    let resolveClassify!: (value: Array<{ path: string; isDirectory: boolean }>) => void;
+    const classifyDroppedPaths = vi.fn(
+      () => new Promise<Array<{ path: string; isDirectory: boolean }>>((resolve) => {
+        resolveClassify = resolve;
+      }),
+    );
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      classifyDroppedPaths,
+      onFileDrop: (handler) => {
+        dropHandler = handler;
+        return () => {
+          dropHandler = null;
+        };
+      },
+    };
+    const onSend = vi.fn(async (_payload?: unknown) => {});
+    const { rerender } = render(
+      <MemoryRouter>
+        <GooseComposer initial="帮我看日志" draftScopeKey="sess-1" submitShortcut="enter" onSend={onSend} />
+      </MemoryRouter>,
+    );
+
+    const textarea = screen.getByRole("textbox", { name: "输入消息" }) as HTMLTextAreaElement;
+
+    // Drop folder while classifyDroppedPaths is still pending, then immediately press Enter twice.
+    act(() => {
+      dropHandler?.({ phase: "drop", paths: ["D:\\rdsh\\logs"] });
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    // Must NOT have sent with attachments: [] before classification settles.
+    expect(onSend).not.toHaveBeenCalled();
+
+    // Now resolve classification -> send fires once with the directory attachment and clears cleanly.
+    await act(async () => {
+      resolveClassify([{ path: "D:\\rdsh\\logs", isDirectory: true }]);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]).toMatchObject({
+      text: "帮我看日志",
+      attachments: [
+        expect.objectContaining({ path: "D:\\rdsh\\logs", kind: "directory", name: "logs" }),
+      ],
+    });
+    await waitFor(() => {
+      expect(textarea.value).toBe("");
+      expect(screen.queryByText("logs")).toBeNull();
+      expect(screen.queryByText("文件夹")).toBeNull();
+    });
+
+    // Also verify switching draftScopeKey while a drop classification is in flight discards the late callback.
+    let resolveLate!: (value: Array<{ path: string; isDirectory: boolean }>) => void;
+    classifyDroppedPaths.mockImplementationOnce(
+      () => new Promise<Array<{ path: string; isDirectory: boolean }>>((resolve) => {
+        resolveLate = resolve;
+      }),
+    );
+    act(() => {
+      dropHandler?.({ phase: "drop", paths: ["D:\\rdsh\\stale-dir"] });
+    });
+    rerender(
+      <MemoryRouter>
+        <GooseComposer initial="" draftScopeKey="sess-2" submitShortcut="enter" onSend={onSend} />
+      </MemoryRouter>,
+    );
+    await act(async () => {
+      resolveLate([{ path: "D:\\rdsh\\stale-dir", isDirectory: true }]);
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("stale-dir")).toBeNull();
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
 });

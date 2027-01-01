@@ -5,14 +5,16 @@ import {
   REASONING_EFFORTS,
   REASONING_EFFORT_DEFAULT_LABEL,
   REASONING_EFFORT_LABELS,
+  reasoningEffortFullLabel,
   reasoningEffortShortLabel,
   type ReasoningEffort,
+  type ReasoningEffortDisplay,
 } from "@/lib/reasoning-effort";
 import s from "./reasoning-effort-menu.module.css";
 
 export interface ReasoningEffortMenuProps {
   /** 当前思考强度；null 表示对话和配置里都没设置（后端回落到默认档）。 */
-  value: ReasoningEffort | null;
+  value: ReasoningEffortDisplay | null;
   onSelect: (effort: ReasoningEffort) => void | Promise<void>;
   disabled?: boolean;
 }
@@ -29,7 +31,7 @@ export function ReasoningEffortMenu({ value, onSelect, disabled }: ReasoningEffo
   // trigger 副标题：关闭 → "关闭"；已设置 → 档位；未设置 → 中性 "默认"。
   const triggerHint = reasoningEffortShortLabel(value);
   const triggerTitle = value
-    ? `思考强度：${REASONING_EFFORT_LABELS[value]}`
+    ? `思考强度：${reasoningEffortFullLabel(value)}`
     : `思考强度：${REASONING_EFFORT_DEFAULT_LABEL}`;
 
   const handleSelect = (effort: ReasoningEffort) => {

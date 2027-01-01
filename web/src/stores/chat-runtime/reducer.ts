@@ -732,7 +732,7 @@ function reduceGatewayEventInner(
 
     case "status.update":
       if (isProviderStatusKind(payload.kind) && !matchesActiveProgress(runtime, event, payload)) return runtime;
-      return reduceStatusUpdateEvent(runtime, payload, now);
+      return reduceStatusUpdateEvent(runtime, payload, now, sessionId);
 
     case "turn.failed":
     case "error": {

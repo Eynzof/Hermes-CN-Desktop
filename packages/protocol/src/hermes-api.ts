@@ -1773,6 +1773,7 @@ export const GatewayModelCapabilities = z.object({
   supports_video: z.boolean().optional(),
   supports_reasoning: z.boolean().optional(),
   supports_reasoning_control: z.boolean().optional(),
+  reasoning_efforts: z.array(z.string()).nullable().optional(),
   open_weights: z.boolean().optional(),
   context_window: z.number().int().nonnegative().optional(),
   max_output_tokens: z.number().int().nonnegative().optional(),

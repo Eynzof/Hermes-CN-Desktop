@@ -320,6 +320,53 @@ describe("H246 0.1 mid-turn route unlock & deferred reasoning", () => {
     });
     expect(canonicalRes.current.pendingReasoningEffort).toBeNull();
   });
+
+  it("H354: supports resetting reasoning effort to follow default (null) both idle and deferred mid-turn", async () => {
+    const store = createStore();
+    const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>;
+    const setPickedEffort = vi.fn();
+    const setSessionReasoningEffort = vi.fn(async () => ({ key: "reasoning" }));
+    mockRequestConfigSet.mockResolvedValue({ status: "deferred", deferred: true, key: "reasoning", value: "" });
+
+    const { result, rerender } = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useMidTurnRouteControls({
+          ownerProfile: "default",
+          taskId: "sess-d",
+          restSessionId: "sess-d",
+          runtimeSessionId: "gw-d",
+          queueKey: null,
+          runtimeIsBusy: busy,
+          authoritativeRoute: null,
+          activeReasoningEffort: "high",
+          ensureGatewaySession: async () => "gw-d",
+          setSessionModel: vi.fn(),
+          setSessionReasoningEffort,
+          setPickedEffort,
+          appendNotice: vi.fn(),
+        }),
+      { initialProps: { busy: true }, wrapper },
+    );
+
+    // Mid-turn reset to「跟随默认」queues deferred reset ("default") and sends value: ""
+    await act(async () => { await result.current.onReasoningEffortSelect(null); });
+    expect(mockRequestConfigSet).toHaveBeenLastCalledWith({
+      session_id: "gw-d",
+      key: "reasoning",
+      value: "",
+      profile: "default",
+    });
+    expect(result.current.pendingReasoningEffort).toBe("default");
+
+    // Settle promotes local picked effort to null (follow default)
+    rerender({ busy: false });
+    await waitFor(() => expect(setPickedEffort).toHaveBeenCalledWith(["gw-d", "sess-d"], null));
+    expect(result.current.pendingReasoningEffort).toBeNull();
+
+    // Idle reset to「跟随默认」calls setSessionReasoningEffort with null
+    await act(async () => { await result.current.onReasoningEffortSelect(null); });
+    expect(setSessionReasoningEffort).toHaveBeenCalledWith("gw-d", null, "default");
+  });
 });
 
 describe("H246 1.6 focus restore after model selection", () => {

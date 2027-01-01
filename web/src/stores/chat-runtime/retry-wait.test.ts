@@ -380,4 +380,76 @@ describe("retry-wait state & reducer (H175)", () => {
     expect(rt.retryWait?.carriedFromEarlierAttempt).toBe(true);
     expect(formatRetryWaitLabel(rt.retryWait!, 25, false, baseNow + 20_000)).toContain("已累计等待 0:20");
   });
+
+  it("handles status.update(kind=reasoning_adjusted) as a deduplicated Chinese system notice without retry countdown or fallback", () => {
+    let rt = createEmptyChatRuntime(baseNow);
+    rt = reduceGatewayEvent(rt, ev("message.start", {}), baseNow);
+
+    // 1. Clean localized Chinese text from Core -> subtle system notice, no retryWait, no fallback statusKind
+    rt = reduceGatewayEvent(
+      rt,
+      ev("status.update", {
+        kind: "reasoning_adjusted",
+        text: "当前模型不支持「中」，本次已改用「高」。",
+        provider: "custom",
+        model: "deepseek-v4.1-flash",
+      }),
+      baseNow + 500,
+    );
+    expect(rt.retryWait).toBeUndefined();
+    expect(rt.statusKind).not.toBe("fallback");
+    const systemNotices = () => rt.messages.filter((m) => m.role === "system");
+    expect(systemNotices()).toHaveLength(1);
+    expect(systemNotices()[0]?.parts).toEqual([
+      { type: "notice", level: "system", text: "当前模型不支持「中」，本次已改用「高」。" },
+    ]);
+
+    // 2. Duplicate event on same session/route -> deduplicated (still 1 notice)
+    rt = reduceGatewayEvent(
+      rt,
+      ev("status.update", {
+        kind: "reasoning_adjusted",
+        text: "当前模型不支持「中」，本次已改用「高」。",
+        provider: "custom",
+        model: "deepseek-v4.1-flash",
+      }),
+      baseNow + 1_000,
+    );
+    expect(systemNotices()).toHaveLength(1);
+
+    // 3. Raw English validation error with structured fields -> localized to Chinese, never leaking raw English
+    rt = reduceGatewayEvent(
+      rt,
+      ev("status.update", {
+        kind: "reasoning_adjusted",
+        text: "DeepSeek V4.1 reasoning_effort must be low, high, xhigh, max",
+        requested_effort: "none",
+        applied_effort: "low",
+        provider: "custom",
+        model: "deepseek-v4.1-flash",
+      }),
+      baseNow + 1_500,
+    );
+    expect(systemNotices()).toHaveLength(2);
+    expect(systemNotices()[1]?.parts).toEqual([
+      { type: "notice", level: "system", text: "当前模型无法关闭思考，已使用最低档。" },
+    ]);
+
+    // 4. Omitted action with raw English text -> safe Chinese fallback
+    rt = reduceGatewayEvent(
+      rt,
+      ev("status.update", {
+        kind: "reasoning_adjusted",
+        text: "Unknown parameter: 'reasoning_effort'",
+        action: "omitted",
+        provider: "custom",
+        model: "other-model",
+      }),
+      baseNow + 2_000,
+    );
+    expect(systemNotices()).toHaveLength(3);
+    expect(systemNotices()[2]?.parts).toEqual([
+      { type: "notice", level: "system", text: "当前模型不支持指定思考深度，已使用模型默认设置。" },
+    ]);
+  });
 });

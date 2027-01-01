@@ -162,6 +162,8 @@ export interface ChatSessionRuntime {
   statusUpdatedAt?: number;
   /** Active API retry backoff wait countdown state (H175 / Core P-208). */
   retryWait?: RetryWaitState;
+  /** Deduplication keys for one-time `status.update(kind="reasoning_adjusted")` notices. */
+  seenReasoningAdjustments?: string[];
   updatedAt: number;
   /**
    * Wall-clock ms of the last *backend* event reduced for this session. Unlike
