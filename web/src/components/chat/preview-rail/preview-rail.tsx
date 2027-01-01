@@ -7,10 +7,17 @@ import {
 } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import {
+  AiGitReviewIcon,
+  AiTerminalIcon,
   ChatCollapseIcon,
   ChatExpandIcon,
   ChatPreviewRailIcon,
   ChatSearchIcon,
+  DocFolderIcon,
+  NavAgentIcon,
+  NavArtifactsIcon,
+  SysActivityIcon,
+  type HermesIconComponent,
 } from "@hermes/icons";
 import {
   normalizePreviewPanel,
@@ -137,18 +144,18 @@ export function safeWideRailWidth(hostWidth?: number): number {
 const TABS: Array<{
   key: PreviewPanel;
   label: string;
-  icon?: typeof ChatSearchIcon;
+  icon?: HermesIconComponent;
   iconOnly?: boolean;
   hidden?: boolean;
 }> = [
   // 网页预览暂时隐藏（用处不大）。保留代码与 WebPreviewTab，方便后续按需重启用。
   { key: "web", label: "网页", hidden: true },
-  { key: "files", label: "文件" },
-  { key: "review", label: "改动" },
-  { key: "logs", label: "轨迹" },
-  { key: "artifacts", label: "产物" },
-  { key: "terminal", label: "终端" },
-  { key: "subagents", label: "子 Agent" },
+  { key: "files", label: "文件", icon: DocFolderIcon },
+  { key: "review", label: "改动", icon: AiGitReviewIcon },
+  { key: "logs", label: "轨迹", icon: SysActivityIcon },
+  { key: "artifacts", label: "产物", icon: NavArtifactsIcon },
+  { key: "terminal", label: "终端", icon: AiTerminalIcon },
+  { key: "subagents", label: "子 Agent", icon: NavAgentIcon },
   { key: "find", label: "查找", icon: ChatSearchIcon, iconOnly: true },
 ];
 
@@ -405,7 +412,13 @@ export function PreviewRail({
                     title={tabTitle}
                     onClick={() => void setActive(key)}
                   >
-                    {iconOnly && Icon ? <Icon size={12} aria-hidden /> : null}
+                    {Icon ? (
+                      <Icon
+                        size={12}
+                        className={iconOnly ? undefined : s.tabIcon}
+                        aria-hidden="true"
+                      />
+                    ) : null}
                     {iconOnly ? null : label}
                     {key === "files" && editorDirty ? (
                       <span
