@@ -134,6 +134,7 @@ export function useRunToolsetPostSetup(name: ConfigurableToolsetName, profileOve
       ),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["toolsets"] });
+      void qc.invalidateQueries({ queryKey: ["actions", "tools-post-setup"], exact: true });
     },
   });
 }
@@ -145,10 +146,13 @@ export function isPostSetupRunning(data?: ToolsPostSetupActionStatus): boolean {
   return st === "running" || st === "started" || st === "in_progress";
 }
 
-export function useToolsPostSetupStatus(active: boolean) {
+export function useToolsPostSetupStatus(active: boolean, activationKey = 0) {
   const qc = useQueryClient();
   const query = useQuery<ToolsPostSetupActionStatus>({
-    queryKey: ["actions", "tools-post-setup"],
+    queryKey:
+      activationKey > 0
+        ? ["actions", "tools-post-setup", activationKey]
+        : ["actions", "tools-post-setup"],
     queryFn: ({ signal }) =>
       fetchJSON("/api/actions/tools-post-setup/status?lines=40", { signal }, ToolsPostSetupActionStatus),
     enabled: active && runtime.isBackendReady(),
@@ -157,15 +161,60 @@ export function useToolsPostSetupStatus(active: boolean) {
     refetchInterval: (q) => (active && isPostSetupRunning(q.state.data) ? 1_500 : false),
   });
 
-  const wasRunning = useRef(false);
+  const wasActiveRef = useRef(false);
+  const lastActivationKeyRef = useRef(activationKey);
+  const wasFetchingRef = useRef(false);
+  const needsInvalidationRef = useRef(false);
+  const lastInvalidatedAtRef = useRef(0);
+  const lastInvalidatedDataRef = useRef<ToolsPostSetupActionStatus | undefined>(undefined);
   const runningNow = isPostSetupRunning(query.data);
+
   useEffect(() => {
-    if (wasRunning.current && !runningNow && query.data) {
+    if (!active) {
+      wasActiveRef.current = false;
+      wasFetchingRef.current = false;
+      needsInvalidationRef.current = false;
+      return;
+    }
+
+    if (!wasActiveRef.current || lastActivationKeyRef.current !== activationKey) {
+      wasActiveRef.current = true;
+      lastActivationKeyRef.current = activationKey;
+      needsInvalidationRef.current = true;
+    }
+
+    const startedFetching = query.isFetching && !wasFetchingRef.current;
+    wasFetchingRef.current = query.isFetching;
+    if (startedFetching || runningNow) {
+      needsInvalidationRef.current = true;
+    }
+
+    const hasFreshTerminalFetch =
+      Boolean(query.data) &&
+      !runningNow &&
+      !query.isFetching &&
+      !query.isError &&
+      (needsInvalidationRef.current ||
+        (query.dataUpdatedAt > 0 && query.dataUpdatedAt !== lastInvalidatedAtRef.current) ||
+        (query.data !== undefined && query.data !== lastInvalidatedDataRef.current));
+
+    if (hasFreshTerminalFetch) {
+      needsInvalidationRef.current = false;
+      lastInvalidatedAtRef.current = query.dataUpdatedAt;
+      lastInvalidatedDataRef.current = query.data;
       void qc.invalidateQueries({ queryKey: ["toolsets"] });
       void qc.invalidateQueries({ queryKey: ["config"] });
     }
-    wasRunning.current = runningNow;
-  }, [qc, query.data, runningNow]);
+  }, [
+    active,
+    activationKey,
+    qc,
+    query.data,
+    query.dataUpdatedAt,
+    query.isError,
+    query.isFetching,
+    runningNow,
+  ]);
 
   return query;
 }

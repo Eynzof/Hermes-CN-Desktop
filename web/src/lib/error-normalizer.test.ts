@@ -94,4 +94,52 @@ describe("classifyOperationError (strict domain split)", () => {
     expect(res.title).toBe("打开目录失败，请稍后重试");
     expect(res.detail).toContain("os error 2");
   });
+
+  it("maps model_resolution_failed with and without detail while failing closed on raw English/traces (H353 A-3)", () => {
+    const bare = new GatewayRpcError(4001, "model_resolution_failed", {
+      reason: "model_resolution_failed",
+    });
+    const bareRes = classifyOperationError(bare, { domain: "connection" });
+    expect(bareRes).toMatchObject({
+      code: "model_resolution_failed",
+      title: "无法切换到所选模型",
+      hint: "请前往「模型」或「订阅」检查服务商配置与 API 密钥。",
+      retryable: false,
+    });
+
+    const missingCreds = new GatewayRpcError(4001, "model_resolution_failed", {
+      reason: "model_resolution_failed",
+      detail: "OpenAI is not connected: no API key or login was found for it.",
+    });
+    const credsRes = classifyOperationError(missingCreds, { domain: "connection" });
+    expect(credsRes).toMatchObject({
+      code: "model_resolution_failed",
+      title: "无法切换到所选模型",
+      retryable: false,
+      detail: "OpenAI is not connected: no API key or login was found for it.",
+    });
+    expect(credsRes.hint).toContain("尚未配置 API 密钥");
+    expect(credsRes.hint).not.toContain("OpenAI is not connected");
+
+    const unknownProvider = new JsonRpcGatewayError("model_resolution_failed", {
+      code: 4001,
+      data: {
+        reason: "model_resolution_failed",
+        detail: "Unknown provider 'custom-relay'. Check 'hermes model' for available providers.",
+      },
+    });
+    const unknownRes = classifyOperationError(unknownProvider, { domain: "connection" });
+    expect(unknownRes.title).toBe("无法切换到所选模型");
+    expect(unknownRes.hint).toContain("找不到对应的服务商");
+    expect(unknownRes.hint).not.toContain("Unknown provider");
+
+    const rawTrace = new GatewayRpcError(4001, "model_resolution_failed", {
+      reason: "model_resolution_failed",
+      detail: "Traceback (most recent call last):\n  File 'model_switch.py', line 99",
+    });
+    const traceRes = classifyOperationError(rawTrace, { domain: "connection" });
+    expect(traceRes.title).toBe("无法切换到所选模型");
+    expect(traceRes.hint).toBe("请前往「模型」或「订阅」检查服务商配置与 API 密钥。");
+    expect(traceRes.detail).toContain("Traceback");
+  });
 });

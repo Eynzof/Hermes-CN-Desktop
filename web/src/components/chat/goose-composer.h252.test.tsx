@@ -5,6 +5,7 @@ import { createStore, Provider } from "jotai";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelOptionsResult } from "@hermes/protocol";
+import { GatewayRpcError } from "@/lib/gateway-client-types";
 import { __resetUiStoreForTests } from "@/lib/ui-store";
 import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { classicModeAtom } from "@/stores/ui";
@@ -292,6 +293,45 @@ describe("H252 Task 3 — sessionBusy pass-through & instantModelPicker async er
       await Promise.resolve();
     });
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("H353 A-3: surfaces actionable Chinese guidance on model_resolution_failed without leaking raw English", async () => {
+    const onSelect = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new GatewayRpcError(4001, "model_resolution_failed", {
+          reason: "model_resolution_failed",
+          detail: "DeepSeek is not connected: no API key or login was found for it.",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new GatewayRpcError(4001, "model_resolution_failed", {
+          reason: "model_resolution_failed",
+        }),
+      );
+
+    renderComposer({
+      modelPicker: {
+        selected: { provider: "openai", model: "gpt-4o" },
+        initialOptions: options,
+        loadOptions: async () => options,
+        onSelect,
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /模型.*gpt-4o/ }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("option", { name: "切换到 DeepSeek 的 deepseek-chat" }));
+
+    const credsAlert = await screen.findByRole("alert");
+    expect(credsAlert.textContent).toContain("无法切换到所选模型");
+    expect(credsAlert.textContent).toContain("尚未配置 API 密钥");
+    expect(credsAlert.textContent).not.toContain("DeepSeek is not connected");
+
+    fireEvent.click(screen.getByRole("option", { name: "切换到 DeepSeek 的 deepseek-chat" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("检查服务商配置与 API 密钥"),
+    );
   });
 });
 

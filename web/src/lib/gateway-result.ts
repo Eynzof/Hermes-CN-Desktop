@@ -168,6 +168,13 @@ export function humanizeGatewayError(error: unknown): string {
     fallbackTitle: "操作未完成，请重试。",
   });
   if (normalized.title && isSafeChineseUserCopy(normalized.title)) {
+    if (
+      normalized.code === "model_resolution_failed" &&
+      normalized.hint &&
+      isSafeChineseUserCopy(normalized.hint)
+    ) {
+      return `${normalized.title}：${normalized.hint}`;
+    }
     return normalized.title;
   }
   return "操作未完成，请重试。";

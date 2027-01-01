@@ -77,6 +77,36 @@ export async function executeSessionAction<T>(
   }
 }
 
+const FENCE_CONFLICT_REASONS = new Set([
+  "revision_conflict",
+  "stale_generation",
+  "generation_conflict",
+]);
+
+const AUTO_RETRY_FENCE_OPS = new Set<
+  Extract<CanonicalAction, { kind: "mutate" }>["operation"]
+>(["workspace", "model", "reasoning"]);
+
+function isFenceConflictError(
+  error: unknown,
+  bridge: SessionRpcBridge,
+): error is CanonicalRpcErrorLike {
+  if (!bridge.isRpcError(error)) return false;
+  const reason = typeof error.data?.reason === "string" ? error.data.reason : undefined;
+  const code = typeof error.data?.code === "string" ? error.data.code : undefined;
+  if (
+    (reason && FENCE_CONFLICT_REASONS.has(reason)) ||
+    (code && FENCE_CONFLICT_REASONS.has(code))
+  ) {
+    return true;
+  }
+  return (
+    error.message.includes("revision_conflict") ||
+    error.message.includes("stale_generation") ||
+    error.message.includes("generation_conflict")
+  );
+}
+
 async function executeCanonicalMutation(
   action: Extract<CanonicalAction, { kind: "mutate" }>,
   tracker: SessionBindings,
@@ -128,38 +158,39 @@ async function executeCanonicalMutation(
 
     try {
       const raw = await bridge.send("session.mutate", mutateParams);
-      tracker.noteSessionResult("session.mutate", resolvedId, raw, action.profile);
+      tracker.noteSessionResult("session.mutate", resolvedId, raw, action.profile ?? meta?.profile);
       return raw;
     } catch (error) {
-      const isFenceConflict =
-        bridge.isRpcError(error) &&
-        (error.message.includes("revision_conflict") ||
-          error.message.includes("generation_conflict") ||
-          error.data?.code === "revision_conflict" ||
-          error.data?.code === "generation_conflict");
-      if (attempt === 0 && action.operation === "workspace" && isFenceConflict) {
+      if (isFenceConflictError(error, bridge)) {
         const freshRev =
-          typeof error.data?.revision === "number" ? error.data.revision : undefined;
+          typeof error.data?.revision === "number" && Number.isInteger(error.data.revision)
+            ? error.data.revision
+            : undefined;
         const freshGen =
-          typeof error.data?.execution_generation === "number"
+          typeof error.data?.execution_generation === "number" &&
+          Number.isInteger(error.data.execution_generation)
             ? error.data.execution_generation
             : undefined;
-        if (freshRev !== undefined && (!action.needsGeneration || freshGen !== undefined)) {
+        const syncProfile = action.profile ?? meta?.profile;
+        if (freshRev !== undefined || freshGen !== undefined) {
           tracker.noteSessionResult(
             "session.mutate",
             resolvedId,
             {
               session_id: resolvedId,
-              revision: freshRev,
+              ...(freshRev !== undefined ? { revision: freshRev } : {}),
               ...(freshGen !== undefined ? { execution_generation: freshGen } : {}),
             },
-            action.profile,
+            syncProfile,
           );
-          meta = tracker.getSession(resolvedId, action.profile);
-        } else {
-          meta = await hydrateFences();
+          meta = tracker.getSession(resolvedId, syncProfile);
         }
-        continue;
+        if (attempt === 0 && AUTO_RETRY_FENCE_OPS.has(action.operation)) {
+          if (freshRev === undefined || (action.needsGeneration && freshGen === undefined)) {
+            meta = await hydrateFences();
+          }
+          continue;
+        }
       }
       throw error;
     }

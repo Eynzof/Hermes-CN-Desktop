@@ -72,7 +72,8 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
   const runPostSetup = useRunToolsetPostSetup("browser", profile);
   const patchConfig = usePatchConfig(profile);
 
-  const [watchingSetup, setWatchingSetup] = useState(false);
+  const [setupRunSeq, setSetupRunSeq] = useState(0);
+  const watchingSetup = setupRunSeq > 0;
   const [needsNousNotice, setNeedsNousNotice] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSaved, setActionSaved] = useState("");
@@ -82,7 +83,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
     sourceTitle: string;
   } | null>(null);
 
-  const setupStatus = useToolsPostSetupStatus(watchingSetup);
+  const setupStatus = useToolsPostSetupStatus(watchingSetup, setupRunSeq);
   const setupRunning = isPostSetupRunning(setupStatus.data);
 
   const browserEnabled = toolsets?.find((item) => item.name === "browser")?.enabled ?? true;
@@ -118,7 +119,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
     setActionSaved("");
     try {
       await runPostSetup.mutateAsync(key);
-      setWatchingSetup(true);
+      setSetupRunSeq((seq) => seq + 1);
     } catch (err) {
       setActionError(formatOperationError(err, "启动安装"));
     }

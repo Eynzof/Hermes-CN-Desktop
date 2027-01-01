@@ -38,6 +38,11 @@ const mocks = vi.hoisted(() => ({
     mutateAsync: vi.fn(),
     isPending: false,
   },
+  runPostSetup: {
+    mutateAsync: vi.fn(),
+    isPending: false,
+  },
+  useToolsPostSetupStatus: vi.fn((_active: boolean, _activationKey?: number) => ({ data: undefined })),
 }));
 
 vi.mock("@/hooks/use-profiles", () => ({ useActiveProfileName: () => "default" }));
@@ -52,10 +57,11 @@ vi.mock("@/hooks/use-context-inventory", () => ({
 }));
 vi.mock("@/hooks/use-toolset-config", () => ({
   isPostSetupRunning: () => false,
-  useRunToolsetPostSetup: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRunToolsetPostSetup: () => mocks.runPostSetup,
   useSelectToolsetProvider: () => mocks.selectProvider,
   useToolsetConfig: () => mocks.browserToolset,
-  useToolsPostSetupStatus: () => ({ data: undefined }),
+  useToolsPostSetupStatus: (active: boolean, activationKey?: number) =>
+    mocks.useToolsPostSetupStatus(active, activationKey),
 }));
 
 function renderBrowserSettings() {
@@ -91,6 +97,8 @@ beforeEach(() => {
   mocks.selectProvider = { mutateAsync: vi.fn(), isPending: false };
   mocks.toggleToolset = { mutate: vi.fn(), isPending: false };
   mocks.patchConfig = { mutateAsync: vi.fn().mockResolvedValue({ ok: true }), isPending: false };
+  mocks.runPostSetup = { mutateAsync: vi.fn().mockResolvedValue({ ok: true }), isPending: false };
+  mocks.useToolsPostSetupStatus.mockReset().mockReturnValue({ data: undefined });
   window.__HERMES_RUNTIME__ = {
     platform: "tauri",
     backendReady: true,
@@ -208,5 +216,41 @@ describe("BrowserSettingsRoute progressive rendering (H347)", () => {
     expect((screen.getByRole("button", { name: "自动关闭占用中的原浏览器进程" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "显示浏览器窗口" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "允许访问私有 URL" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("increments post-setup activationKey on repeated clicks so fast or retried installs always re-watch (H353 A-4)", async () => {
+    mocks.browserToolset = {
+      data: {
+        name: "browser",
+        has_category: true,
+        providers: [
+          {
+            name: "Local Chromium",
+            badge: "recommended",
+            tag: "local",
+            env_vars: [],
+            requires_nous_auth: false,
+            is_active: true,
+            status: "missing",
+            post_setup: "browser",
+          },
+        ],
+      },
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+
+    renderBrowserSettings();
+    expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(false, 0);
+
+    const installBtn = screen.getByRole("button", { name: "一键安装依赖" });
+    fireEvent.click(installBtn);
+    await vi.waitFor(() => expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(true, 1));
+
+    fireEvent.click(installBtn);
+    await vi.waitFor(() => expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(true, 2));
+    expect(mocks.runPostSetup.mutateAsync).toHaveBeenCalledTimes(2);
   });
 });
