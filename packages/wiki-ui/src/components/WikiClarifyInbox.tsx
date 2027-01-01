@@ -139,7 +139,7 @@ export function WikiClarifyInbox({
   onNavigatePage,
 }: WikiClarifyInboxProps) {
   return (
-    <section className="wk-clarify-panel" data-testid="wiki-clarify-inbox" aria-label="等你决定">
+    <section className="wk-clarify-panel" data-testid="wiki-clarify-inbox" data-tour="knowledge-conflict-inbox" aria-label="等你决定">
       <div className="wk-clarify-head">
         <div>
           <h3>等你决定</h3>

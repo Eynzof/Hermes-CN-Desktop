@@ -1898,7 +1898,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
           />
 
           <div className={split.splitLayout}>
-            <div className={split.catalogPane}>
+            <div className={split.catalogPane} data-tour="models-provider-list">
               <div className={s.providerGridHeader}>
                 <div className={s.providerGridTitle}>服务商（共 {providerGroupCounts.all} 家）</div>
                 <div className={s.providerGridTools}>
@@ -2083,7 +2083,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
                 />
               </div>
             ) : selectedProvider && (
-              <div className={`${s.providerPresetPanel} ${split.detailSticky}`}>
+              <div className={`${s.providerPresetPanel} ${split.detailSticky}`} data-tour="models-default-picker">
                   <>
                     <div className={`${s.providerPresetHeader} ${split.detailHeader}`}>
                       <div>

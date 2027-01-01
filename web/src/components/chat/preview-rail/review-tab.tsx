@@ -142,7 +142,7 @@ export function ReviewTab({
   const hasShipSurface = hasBranchShip || aheadCount > 0 || Boolean(review.shipInfo.pr);
 
   return (
-    <div className={s.layout} data-testid="preview-rail-review-tab">
+    <div className={s.layout} data-testid="preview-rail-review-tab" data-tour="git-review-panel">
       <div className={s.topBar}>
         <div className={s.scopeGroup} role="tablist" aria-label="改动范围">
           {SCOPE_OPTIONS.map((opt) => {

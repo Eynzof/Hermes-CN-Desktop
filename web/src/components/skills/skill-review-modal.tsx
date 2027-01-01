@@ -411,6 +411,7 @@ export function SkillReviewModal({
           className={s.modal}
           aria-describedby={undefined}
           data-testid="skill-review-modal"
+          data-tour="skills-review-modal"
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
           }}

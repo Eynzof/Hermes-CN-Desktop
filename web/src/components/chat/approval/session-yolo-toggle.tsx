@@ -70,6 +70,7 @@ export function SessionYoloToggle({
       data-active={active ? "true" : undefined}
       data-unsupported={unsupported ? "true" : undefined}
       data-testid="session-yolo-toggle"
+      data-tour="full-permission-toggle"
       disabled={busy || unsupported || disabled}
       aria-pressed={active}
       title={title}

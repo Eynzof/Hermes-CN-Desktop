@@ -81,13 +81,13 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
     createDemoCronImAnalytics(nowMs);
 
   const status: StatusResponse = {
-    version: "1.0.10-demo",
-    release_date: "2026-12-29",
+    version: "1.0.3-cn.19",
+    release_date: "2027-01-01",
     hermes_home: "/demo/.hermes",
     config_path: "/demo/.hermes/config.yaml",
     env_path: "/demo/.hermes/.env",
-    config_version: 10,
-    latest_config_version: 10,
+    config_version: 11,
+    latest_config_version: 11,
     gateway_running: true,
     gateway_pid: 40960,
     gateway_health_url: null,
@@ -95,6 +95,7 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
     gateway_platforms: {
       feishu: { state: "connected", error_code: null, error_message: null, updated_at: nowIso },
       weixin: { state: "connected", error_code: null, error_message: null, updated_at: nowIso },
+      telegram: { state: "connected", error_code: null, error_message: null, updated_at: nowIso },
     },
     gateway_exit_reason: null,
     gateway_channel_notice: null,
@@ -120,12 +121,51 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
     },
     agent: { image_input_mode: "auto", max_turns: 40, reasoning_effort: "medium" },
     memory: {
-      memory_enabled: true,
-      user_profile_enabled: true,
+      provider: "wander_memory_core",
+      memory_enabled: false,
+      user_profile_enabled: false,
       write_approval: true,
       memory_char_limit: 2200,
       user_char_limit: 1375,
     },
+    plugins: {
+      enabled: ["wander_wiki", "kanban", "feishu-bridge", "weixin-bridge", "weekly-digest"],
+    },
+    stt: {
+      enabled: true,
+      provider: "doubao",
+      streaming: true,
+      doubao: { resource_id: "volc.bigasr.sauc.duration" },
+    },
+    tts: {
+      provider: "doubao",
+      speed: 1,
+      doubao: {
+        resource_id: "seed-tts-2.0",
+        speaker: "zh_female_shuangkuaisisi_moon_bigtts",
+      },
+    },
+    voice: {
+      voice_chat_mode: "doubao-live",
+      auto_tts: false,
+      auto_tts_mode: "voice_only",
+      max_recording_seconds: 120,
+      doubao_live: {
+        resource_id: "volc.speech.dialog",
+        speaker: "zh_female_vv_jupiter_bigtts",
+        model: "1.2.1.1",
+      },
+    },
+    platforms: {
+      telegram: {
+        extra: {
+          dm_policy: "allowlist",
+          require_mention: true,
+        },
+      },
+    },
+    computer_use: { no_overlay: true },
+    approvals: { mode: "smart" },
     terminal: { cwd: DEMO_WORKSPACE_ROOT },
     display: { theme: "auto" },
   };
@@ -241,6 +281,37 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
       advanced: false,
       channel_managed: true,
     },
+    TELEGRAM_BOT_TOKEN: {
+      is_set: true,
+      redacted_value: "8041...TgDemo",
+      description: "Telegram Bot Token（演示占位）",
+      url: null,
+      category: "messaging",
+      is_password: true,
+      tools: ["telegram"],
+      advanced: false,
+      channel_managed: true,
+    },
+    VOLCENGINE_VOICE_APP_ID: {
+      is_set: true,
+      redacted_value: "volc...8821",
+      description: "火山引擎豆包语音 App ID（演示占位）",
+      url: null,
+      category: "voice",
+      is_password: false,
+      tools: ["voice", "stt", "tts"],
+      advanced: false,
+    },
+    VOLCENGINE_VOICE_ACCESS_TOKEN: {
+      is_set: true,
+      redacted_value: "demo...tok9",
+      description: "火山引擎豆包语音 Access Token（演示占位）",
+      url: null,
+      category: "voice",
+      is_password: true,
+      tools: ["voice", "stt", "tts"],
+      advanced: false,
+    },
   };
 
   const toolsets: ToolsetInfo[] = [
@@ -248,7 +319,8 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
     { name: "browser", label: "浏览器自动化", description: "本地 Playwright 浏览器操作", enabled: true, configured: true, tools: ["browser_navigate", "browser_snapshot"] },
     { name: "vision", label: "图片理解", description: "识别截图、海报版式与表格", enabled: true, configured: true, tools: ["vision_analyze"] },
     { name: "image_gen", label: "图片生成", description: "生成宣传封面、配图与信息图", enabled: true, configured: true, tools: ["image_generate"] },
-    { name: "memory", label: "内置记忆", description: "自动沉淀项目约定与写作偏好", enabled: true, configured: true, tools: ["memory"] },
+    { name: "computer_use", label: "桌面操控", description: "通过本地 CuaDriver 执行屏幕识别与键鼠操作", enabled: true, configured: true, tools: ["computer_screenshot", "computer_click", "computer_type"] },
+    { name: "memory", label: "记忆系统", description: "个人记忆星图（WanderMemory）与长期偏好沉淀", enabled: true, configured: true, tools: ["memory", "wiki_search"] },
     { name: "terminal", label: "终端与文件", description: "读写工作区文件与运行单测", enabled: true, configured: true, tools: ["read_file", "patch", "terminal"] },
   ];
 
@@ -352,30 +424,56 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
 
   const mcpToolsByServer: Record<string, McpToolInfo[]> = {
     filesystem: [
-      { name: "read_text_file", description: "读取工作区内的文本源码文件" },
-      { name: "list_directory", description: "列出项目目录结构" },
-      { name: "search_files", description: "按模式检索工作区文件" },
+      { name: "read_text_file", description: "读取工作区内的文本源码文件", schema_chars: 720, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "list_directory", description: "列出项目目录结构", schema_chars: 540, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "search_files", description: "按模式检索工作区文件", schema_chars: 680, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "write_file", description: "写入或覆盖工作区指定文件", schema_chars: 860, annotations: { readOnlyHint: false } } as McpToolInfo,
+      { name: "delete_file", description: "删除工作区内的指定文件", schema_chars: 640, annotations: { destructiveHint: true } } as McpToolInfo,
     ],
     github: [
-      { name: "list_pull_requests", description: "查看仓库 PR 列表与检查状态" },
-      { name: "get_issue", description: "读取社区 Issue 详情与评论" },
-      { name: "create_issue_comment", description: "回复社区问题追踪" },
+      { name: "list_pull_requests", description: "查看仓库 PR 列表与检查状态", schema_chars: 940, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "get_issue", description: "读取社区 Issue 详情与评论", schema_chars: 780, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "create_issue_comment", description: "回复社区问题追踪", schema_chars: 880, annotations: { readOnlyHint: false } } as McpToolInfo,
+      { name: "merge_pull_request", description: "合并指定 Pull Request 到目标分支", schema_chars: 920, annotations: { destructiveHint: true } } as McpToolInfo,
     ],
     "feishu-docs": [
-      { name: "read_meeting_doc", description: "读取飞书云文档与例会纪要" },
-      { name: "append_weekly_summary", description: "把周报草稿写入共享多维表或文档" },
+      { name: "read_meeting_doc", description: "读取飞书云文档与例会纪要", schema_chars: 760, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "append_weekly_summary", description: "把周报草稿写入共享多维表或文档", schema_chars: 840, annotations: { readOnlyHint: false } } as McpToolInfo,
     ],
     playwright: [
-      { name: "browser_navigate", description: "打开网页进行界面核验与截图" },
-      { name: "browser_snapshot", description: "提取页面可访问性结构树" },
+      { name: "browser_navigate", description: "打开网页进行界面核验与截图", schema_chars: 820, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "browser_snapshot", description: "提取页面可访问性结构树", schema_chars: 680, annotations: { readOnlyHint: true } } as McpToolInfo,
+      { name: "browser_evaluate", description: "在页面上下文中执行调试脚本", schema_chars: 960, annotations: { destructiveHint: true } } as McpToolInfo,
     ],
   };
 
   const memoryProviders: MemoryProvidersResponse = {
-    active: "openviking",
+    active: "wander_memory_core",
     providers: [
-      { name: "openviking", description: "本地结构化外置记忆服务（演示就绪）", available: true, configured: true, status: "ready", missing: false },
-      { name: "hindsight", description: "时间线回溯外置记忆服务", available: true, configured: false, status: "idle", missing: false },
+      {
+        name: "wander_memory_core",
+        description: "个人记忆星图（WanderMemory）本地长期记忆引擎",
+        available: true,
+        configured: true,
+        status: "ready",
+        missing: false,
+      },
+      {
+        name: "openviking",
+        description: "本地结构化外置记忆服务（演示就绪）",
+        available: true,
+        configured: true,
+        status: "ready",
+        missing: false,
+      },
+      {
+        name: "hindsight",
+        description: "时间线回溯外置记忆服务",
+        available: true,
+        configured: false,
+        status: "idle",
+        missing: false,
+      },
     ],
     builtin_files: { "MEMORY.md": 540, "USER.md": 310 },
     pending_count: 2,

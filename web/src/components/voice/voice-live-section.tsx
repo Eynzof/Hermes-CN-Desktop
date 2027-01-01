@@ -86,7 +86,7 @@ export function VoiceLiveSection({
   const isClearing = Boolean(clearingEnvKey);
 
   return (
-    <section className={s.card} id="voice-sec-live">
+    <section className={s.card} id="voice-sec-live" data-tour="voice-doubao-live">
       <div className={s.cardHead}>
         <div>
           <div className={s.cardTitle}>

@@ -85,7 +85,7 @@ export function GroupsRoute() {
       title="新建协作群聊"
       sub="选一套场景班底或自由组建，建群后可直接发起首轮讨论"
     >
-      <div className={s.launcher} data-testid="groups-launcher-page">
+      <div className={s.launcher} data-testid="groups-launcher-page" data-tour="groups-workspace">
         <div className={s.introRow}>
           <div className={s.introText}>
             <h2 className={s.introTitle}>从模板快速组建多智能体群聊</h2>

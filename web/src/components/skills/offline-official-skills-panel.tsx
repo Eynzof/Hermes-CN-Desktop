@@ -212,7 +212,7 @@ export function OfflineOfficialSkillsPanel({
   const visibleFeedback = feedbackByProfile.get(targetProfile) ?? null;
 
   return (
-    <section className={s.page} aria-label="官方技能库">
+    <section className={s.page} aria-label="官方技能库" data-tour="skills-official-hub">
       <header className={s.hero}>
         <div className={s.heroText}>
           <h1 className={s.heroTitle}>官方技能库</h1>

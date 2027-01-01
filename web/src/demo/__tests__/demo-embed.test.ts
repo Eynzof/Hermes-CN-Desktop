@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetDemoFlagForTests, isDemoEmbedMode, registerDemoNavigate } from "../flag";
-import { applyDemoEmbedTheme, installDemoEmbedBridge } from "../embed-bridge";
+import { applyDemoEmbedTheme, installDemoEmbedBridge, SCENE_ROUTES } from "../embed-bridge";
 import {
   handleDemoConfigSet,
   handleDemoProviderModels,
@@ -52,10 +52,57 @@ describe("demo web-embed helpers", () => {
       window.dispatchEvent(
         new MessageEvent("message", {
           origin: window.location.origin,
+          data: { type: "hermes-demo:scene", scene: "knowledge" },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          data: { type: "hermes-demo:scene", scene: "voice" },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          data: { type: "hermes-demo:scene", scene: "health" },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
           data: { type: "hermes-demo:navigate", path: "kanban" },
         }),
       );
-      expect(navigated).toEqual(["/im/feishu", "/memory", "/kanban"]);
+      expect(navigated).toEqual([
+        "/im/feishu",
+        "/memory",
+        "/knowledge",
+        "/voice",
+        "/health",
+        "/kanban",
+      ]);
+
+      expect(SCENE_ROUTES).toMatchObject({
+        dev: "/tasks/demo-dev-feature",
+        office: "/tasks/demo-office-meeting",
+        visual: "/tasks/demo-visual-cover",
+        im: "/im/feishu",
+        messaging: "/im/feishu",
+        agents: "/agents",
+        groups: "/groups/demo-room-launch",
+        kanban: "/kanban",
+        models: "/models",
+        memory: "/memory",
+        capabilities: "/capabilities",
+        knowledge: "/knowledge",
+        voice: "/voice",
+        health: "/health",
+        mcp: "/mcp",
+        skills: "/skills",
+        "computer-use": "/computer-use",
+        cron: "/cron",
+        artifacts: "/artifacts",
+      });
 
       applyDemoEmbedTheme("dark");
       expect(document.documentElement.getAttribute("data-theme")).toBe("dark-modern");

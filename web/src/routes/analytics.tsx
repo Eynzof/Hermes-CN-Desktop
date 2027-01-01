@@ -565,7 +565,7 @@ export function AnalyticsRoute() {
         />
       )}
     >
-      <div className={s.page}>
+      <div className={s.page} data-tour="analytics-overview">
         <ContentActionStrip
           className={s.actionStrip}
           lead={

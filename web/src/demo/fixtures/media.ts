@@ -15,7 +15,7 @@ export const DEMO_LAUNCH_COVER_DATA_URL = `data:image/png;base64,${DEMO_LAUNCH_C
 
 export const DEMO_MEDIA_FILES: Record<string, string> = {
   "/demo/media/poster-draft-ref.png": DEMO_REF_POSTER_DATA_URL,
-  "/demo/media/launch-cover-v1010.png": DEMO_LAUNCH_COVER_DATA_URL,
+  "/demo/media/launch-cover-v111.png": DEMO_LAUNCH_COVER_DATA_URL,
 };
 
 export const DEMO_BRAND_SPEC_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 400" width="720" height="400">

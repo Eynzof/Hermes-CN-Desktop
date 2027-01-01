@@ -462,6 +462,7 @@ export function SkillsRoute() {
 
       <PageTabs
         aria-label="技能页面"
+        data-tour="skills-tabs"
         items={[
           { value: "builtin", label: "内置技能", icon: <NavArtifactsIcon />, count: builtin.length },
           { value: "official", label: "官方技能库", icon: <DocBundleIcon /> },

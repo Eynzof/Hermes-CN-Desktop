@@ -168,7 +168,7 @@ export function WikiGraphHud({
         className={drawerOpen ? "wk-graph-toolbar wk-graph-toolbar--shifted" : "wk-graph-toolbar"}
         data-testid="graph-toolbar"
       >
-        <div className="wk-graph-search-wrap" ref={searchWrapRef}>
+        <div className="wk-graph-search-wrap" data-tour="knowledge-search" ref={searchWrapRef}>
           <input
             ref={searchInputRef}
             type="search"

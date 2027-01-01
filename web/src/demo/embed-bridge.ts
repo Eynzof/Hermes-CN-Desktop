@@ -25,9 +25,17 @@ export type DemoEmbedSceneId =
   | "kanban"
   | "models"
   | "memory"
-  | "capabilities";
+  | "capabilities"
+  | "knowledge"
+  | "voice"
+  | "health"
+  | "mcp"
+  | "skills"
+  | "computer-use"
+  | "cron"
+  | "artifacts";
 
-const SCENE_ROUTES: Readonly<Record<DemoEmbedSceneId, string>> = {
+export const SCENE_ROUTES: Readonly<Record<DemoEmbedSceneId, string>> = {
   dev: "/tasks/demo-dev-feature",
   office: "/tasks/demo-office-meeting",
   visual: "/tasks/demo-visual-cover",
@@ -39,6 +47,14 @@ const SCENE_ROUTES: Readonly<Record<DemoEmbedSceneId, string>> = {
   models: "/models",
   memory: "/memory",
   capabilities: "/capabilities",
+  knowledge: "/knowledge",
+  voice: "/voice",
+  health: "/health",
+  mcp: "/mcp",
+  skills: "/skills",
+  "computer-use": "/computer-use",
+  cron: "/cron",
+  artifacts: "/artifacts",
 };
 
 let installedCleanup: (() => void) | null = null;

@@ -416,6 +416,7 @@ export function FallbackChainPanel({
     <section
       className={s.panel}
       data-testid="fallback-chain-section"
+      data-tour="models-fallback-chain"
       aria-label="回退模型链"
     >
       <div className={s.header}>

@@ -163,7 +163,7 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
           </section>
         ) : null}
 
-        <div className={s.workspaceFrame}>
+        <div className={s.workspaceFrame} data-tour="knowledge-star-map">
           <WikiWorkspacePanel
             key={profile}
             adapter={adapter}

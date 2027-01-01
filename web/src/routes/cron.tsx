@@ -551,7 +551,7 @@ export function CronRoute() {
       title="定时任务"
       sub={jobsQuery.isError ? "加载定时任务失败" : `${jobs.length} 个任务 · ${activeCount} 个已启用${errorCount ? ` · ${errorCount} 个出错` : ""}`}
     >
-      <div className={s.toolbar}>
+      <div className={s.toolbar} data-tour="cron-job-list">
         <div className={s.toolbarLeft}>
           <SegmentedControl
             ariaLabel="按状态筛选"

@@ -507,7 +507,7 @@ export function WebappAccessSection({ pollDelayMs = VERIFY_POLL_INTERVAL_MS }: W
       ));
 
   return (
-    <div className={s.stack}>
+    <div className={s.stack} data-tour="connection-lan-access">
       {notice && notice.scope !== "form" && (
         <div ref={noticeRef}>
           <Alert tone={notice.tone} size="sm">

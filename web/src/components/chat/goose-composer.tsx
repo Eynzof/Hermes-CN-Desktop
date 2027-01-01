@@ -1855,6 +1855,7 @@ export function GooseComposer({
                 className={s.sessionWorkspace}
                 type="button"
                 data-editable="true"
+                data-tour="chat-workspace-bar"
                 data-missing={sessionWorkspaceMissing ? "true" : undefined}
                 onClick={() => void pickSessionWorkspace()}
                 disabled={disabled || workspaceChanging}
@@ -1876,7 +1877,7 @@ export function GooseComposer({
                 ) : <span>未设置工作区</span>}
               </button>
             ) : sessionWorkspacePath !== undefined ? (
-              <span className={s.sessionWorkspace} title={workspacePath ? `${workspacePath} · 这个对话的工作区` : "这个对话没有设置工作区"}>
+              <span className={s.sessionWorkspace} data-tour="chat-workspace-bar" title={workspacePath ? `${workspacePath} · 这个对话的工作区` : "这个对话没有设置工作区"}>
                 <DocFolderIcon className={s.toolIcon} aria-hidden="true" />
                 {workspacePath ? (
                   <>

@@ -132,6 +132,7 @@ export function WikiObservatoryBar({
           type="button"
           role="tab"
           className="wk-tab"
+          data-tour="knowledge-conflict-tab"
           aria-selected={view === "clarify"}
           data-active={view === "clarify" ? "true" : undefined}
           onClick={() => onChangeView("clarify")}

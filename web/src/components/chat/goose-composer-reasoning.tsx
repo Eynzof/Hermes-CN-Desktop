@@ -166,6 +166,7 @@ export function ComposerModelButton({
       className={className}
       type="button"
       data-role="model-picker"
+      data-tour="chat-model-picker"
       onClick={onToggle}
       disabled={disabled}
       data-active={modelOpen ? "true" : undefined}

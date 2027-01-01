@@ -1,15 +1,16 @@
 import type {
   CodingAgentsCheckResult,
-  EnvironmentCheckResult,
-  ImOnboardingApplyResult,
-  ImOnboardingStateInput,
-  ImOnboardingStateResult,
   LocalSubscriptionPresenceResult,
-  RuntimeInfo,
   YoloModeStatus,
 } from "@hermes/protocol";
 import { sha256Digest } from "@/lib/sha256-fallback";
 import type { BackgroundServiceSnapshot } from "@/lib/runtime-background";
+import type { NetworkProxyBridge } from "@/lib/tauri-bridge";
+import {
+  applyDemoImOnboarding,
+  buildDemoImState,
+  createDemoV111BridgeHelpers,
+} from "./desktop-bridge-v111";
 import { emitDemoNotice } from "./flag";
 import { DEMO_WORKSPACE_ROOT } from "./fixtures/media";
 import type { DemoStore } from "./store";
@@ -32,48 +33,13 @@ function notifyReadOnly(detail?: string): void {
   });
 }
 
-function buildImState(store: DemoStore, input: ImOnboardingStateInput): ImOnboardingStateResult {
-  const platform = input.platform;
-  const info = store.messagingPlatforms.find((p) => p.id === platform);
-  const configured: ImOnboardingStateResult["configured"] = {};
-  for (const envVar of info?.env_vars ?? []) {
-    configured[envVar.key] = {
-      isSet: Boolean(envVar.is_set),
-      redactedValue: envVar.redacted_value ?? null,
-    };
-  }
-  if (platform === "feishu") {
-    configured.FEISHU_ALLOW_ALL_USERS = {
-      isSet: store.imFeishuAllowAllUsers,
-      value: store.imFeishuAllowAllUsers ? "true" : "false",
-      redactedValue: store.imFeishuAllowAllUsers ? "true" : "false",
-    };
-    configured.FEISHU_ALLOWED_USERS = {
-      isSet: store.imFeishuAllowedUsers.trim().length > 0,
-      value: store.imFeishuAllowedUsers || undefined,
-      redactedValue: store.imFeishuAllowedUsers.trim() || null,
-    };
-  }
-  return {
-    platform,
-    currentProfile: store.activeProfile,
-    hermesHome: "/demo/.hermes",
-    envPath: "/demo/.hermes/.env",
-    configured,
-    feishuGroupPolicy: platform === "feishu" ? store.imFeishuGroupPolicy : null,
-    dingtalkOpenToAll: false,
-    openToAll: false,
-    wecomGroupPolicy: "pairing",
-    qqGroupPolicy: "pairing",
-  };
-}
-
 export function createDemoDesktopBridge(
   store: DemoStore,
   realBridge?: DesktopBridge,
-): DesktopBridge {
+): DesktopBridge & NetworkProxyBridge {
   const passZoom = realBridge?.setUiZoom?.bind(realBridge);
   const nowIso = new Date(store.createdAtMs).toISOString();
+  const v111Helpers = createDemoV111BridgeHelpers(store, nowIso, notifyReadOnly);
 
   return {
     windowType: realBridge?.windowType ?? "tauri",
@@ -87,8 +53,6 @@ export function createDemoDesktopBridge(
     externalRequest: async () => {
       throw new Error("演示模式已拦截外部网络请求");
     },
-    // Artifact preview sandbox: returning undefined/rejecting or omitting causes
-    // PageRenderer to use pure-memory `<iframe srcDoc>` with live theme sync.
     artifactSandboxInfo: undefined,
     externalMemory: undefined,
     mcpDiscovery: undefined,
@@ -143,7 +107,7 @@ export function createDemoDesktopBridge(
       return { success: true };
     },
 
-    // Soul version/preset store (H238)
+    // Soul version/preset store
     soulStoreRead: async ({ profile, name }) =>
       store.soulStoreFiles.get(`${profile}/${name}`) ?? null,
     soulStoreWrite: async ({ profile, name, content }) => {
@@ -159,10 +123,10 @@ export function createDemoDesktopBridge(
     managedGatewayStatus: async () => ({ phase: "running" }),
     startManagedGateway: async () => ({ handled: true }),
 
-    // IM onboarding preview
-    imOnboardingState: async (input) => buildImState(store, input),
+    // Six-platform IM onboarding preview
+    imOnboardingState: async (input) => buildDemoImState(store, input),
     imOnboardingBegin: async (input) => {
-      notifyReadOnly("演示模式不会扫码绑定真实消息账号，退出演示后即可连接飞书或微信。");
+      notifyReadOnly("演示模式不会扫码绑定真实消息账号，退出演示后即可连接真实通道。");
       return {
         flowId: "demo-readonly",
         platform: input.platform,
@@ -180,48 +144,7 @@ export function createDemoDesktopBridge(
       expiresAtMs: Date.now(),
       message: "演示模式不执行真实轮询。",
     }),
-    imOnboardingApply: async (input) => {
-      const settings = input.settings ?? {};
-      const written: ImOnboardingApplyResult["written"] = {};
-      if (input.platform === "feishu") {
-        if (typeof settings.FEISHU_ALLOW_ALL_USERS === "string") {
-          store.imFeishuAllowAllUsers = settings.FEISHU_ALLOW_ALL_USERS.trim().toLowerCase() === "true";
-          written.FEISHU_ALLOW_ALL_USERS = {
-            isSet: store.imFeishuAllowAllUsers,
-            value: store.imFeishuAllowAllUsers ? "true" : "false",
-            redactedValue: store.imFeishuAllowAllUsers ? "true" : "false",
-          };
-        }
-        if (typeof settings.FEISHU_ALLOWED_USERS === "string") {
-          store.imFeishuAllowedUsers = settings.FEISHU_ALLOWED_USERS.trim();
-          written.FEISHU_ALLOWED_USERS = {
-            isSet: store.imFeishuAllowedUsers.length > 0,
-            value: store.imFeishuAllowedUsers || undefined,
-            redactedValue: store.imFeishuAllowedUsers || null,
-          };
-        }
-        if (typeof settings.FEISHU_GROUP_POLICY === "string" && settings.FEISHU_GROUP_POLICY.trim()) {
-          store.imFeishuGroupPolicy = settings.FEISHU_GROUP_POLICY.trim();
-          written.FEISHU_GROUP_POLICY = {
-            isSet: true,
-            value: store.imFeishuGroupPolicy,
-            redactedValue: store.imFeishuGroupPolicy,
-          };
-        }
-      }
-      return {
-        ok: true,
-        platform: input.platform,
-        currentProfile: store.activeProfile,
-        envPath: "/demo/.hermes/.env",
-        written,
-        restart: {
-          requested: Boolean(input.restartGateway),
-          ok: true,
-          message: "演示网关已模拟重启，飞书访问策略与群聊开关已在沙箱中生效。",
-        },
-      };
-    },
+    imOnboardingApply: async (input) => applyDemoImOnboarding(store, input),
 
     // Media & virtual workspace files
     readAttachmentDataUrl: async (path: string) => {
@@ -294,7 +217,7 @@ export function createDemoDesktopBridge(
         },
         commitContext: async () => ({
           diff: Object.values(store.gitDiffs).join("\n"),
-          recent: "d904fb46 feat(desktop): H241 navigation IA overhaul",
+          recent: "d904fb46 feat(desktop): navigation & demo overhaul",
         }),
         push: async () => {
           notifyReadOnly("演示模式不会推送代码到远程仓库。");
@@ -359,7 +282,10 @@ export function createDemoDesktopBridge(
     },
     onTerminalOutput: () => () => undefined,
 
-    // Silent OS notifications & green system snapshots
+    // Connection, Global Proxy, Computer Use, Environment & Runtime snapshots
+    ...v111Helpers,
+
+    // Silent OS notifications & system controls
     desktopNotify: async () => ({
       delivered: false,
       focused: true,
@@ -379,25 +305,16 @@ export function createDemoDesktopBridge(
         error: "演示模式只读预览",
       };
     },
-    environmentCheck: async (): Promise<EnvironmentCheckResult> => ({
-      platform: "macos",
-      checks: [],
-      ok: true,
-    } as unknown as EnvironmentCheckResult),
     codingAgentsCheck: async (): Promise<CodingAgentsCheckResult> => ({
+      generatedAtMs: Date.now(),
+      platform: "macos",
       agents: [],
-    } as unknown as CodingAgentsCheckResult),
+    }),
     localSubscriptionsDiscover: async (): Promise<LocalSubscriptionPresenceResult> => ({
-      providers: [],
-    } as unknown as LocalSubscriptionPresenceResult),
-    getRuntimeInfo: async (): Promise<RuntimeInfo> => ({
-      installed: true,
-      running: true,
-      runtimeVersion: "1.0.10-demo",
-      kernelVersion: "1.0.10-demo",
-      hermesHome: "/demo/.hermes",
-      installedAt: nowIso,
-    } as unknown as RuntimeInfo),
+      generatedAtMs: Date.now(),
+      managedLocalMode: true,
+      tools: [],
+    }),
     backgroundStatus: async (): Promise<BackgroundServiceSnapshot> => ({
       settings: {
         closeBehavior: "keep-background",
@@ -414,7 +331,7 @@ export function createDemoDesktopBridge(
         apiBaseUrl: "http://127.0.0.1:9120",
         port: 9120,
         pid: 40960,
-        kernelVersion: "1.0.10-demo",
+        kernelVersion: "1.0.3-cn.19",
         autoRestartCount: 0,
         supervisorPaused: false,
         lastError: null,
@@ -428,6 +345,7 @@ export function createDemoDesktopBridge(
         platforms: [
           { id: "feishu", state: "connected", errorCode: null, errorMessage: null },
           { id: "weixin", state: "connected", errorCode: null, errorMessage: null },
+          { id: "telegram", state: "connected", errorCode: null, errorMessage: null },
         ],
         activeSessions: store.sessions.size,
         activeAgents: 3,
@@ -508,7 +426,6 @@ export function createDemoDesktopBridge(
       guideState: "completed",
     } as never),
 
-    // Safe visual zoom pass-through
     ...(passZoom ? { setUiZoom: passZoom } : {}),
   };
 }

@@ -220,6 +220,7 @@ export function DoubaoConfigDrawer({
           <button
             type="button"
             className={s.btn}
+            data-tour="voice-probe-action"
             disabled={busy || probing}
             onClick={() => {
               onToggleExpanded(true);
@@ -553,6 +554,7 @@ export function DoubaoConfigDrawer({
         <button
           type="button"
           className={s.btnPrimary}
+          data-tour="voice-probe-action"
           disabled={busy || probing}
           onClick={onTestConnection}
         >

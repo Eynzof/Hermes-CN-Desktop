@@ -223,7 +223,7 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
     gateway.close();
   });
 
-  it("enforces Enzo's 4 real-world scenarios, offline zero-CDN artifacts, and strict honesty on video generation", async () => {
+  it("enforces 4 real-world scenarios, offline zero-CDN artifacts, and strict honesty on video generation", async () => {
     const { store, transport } = setupSandbox();
 
     // Scenario 1: Hermes CN Desktop feature iteration + HTML v1/v2 preview + Git diff
@@ -260,15 +260,16 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
 
     // Artifact binary image file resolves cleanly via fetchMediaDataUrl using real entry_file
     const posterUrl = await transport.fetchMediaDataUrl(
-      "/api/artifacts/launch-cover-poster/versions/1/files/launch-cover-v1010.png",
+      "/api/artifacts/launch-cover-poster/versions/1/files/launch-cover-v111.png",
     );
     expect(posterUrl.startsWith("data:image/png;base64,")).toBe(true);
 
     // P1-4: Dashboard plugins hub, catalog, auto-update & rescan match exact @hermes/protocol plugins-api Zod schemas
     const hub = PluginsHubResponse.parse(await transport.fetchJSON("/api/dashboard/plugins/hub"));
-    expect(hub.plugins.length).toBeGreaterThanOrEqual(4);
+    expect(hub.plugins.length).toBeGreaterThanOrEqual(5);
     expect(hub.orphan_dashboard_plugins).toEqual([]);
-    expect(hub.providers?.memory_provider).toBe("openviking");
+    expect(hub.providers?.memory_provider).toBe("wander_memory_core");
+    expect(hub.plugins.some((p) => p.name === "wander_wiki" && p.runtime_status === "enabled")).toBe(true);
     const kanbanPlugin = hub.plugins.find((p) => p.name === "kanban");
     expect(kanbanPlugin).toMatchObject({
       name: "kanban",
@@ -299,7 +300,7 @@ describe("Demo fixtures @hermes/protocol contracts & 4 real-world scenarios", ()
     const rescan = PluginsRescanResponse.parse(
       await transport.fetchJSON("/api/dashboard/plugins/rescan"),
     );
-    expect(rescan).toMatchObject({ ok: true, count: 4 });
+    expect(rescan).toMatchObject({ ok: true, count: 5 });
 
     // Scenario 3: Vision + Image Gen use safe PNG data URLs & honestly disclose no video generation
     expect(safeImageSrc(DEMO_REF_POSTER_DATA_URL)).toBe(DEMO_REF_POSTER_DATA_URL);
