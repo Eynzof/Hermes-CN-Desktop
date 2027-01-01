@@ -35,7 +35,7 @@ import { ShortcutCheatsheetDialog } from "./shortcut-cheatsheet-dialog";
 import { UnifiedPreviewModal } from "@/features/preview";
 import {
   WorkbenchBannerSlots,
-  isStandaloneKnowledgeRailOnly,
+  isWorkbenchRailOnlyRoute,
 } from "./workbench-extension-slots";
 import { ShellFloatingToolbar } from "./shell-floating-toolbar";
 import { ShellToolbarSlotProvider } from "./shell-toolbar-slot-context";
@@ -74,7 +74,7 @@ function AppShellLayout({ children }: AppShellProps) {
   const activeTab = useActiveTopTab();
   const extensions = useWorkbenchExtensions();
   const activeProfile = useActiveProfileName();
-  const railOnly = isStandaloneKnowledgeRailOnly(location.pathname, activeTab, extensions);
+  const railOnly = isWorkbenchRailOnlyRoute(location.pathname, activeTab, extensions);
   const [toolbarWidth, setToolbarWidth] = useState<number>(248);
   const isMobileViewport = useAtomValue(isMobileViewportAtom);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useAtom(mobileDrawerOpenAtom);

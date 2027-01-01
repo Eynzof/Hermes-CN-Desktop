@@ -314,6 +314,28 @@ export function isStandaloneKnowledgeRailOnly(
   return resolveMatchingSidebarPane(extensions, pathname) === null;
 }
 
+/**
+ * Returns true when a route uses the full-width `rail-only` shell layout
+ * (Rail 1 locked at 72px, Rail 2 docked pane hidden):
+ * - standalone `/knowledge` (when no extension claims its route or sidebar pane)
+ * - `/kanban` and `/kanban/*` (under the workbench tab or null, with no extension sidebar pane;
+ *   `"kanban"` is also reserved in `RESERVED_COMMUNITY_ROUTE_PREFIXES` so built-in Kanban cannot
+ *   be hijacked by extension sidebar panes)
+ */
+export function isWorkbenchRailOnlyRoute(
+  pathname: string,
+  activeTab: string | null,
+  extensions: readonly WorkbenchExtension[],
+): boolean {
+  if (isStandaloneKnowledgeRailOnly(pathname, activeTab, extensions)) {
+    return true;
+  }
+  const isKanbanPath = pathname === "/kanban" || pathname.startsWith("/kanban/");
+  if (!isKanbanPath) return false;
+  if (activeTab !== null && activeTab !== "workbench") return false;
+  return resolveMatchingSidebarPane(extensions, pathname) === null;
+}
+
 export function WorkbenchExtensionSidebarPane({
   paneKey,
   pane,

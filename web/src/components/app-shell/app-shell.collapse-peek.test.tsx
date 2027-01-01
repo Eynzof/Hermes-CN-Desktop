@@ -321,6 +321,81 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
     expect(screen.getByTestId("sidebar-resize-handle")).toBeTruthy();
   });
 
+  it("uses full-width rail-only layout on /kanban and /kanban/* while keeping regular dual-rail routes unchanged", () => {
+    const store = createStore();
+    for (const route of ["/kanban", "/kanban/board-1"]) {
+      cleanup();
+      render(
+        <JotaiProvider store={store}>
+          <MemoryRouter initialEntries={[route]}>
+            <AppShell>
+              <div data-testid="main-content">KANBAN</div>
+            </AppShell>
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+
+      const shell = screen.getByTestId("app-shell");
+      expect(shell.getAttribute("data-sidebar-rail-only")).toBe("true");
+      expect(shell.style.getPropertyValue("--h-workbench-sidebar-w")).toBe(
+        `${WORKBENCH_RAIL_WIDTH}px`,
+      );
+      expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe("0px");
+      expect(document.getElementById("app-sidebar")?.getAttribute("data-sidebar-mode")).toBe(
+        "rail-only",
+      );
+      expect(screen.queryByTestId("sidebar-resize-handle")).toBeNull();
+    }
+
+    // Reserved /kanban path cannot be hijacked by extension sidebarPanes, so it stays rail-only
+    cleanup();
+    registerWorkbenchExtension({
+      id: "ext-kanban-pane-attempt",
+      sidebarPanes: [
+        {
+          id: "kanban-pane",
+          matchPath: (p) => p === "/kanban" || p.startsWith("/kanban/"),
+          render: () => <div>ext kanban pane</div>,
+        },
+      ],
+    });
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/kanban"]}>
+          <AppShell>
+            <div data-testid="main-content">KANBAN</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+    expect(screen.getByTestId("app-shell").getAttribute("data-sidebar-rail-only")).toBe("true");
+    expect(screen.queryByTestId("sidebar-resize-handle")).toBeNull();
+    __resetWorkbenchExtensionsForTests();
+
+    // Non-kanban-segment paths and regular dual-rail routes remain dual-rail
+    for (const route of ["/", "/artifacts", "/capabilities", "/agents", "/groups", "/kanban-other"]) {
+      cleanup();
+      render(
+        <JotaiProvider store={store}>
+          <MemoryRouter initialEntries={[route]}>
+            <AppShell>
+              <div data-testid="main-content">PAGE</div>
+            </AppShell>
+          </MemoryRouter>
+        </JotaiProvider>,
+      );
+      const shell = screen.getByTestId("app-shell");
+      expect(shell.getAttribute("data-sidebar-rail-only")).toBeNull();
+      expect(shell.style.getPropertyValue("--h-workbench-pane-w")).toBe(
+        `${DEFAULT_WORKBENCH_PANE_WIDTH}px`,
+      );
+      expect(shell.style.getPropertyValue("--h-workbench-sidebar-w")).toBe(
+        `${WORKBENCH_RAIL_WIDTH + DEFAULT_WORKBENCH_PANE_WIDTH}px`,
+      );
+      expect(screen.getByTestId("sidebar-resize-handle")).toBeTruthy();
+    }
+  });
+
   it("P1-5: reserves macOS Tauri traffic-light clearance for collapsed sidebar and keeps rail-only /knowledge locked at 72px with no left seam", () => {
     const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "app-shell.module.css");
     const css = fs.readFileSync(cssPath, "utf8");

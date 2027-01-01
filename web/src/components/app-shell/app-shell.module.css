@@ -256,7 +256,7 @@
   box-sizing: border-box;
 }
 
-/* Standalone /knowledge rail-only mode: keep Rail 1 locked at its 72px origin
+/* Standalone rail-only mode (/knowledge, /kanban): keep Rail 1 locked at its 72px origin
    (zero horizontal shift on route switches) and omit the left seam line so
    the rail surface transitions cleanly into the full-width canvas top-to-bottom. */
 .shell[data-sidebar-rail-only="true"] .mainSlot {

@@ -377,6 +377,90 @@ describe("AppSidebar platform top-left layout (macOS Overlay vs Windows Proposal
     expect(screen.getByTestId("shell-brand-header")).toBeTruthy();
   });
 
+  it("hides dockedPane and brand header in rail-only mode on /kanban and /kanban/*, highlights 看板 exclusively, and restores dual-rail on navigation", () => {
+    setPlatformEnv({
+      platform: "tauri",
+      navigatorPlatform: "MacIntel",
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    });
+
+    for (const route of ["/kanban", "/kanban/board-1"]) {
+      cleanup();
+      renderSidebar("idle", {}, route);
+      expect(screen.getByTestId("workbench-rail-nav")).toBeTruthy();
+      expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBe("true");
+      expect(screen.getByTestId("shell-sidebar-top-strip").getAttribute("data-rail-only")).toBe("true");
+      expect(screen.queryByTestId("shell-brand-header")).toBeNull();
+      expect(screen.queryByTestId("shell-docked-pane")).toBeNull();
+      expect(screen.queryByTestId("mock-workbench-sidebar")).toBeNull();
+
+      const kanbanBtn = screen.getByRole("button", { name: "看板" });
+      expect(kanbanBtn.getAttribute("data-active")).toBe("true");
+      expect(kanbanBtn.getAttribute("aria-current")).toBe("page");
+      expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBeNull();
+      expect(screen.getByRole("button", { name: "记忆星图" }).getAttribute("data-active")).toBeNull();
+    }
+
+    // Navigating / -> /kanban -> / -> /agents -> /kanban keeps highlights and rail-only state clean
+    cleanup();
+    renderSidebar("idle", {}, "/");
+    expect(screen.getByTestId("shell-docked-pane")).toBeTruthy();
+    expect(screen.getByTestId("shell-brand-header")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "看板" }));
+    expect(screen.getByTestId("location").textContent).toBe("/kanban");
+    expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBe("true");
+    expect(screen.queryByTestId("shell-docked-pane")).toBeNull();
+    expect(screen.getByRole("button", { name: "看板" }).getAttribute("aria-current")).toBe("page");
+
+    fireEvent.click(screen.getByRole("button", { name: "对话" }));
+    expect(screen.getByTestId("location").textContent).toBe("/");
+    expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBeNull();
+    expect(screen.getByTestId("shell-docked-pane")).toBeTruthy();
+    expect(screen.getByTestId("shell-brand-header")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "对话" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "看板" }).getAttribute("data-active")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "智能体" }));
+    expect(screen.getByTestId("location").textContent).toBe("/agents");
+    expect(screen.getByTestId("shell-docked-pane")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "看板" }));
+    expect(screen.getByTestId("location").textContent).toBe("/kanban");
+    expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBe("true");
+    expect(screen.queryByTestId("shell-docked-pane")).toBeNull();
+    expect(screen.getByRole("button", { name: "看板" }).getAttribute("data-active")).toBe("true");
+    expect(screen.getByRole("button", { name: "智能体" }).getAttribute("data-active")).toBeNull();
+
+    // Regular dual-rail routes remain unchanged
+    for (const route of ["/artifacts", "/capabilities", "/groups"]) {
+      cleanup();
+      renderSidebar("idle", {}, route);
+      expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBeNull();
+      expect(screen.getByTestId("shell-docked-pane")).toBeTruthy();
+      expect(screen.getByTestId("shell-brand-header")).toBeTruthy();
+    }
+
+    // Extension sidebarPane attempting to match reserved /kanban cannot override rail-only mode
+    cleanup();
+    registerWorkbenchExtension({
+      id: "kanban-pane-override-attempt",
+      sidebarPanes: [
+        {
+          id: "kb-pane",
+          matchPath: (p) => p === "/kanban" || p.startsWith("/kanban/"),
+          render: () => <div data-testid="ext-kanban-sidebar">ext</div>,
+        },
+      ],
+    });
+    renderSidebar("idle", {}, "/kanban");
+    expect(screen.getByTestId("shell-sidebar-body").getAttribute("data-rail-only")).toBe("true");
+    expect(screen.queryByTestId("shell-docked-pane")).toBeNull();
+    expect(screen.queryByTestId("ext-kanban-sidebar")).toBeNull();
+  });
+
   it("keeps 智能体 active when navigating to /tasks/:id with railView=agents state", () => {
     mocks.updateState = {
       ...INITIAL_UPDATE_STATE,

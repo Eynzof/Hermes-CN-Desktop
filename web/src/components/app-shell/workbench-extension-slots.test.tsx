@@ -56,6 +56,8 @@ import {
   WorkbenchBannerSlots,
   WorkbenchKnowledgeRailSlot,
   WorkbenchStartupGates,
+  isStandaloneKnowledgeRailOnly,
+  isWorkbenchRailOnlyRoute,
   useHasActiveKnowledgeRailSlot,
   useIsWorkbenchExtensionActive,
 } from "./workbench-extension-slots";
@@ -527,5 +529,43 @@ describe("workbench-extension-slots", () => {
     expect(knowledgeBtn.getAttribute("data-rail-extension")).toBe("knowledge");
     expect(knowledgeBtn.getAttribute("data-active")).toBe("true");
     expect(chatsBtn.getAttribute("data-active")).toBeNull();
+  });
+
+  it("evaluates isWorkbenchRailOnlyRoute for /knowledge and /kanban while preserving isStandaloneKnowledgeRailOnly", () => {
+    expect(isStandaloneKnowledgeRailOnly("/knowledge", null, [])).toBe(true);
+    expect(isStandaloneKnowledgeRailOnly("/knowledge/doc-1", null, [])).toBe(true);
+    expect(isStandaloneKnowledgeRailOnly("/knowledge", "workbench", [])).toBe(false);
+    expect(isStandaloneKnowledgeRailOnly("/kanban", "workbench", [])).toBe(false);
+    expect(isStandaloneKnowledgeRailOnly("/kanban", null, [])).toBe(false);
+
+    expect(isWorkbenchRailOnlyRoute("/knowledge", null, [])).toBe(true);
+    expect(isWorkbenchRailOnlyRoute("/knowledge/doc-1", null, [])).toBe(true);
+    expect(isWorkbenchRailOnlyRoute("/knowledge", "workbench", [])).toBe(false);
+    expect(isWorkbenchRailOnlyRoute("/kanban", "workbench", [])).toBe(true);
+    expect(isWorkbenchRailOnlyRoute("/kanban/", "workbench", [])).toBe(true);
+    expect(isWorkbenchRailOnlyRoute("/kanban/board-1", "workbench", [])).toBe(true);
+    expect(isWorkbenchRailOnlyRoute("/kanban", null, [])).toBe(true);
+    expect(isWorkbenchRailOnlyRoute("/kanban", "skills", [])).toBe(false);
+    expect(isWorkbenchRailOnlyRoute("/kanban", "advanced", [])).toBe(false);
+    expect(isWorkbenchRailOnlyRoute("/kanban-other", "workbench", [])).toBe(false);
+
+    for (const p of ["/", "/artifacts", "/capabilities", "/agents", "/groups"]) {
+      expect(isWorkbenchRailOnlyRoute(p, "workbench", [])).toBe(false);
+      expect(isWorkbenchRailOnlyRoute(p, null, [])).toBe(false);
+    }
+
+    const kbExt = [
+      {
+        id: "ext-kb",
+        sidebarPanes: [
+          {
+            id: "kb-pane",
+            matchPath: (p: string) => p === "/knowledge" || p.startsWith("/knowledge/"),
+            render: () => null,
+          },
+        ],
+      },
+    ];
+    expect(isWorkbenchRailOnlyRoute("/knowledge", null, kbExt)).toBe(false);
   });
 });
