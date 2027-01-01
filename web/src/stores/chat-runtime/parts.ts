@@ -10,6 +10,7 @@ import type { ChatNoticeAction } from "@/components/chat/chat-types";
 import { dedupeImageParts, imagePartFromSource } from "@/lib/message-images";
 import { presentError } from "@/lib/error-presentation";
 import { localizeProviderWaitNotice, normalizeReasoningText } from "@/lib/reasoning-filter";
+import { normalizeReasoningEffortDisplay, reasoningEffortShortLabel } from "@/lib/reasoning-effort";
 import { localizeKnownCoreBoundaryText } from "@/components/chat/adapter/system-boundary";
 import { parseExecutedRoute, parseFallbackFrom } from "@/lib/session-route";
 import { parseToolResultRecord, toolResultError } from "@/lib/tool-result";
@@ -477,10 +478,45 @@ export function localizeWarningNotice(raw: string): string {
   return trimmed;
 }
 
+const RAW_REASONING_ERROR_LEAK_RE =
+  // copy-allow: detect raw provider English validation errors so reasoning_adjusted never leaks English
+  /\b(?:invalid_request_error|bad_request|traceback|must be (?:low|one of)|chat_template_kwargs|extra inputs are not permitted|unknown parameter|unrecognized request argument)\b|\{"error"/i;
+
+export function localizeReasoningAdjustedNotice(
+  payload: Record<string, unknown>,
+  rawText: string,
+): string {
+  const trimmed = rawText.trim();
+  if (trimmed && /[\u4e00-\u9fff]/.test(trimmed) && !RAW_REASONING_ERROR_LEAK_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const requested = normalizeReasoningEffortDisplay(
+    payload.requested_effort ?? payload.from_effort ?? payload.requested,
+  );
+  const applied = normalizeReasoningEffortDisplay(
+    payload.applied_effort ?? payload.effective_effort ?? payload.to_effort ?? payload.applied,
+  );
+  const action = typeof payload.action === "string" ? payload.action.trim().toLowerCase() : "";
+
+  if (requested === "none" && applied && applied !== "none") {
+    return applied === "low" || applied === "minimal"
+      ? "当前模型无法关闭思考，已使用最低档。"
+      : `当前模型无法关闭思考，已改用「${reasoningEffortShortLabel(applied)}」。`;
+  }
+  if (requested && applied && requested !== applied) {
+    return `当前模型不支持「${reasoningEffortShortLabel(requested)}」，本次已改用「${reasoningEffortShortLabel(applied)}」。`;
+  }
+  if (action === "omit" || action === "omitted" || payload.omitted === true) {
+    return "当前模型不支持指定思考深度，已使用模型默认设置。";
+  }
+  return "当前模型不支持指定思考深度，已自动调整为兼容设置。";
+}
+
 export function localizeStatusUpdate(kind: string, text: string): string | undefined {
   if (kind === "compressing" || kind === "compacting") return "正在压缩上下文…";
   if (kind === "compacted") return "上下文压缩完成";
   if (kind === "ready" || text === "ready") return "";
+  if (kind === "reasoning_adjusted") return localizeReasoningAdjustedNotice({}, text);
   if (kind === "provider_wait") return localizeProviderWaitNotice(text) || "等待模型响应中…";
   if (kind === "provider_retry") return (text ? localizeProviderWaitNotice(text) : "") || "正在自动重试模型请求…";
   if (kind === "provider_stalled") return (text ? localizeProviderWaitNotice(text) : "") || "模型响应停滞，正在等待恢复…";

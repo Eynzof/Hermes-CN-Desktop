@@ -27,6 +27,7 @@ const CONTEXT_WARNINGS_MARKER_RE = /(?:^|\n)--- Context Warnings ---[\s\S]*$/;
 const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)/g;
 const FILE_DIRECTIVE_LINE_RE = /^@file:(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)\s*$/;
 const IMAGE_DIRECTIVE_LINE_RE = /^@image:(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)\s*$/gm;
+const USER_ATTACHED_DIRECTORY_LINE_RE = /^\[User attached directory:\s*([^\n]+)\]\s*$/gm;
 const SCREENSHOT_PLACEHOLDER_LINE_RE = /^\[screenshot\]\s*$/gm;
 const DESKTOP_ATTACHMENT_DIR = ".hermes/desktop-attachments/";
 
@@ -180,6 +181,17 @@ function stripAttachedContext(value: string, labels: string[]): string {
   return visible.replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function stripAttachedDirectoryMarkers(value: string, labels: string[]): string {
+  let matched = false;
+  const stripped = value.replace(USER_ATTACHED_DIRECTORY_LINE_RE, (_line, rawPath: string) => {
+    matched = true;
+    const trimmed = rawPath.trim();
+    if (trimmed) labels.push(fileNameFromPath(trimmed));
+    return "";
+  });
+  return matched ? stripped.replace(/\n{3,}/g, "\n\n").trim() : value;
+}
+
 export function stripHermesUiWorkspaceContext(text: string | null | undefined): string {
   let value = (text ?? "")
     .replace(IMAGE_ATTACHED_AT_RE, "")
@@ -192,6 +204,7 @@ export function stripHermesUiWorkspaceContext(text: string | null | undefined): 
 
   value = stripAttachedContext(value, contextAttachmentLabels);
   value = stripDesktopFileDirectiveLines(value, contextAttachmentLabels);
+  value = stripAttachedDirectoryMarkers(value, contextAttachmentLabels);
 
   value = value.replace(IMAGE_BLOCK_RE, (_block, label: string) => {
     const name = label.trim();
@@ -351,9 +364,10 @@ export async function prepareComposerPrompt(
       const previousPath = options.previousPaths?.get(attachment.id);
 
       const looksLikeImage =
-        attachment.kind === "image" ||
-        (!!path && isImagePath(path)) ||
-        (attachment.file?.type?.startsWith("image/") ?? false);
+        attachment.kind !== "directory" &&
+        (attachment.kind === "image" ||
+          (!!path && isImagePath(path)) ||
+          (attachment.file?.type?.startsWith("image/") ?? false));
 
       // Images attach over the gateway. With a gateway-readable path we use
       // image.attach{path}; for an in-browser File (e.g. a pasted screenshot,
@@ -519,6 +533,9 @@ export async function prepareComposerPrompt(
       }
 
       if (attachment.kind === "directory") {
+        if (helpers.remote) {
+          throw new Error("远程模式下暂不支持直接附加本地文件夹，请改选具体文件。");
+        }
         if (!path) {
           throw new Error("附件缺少可读取路径");
         }

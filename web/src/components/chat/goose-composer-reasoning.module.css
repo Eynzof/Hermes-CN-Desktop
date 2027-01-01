@@ -126,6 +126,17 @@
   font-weight: 600;
 }
 
+.segment[data-inherited="true"] {
+  border-style: dashed;
+  border-color: var(--h-line-soft);
+  color: var(--h-text);
+}
+
+.segment[data-unsupported="true"] {
+  text-decoration: line-through;
+  opacity: 0.42;
+}
+
 .segment:disabled {
   cursor: not-allowed;
   opacity: 0.48;

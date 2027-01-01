@@ -249,7 +249,9 @@ export function formatRetryWaitLabel(
 }
 
 import {
+  appendNoticeMessage,
   isProviderStatusKind,
+  localizeReasoningAdjustedNotice,
   localizeStatusUpdate,
   updateMessage,
   upsertProgressPart,
@@ -261,9 +263,37 @@ export function reduceStatusUpdateEvent(
   runtime: ChatSessionRuntime,
   payload: Record<string, unknown>,
   now: number,
+  sessionId = "",
 ): ChatSessionRuntime {
   const kind = typeof payload.kind === "string" ? payload.kind : "status";
   const text = typeof payload.text === "string" ? payload.text : "";
+  if (kind === "reasoning_adjusted") {
+    const noticeText = localizeReasoningAdjustedNotice(payload, text);
+    const explicitKey =
+      typeof payload.dedupe_key === "string" && payload.dedupe_key.trim()
+        ? payload.dedupe_key.trim()
+        : typeof payload.key === "string" && payload.key.trim()
+          ? payload.key.trim()
+          : "";
+    const provider = typeof payload.provider === "string" ? payload.provider : (runtime.route?.provider ?? "");
+    const model = typeof payload.model === "string" ? payload.model : (runtime.route?.model ?? "");
+    const dedupeKey = explicitKey || `${provider}:${model}|${noticeText}`;
+    const alreadySeen =
+      Boolean(runtime.seenReasoningAdjustments?.includes(dedupeKey)) ||
+      runtime.messages.some(
+        (msg) =>
+          msg.role === "system" &&
+          msg.parts.some((part) => part.type === "notice" && part.text === noticeText),
+      );
+    if (alreadySeen) return runtime;
+    const nextSeen = [...(runtime.seenReasoningAdjustments ?? []), dedupeKey].slice(-32);
+    const targetSessionId = sessionId || runtime.messages[0]?.sessionId || "";
+    return {
+      ...appendNoticeMessage(runtime, targetSessionId, now, noticeText, "system"),
+      seenReasoningAdjustments: nextSeen,
+      updatedAt: now,
+    };
+  }
   const isReadyClear = kind === "ready" || text === "ready";
   const isProviderKind =
     kind === "provider_wait" || kind === "provider_retry" || kind === "provider_stalled";

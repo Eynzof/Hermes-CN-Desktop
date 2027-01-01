@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useSetAtom } from "jotai";
 import type { PendingRouteView } from "@hermes/protocol";
+import { DocFolderIcon } from "@hermes/icons";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import {
@@ -156,7 +157,8 @@ function normalizeDroppedPath(value: string): string | null {
   if (!text) return null;
   if (text.startsWith("file://")) {
     try {
-      return decodeURIComponent(new URL(text).pathname);
+      const decoded = decodeURIComponent(new URL(text).pathname);
+      return /^\/[A-Za-z]:[\\/]/.test(decoded) ? decoded.slice(1) : decoded;
     } catch {
       return text;
     }
@@ -193,13 +195,18 @@ function dataUrlMimeType(value?: string): string | undefined {
   return match?.[1]?.toLowerCase();
 }
 
-export function createPathAttachment(path: string, index: number): ComposerAttachment {
+export function createPathAttachment(
+  path: string,
+  index: number,
+  options?: { isDirectory?: boolean },
+): ComposerAttachment {
+  const kind = options?.isDirectory ? "directory" : isImagePath(path) ? "image" : "file";
   return {
     id: createAttachmentId(index),
     source: "path",
     path,
     name: fileNameFromPath(path),
-    kind: isImagePath(path) ? "image" : "file",
+    kind,
     status: "ready",
   };
 }
@@ -473,8 +480,13 @@ export function AttachmentTray({
                 )}
               </button>
             ) : (
-              <span className={s.attachmentIcon} aria-hidden="true">
-                {attachment.kind === "directory" ? "□" : attachment.kind === "image" ? "▧" : "▤"}
+              <span
+                className={attachment.kind === "directory" ? `${s.attachmentIcon} ${a.directoryIcon}` : s.attachmentIcon}
+                aria-hidden="true"
+              >
+                {attachment.kind === "directory" ? (
+                  <DocFolderIcon size={16} aria-hidden="true" />
+                ) : attachment.kind === "image" ? "▧" : "▤"}
               </span>
             )}
             <span className={s.attachmentMeta}>
@@ -632,7 +644,7 @@ export function PendingRoutePills({
   pendingRoute?: PendingRouteView | null;
   onCancelPendingRoute?: () => void | Promise<void>;
   retryModelSwitch?: RetryModelSwitchAction;
-  pendingReasoningEffort?: ReasoningEffort | null;
+  pendingReasoningEffort?: ReasoningEffort | "default" | null;
   onCancelPendingReasoning?: () => void | Promise<void>;
 }) {
   const routeLabel = pendingRoute
@@ -686,9 +698,17 @@ export function PendingRoutePills({
         <span
           className={a.pendingPill}
           data-testid="composer-pending-reasoning"
-          title={`下轮思考深度将切换为 ${reasoningEffortShortLabel(pendingReasoningEffort)}`}
+          title={
+            pendingReasoningEffort === "default"
+              ? "下轮思考深度将恢复跟随默认"
+              : `下轮思考深度将切换为 ${reasoningEffortShortLabel(pendingReasoningEffort)}`
+          }
         >
-          <span className={a.pendingPillText}>{`下轮思考：${reasoningEffortShortLabel(pendingReasoningEffort)}`}</span>
+          <span className={a.pendingPillText}>
+            {pendingReasoningEffort === "default"
+              ? "下轮思考：跟随默认"
+              : `下轮思考：${reasoningEffortShortLabel(pendingReasoningEffort)}`}
+          </span>
           {onCancelPendingReasoning ? (
             <button
               type="button"

@@ -81,7 +81,7 @@ import { clearSettledDecisionsForSessionAtom } from "@/stores/settled-decisions"
 import { useSessionTurnStats } from "@/hooks/use-session-turn-stats";
 import { buildComposerContextUsage } from "@/lib/context-usage";
 import { resolveModelContextWindow } from "@/lib/model-context";
-import { pickedEffortsAtom, reasoningEffortFromConfig, reasoningEffortFromSession, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { pickedEffortsAtom, readPickedEffort, reasoningEffortFromConfig, reasoningEffortFromSession } from "@/lib/reasoning-effort";
 import { sessionOwnerKey } from "@/lib/connection-scope";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import {
@@ -1047,14 +1047,15 @@ export function DetailRoute() {
     navigate(`${base}#provider-${encodeURIComponent(providerId)}`);
   }, [navigate]);
 
-  const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config), [config]);
+  const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config, contextSelection?.model ?? model), [config, contextSelection?.model, model]);
   const sessionReasoningEffort = useMemo(() => reasoningEffortFromSession(session), [session]);
-  const reasoningEffort = pickedEfforts[runtimeSessionId ?? ""] ?? pickedEfforts[taskId ?? ""]
-    ?? sessionReasoningEffort ?? configReasoningEffort;
+  const pickedReasoning = readPickedEffort(pickedEfforts, [runtimeSessionId, taskId]);
+  const explicitReasoningEffort = pickedReasoning.found ? pickedReasoning.effort : sessionReasoningEffort;
+  const reasoningEffort = explicitReasoningEffort ?? configReasoningEffort;
   const { pendingReasoningEffort, canCancelPendingRoute, onReasoningEffortSelect, onCancelPendingReasoning, onCancelPendingRoute } =
     useMidTurnRouteControls({
       ownerProfile, taskId, restSessionId, runtimeSessionId, queueKey, runtimeIsBusy,
-      authoritativeRoute, activeReasoningEffort: reasoningEffort, ensureGatewaySession,
+      authoritativeRoute, activeReasoningEffort: explicitReasoningEffort, ensureGatewaySession,
       setSessionModel, clearModelConfirmToken: gateway.clearModelConfirmToken,
       setSessionReasoningEffort, setPickedEffort, appendNotice,
     });
@@ -1366,7 +1367,7 @@ export function DetailRoute() {
                 disabled: switchingModel || h232.composerLocked,
               }}
               reasoningPicker={{
-                value: reasoningEffort,
+                value: reasoningEffort, override: explicitReasoningEffort,
                 onSelect: onReasoningEffortSelect,
                 disabled: h232.composerLocked,
               }}

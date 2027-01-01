@@ -429,12 +429,12 @@ export function PanelComposer() {
     navigate(`${base}#provider-${encodeURIComponent(providerId)}`);
   }, [navigate]);
 
-  const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config), [config]);
+  const configReasoningEffort = useMemo(() => reasoningEffortFromConfig(config, contextSelection?.model), [config, contextSelection?.model]);
   const reasoningEffort = reasoningEffortOverride ?? configReasoningEffort;
 
-  const onReasoningEffortSelect = useCallback((effort: ReasoningEffort) => {
+  const onReasoningEffortSelect = useCallback((effort: ReasoningEffort | null) => {
     if (profileOverride) {
-      setOtherProfileEffort({ profile: profileOverride, effort });
+      setOtherProfileEffort(effort ? { profile: profileOverride, effort } : null);
       return;
     }
     setRememberedEffort(effort);
@@ -759,6 +759,7 @@ export function PanelComposer() {
         }}
         reasoningPicker={{
           value: reasoningEffort,
+          override: reasoningEffortOverride,
           onSelect: onReasoningEffortSelect,
           disabled: sending,
         }}

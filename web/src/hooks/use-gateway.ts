@@ -645,13 +645,13 @@ export function useGateway() {
   const setSessionReasoningEffort = useCallback(
     async (
       sessionId: string,
-      effort: ReasoningEffort,
+      effort: ReasoningEffort | null,
       ownerProfile?: string | null,
     ): Promise<ConfigSetResult> => {
       const result = await requestConfigSet({
         session_id: sessionId,
         key: "reasoning",
-        value: effort,
+        value: effort ?? "",
         ...(ownerProfile ? { profile: ownerProfile } : {}),
       });
       setPickedEffort([sessionId], effort);

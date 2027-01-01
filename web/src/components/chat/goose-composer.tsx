@@ -64,7 +64,8 @@ import {
 import { runWithComposerFocusRestore, smartJoinTranscript, useComposerVoice } from "./use-composer-voice";
 import { useComposerRecall } from "./use-composer-recall";
 import { hasAttachableDomDrag, useInternalDragGuard } from "./use-internal-drag-guard";
-import type { ReasoningEffort } from "@/lib/reasoning-effort";
+import { resolveExplicitReasoningEffort, type ReasoningEffort } from "@/lib/reasoning-effort";
+import { resolveDroppedPaths, splitBrowserDroppedFiles, validateBrowserDroppedFiles, WEB_DIRECTORY_DROP_ERROR } from "@/lib/dropped-paths";
 import {
   normalizeWorkspacePath,
   readWorkspacePath,
@@ -235,7 +236,7 @@ interface GooseComposerProps {
   /** Interrupt active retry backoff and switch immediately to the queued model (H319). */
   retryModelSwitch?: RetryModelSwitchAction;
   /** Deferred next-turn reasoning effort queued while a turn is running (0.1). */
-  pendingReasoningEffort?: ReasoningEffort | null;
+  pendingReasoningEffort?: ReasoningEffort | "default" | null;
   /** Cancel a deferred next-turn reasoning effort switch (0.1). */
   onCancelPendingReasoning?: () => void | Promise<void>;
   /** Per-session restart-free approval / YOLO toggle rendered beside the model picker (H311). */
@@ -832,29 +833,17 @@ export function GooseComposer({
     const nextPaths = uniquePaths(paths);
     if (!nextPaths.length) return;
     setSubmitError("");
-    appendAttachmentDrafts(nextPaths.map((path, index) => createPathAttachment(path, index)));
+    const capturedEpoch = draftScopeEpochRef.current;
+    resolveDroppedPaths(
+      nextPaths,
+      (dirs) => appendAttachmentDrafts(nextPaths.map((path, index) => createPathAttachment(path, index, { isDirectory: dirs.has(path) }))),
+      () => draftScopeEpochRef.current === capturedEpoch,
+    );
   }, [appendAttachmentDrafts]);
 
-  const addBrowserFiles = useCallback((files: File[] | FileList) => {
-    const accepted: File[] = [];
-    const rejected: string[] = [];
-    for (const file of Array.from(files)) {
-      if (file.size === 0) {
-        rejected.push(`${file.name || "未命名文件"} 是空文件`);
-        continue;
-      }
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        rejected.push(`${file.name || "未命名文件"} 超过 50 MB`);
-        continue;
-      }
-      accepted.push(file);
-    }
-
-    if (rejected.length) {
-      setSubmitError(rejected.slice(0, 2).join("；"));
-    } else {
-      setSubmitError("");
-    }
+  const addBrowserFiles = useCallback((files: File[] | FileList, extraError?: string) => {
+    const { accepted, error } = validateBrowserDroppedFiles(files, MAX_ATTACHMENT_BYTES, extraError);
+    setSubmitError(error);
     appendAttachmentDrafts(accepted.map((file, index) => createFileAttachment(file, index)));
   }, [appendAttachmentDrafts]);
 
@@ -1097,6 +1086,8 @@ export function GooseComposer({
     focusTextareaAt(next.cursor);
   };
 
+  const explicitReasoningEffort = resolveExplicitReasoningEffort(reasoningPicker);
+
   const liveControlSessionId =
     !isBig && sessionControl === undefined
       ? (subagents?.sessionId || transitionSessionId)
@@ -1120,7 +1111,7 @@ export function GooseComposer({
         attachments: [],
         workspacePath: workspacePath.trim() || undefined,
         modelSelection: selectedModelRef.current ?? undefined,
-        reasoningEffort: reasoningPicker?.value ?? undefined,
+        reasoningEffort: explicitReasoningEffort,
         ...(loading && busySubmitMode ? { deliveryMode: "queue" } : {}),
       };
       await onSend(payload, { updateAttachment: () => {} });
@@ -1128,7 +1119,7 @@ export function GooseComposer({
         ? { feedback: "已恢复目标，已加入队列待本轮结束后自动续跑" }
         : undefined;
     },
-    [busySubmitMode, disabled, loading, onBeforeSend, onSend, reasoningPicker?.value, workspacePath],
+    [busySubmitMode, disabled, explicitReasoningEffort, loading, onBeforeSend, onSend, workspacePath],
   );
   const internalSessionControl = useSessionControl({
     sessionId: liveControlSessionId,
@@ -1214,7 +1205,7 @@ export function GooseComposer({
       text: submitText, attachments: availableAttachments,
       workspacePath: workspacePath.trim() || undefined,
       modelSelection: selectedModelRef.current ?? undefined,
-      reasoningEffort: reasoningPicker?.value ?? undefined,
+      reasoningEffort: explicitReasoningEffort,
       skillCommandNames: dispatchableSkillTokens,
       ...(queueing ? { deliveryMode: deliveryMode ?? (steerable ? "steer" : "queue") } : {}),
       ...(submittedFromVoice ? { fromVoice: true } : {}),
@@ -1484,9 +1475,10 @@ export function GooseComposer({
     if (resolvedPaths.length) {
       event.preventDefault();
       addPathAttachments(resolvedPaths);
-    } else if (types.includes("Files") && event.dataTransfer.files.length > 0) {
+    } else if (types.includes("Files") && (event.dataTransfer.files.length > 0 || (event.dataTransfer.items?.length ?? 0) > 0)) {
       event.preventDefault();
-      addBrowserFiles(event.dataTransfer.files);
+      const { files, hasDirectory } = splitBrowserDroppedFiles(event.dataTransfer);
+      addBrowserFiles(files, hasDirectory ? WEB_DIRECTORY_DROP_ERROR : undefined);
     }
   };
 
@@ -1589,7 +1581,7 @@ export function GooseComposer({
     () => (reasoningPicker ? {
       ...reasoningPicker,
       disabled: disabled || reasoningPicker.disabled,
-      onSelect: (effort: ReasoningEffort) =>
+      onSelect: (effort: ReasoningEffort | null) =>
         runWithComposerFocusRestore(
           () => reasoningPicker.onSelect(effort),
           composerBoxRef.current,

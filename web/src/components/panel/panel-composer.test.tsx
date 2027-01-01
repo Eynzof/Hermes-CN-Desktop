@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   profiles: [{ name: "default" }] as Array<{ name: string }>,
-  useConfig: vi.fn((_enabled?: boolean, _profile?: string | null) => ({ data: { agent: { reasoning_effort: "low" } } })),
+  useConfig: vi.fn((_enabled?: boolean, _profile?: string | null): { data: Record<string, unknown> } => ({
+    data: { agent: { reasoning_effort: "low" } },
+  })),
   useModelInfo: vi.fn((_profile?: string | null) => ({ data: { model: "test-model", provider: "test-provider" } })),
   useSkills: vi.fn((_profile?: string | null) => ({
     data: [],
@@ -138,5 +140,24 @@ describe("PanelComposer", () => {
     getDefaultStore().set(newChatProfileAtom, "gone");
     expect(render()).toContain("新对话发给档案 default");
     expect(mocks.useModelInfo).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("全局 low 且按模型覆写 high 时显示高，false/disabled 显示关闭而非默认", () => {
+    mocks.useConfig.mockReturnValue({
+      data: {
+        agent: {
+          reasoning_effort: "low",
+          reasoning_overrides: { "test-model": "high" },
+        },
+      },
+    });
+    expect(render()).toContain("思考强度：高");
+
+    mocks.useConfig.mockReturnValue({
+      data: { agent: { reasoning_effort: false as unknown as string } },
+    });
+    const disabledHtml = render();
+    expect(disabledHtml).toContain("思考强度：关闭思考");
+    expect(disabledHtml).toContain(">关闭</span>");
   });
 });

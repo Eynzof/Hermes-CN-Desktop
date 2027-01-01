@@ -38,6 +38,35 @@ pub struct SimpleApiResult {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifiedDroppedPath {
+    pub path: String,
+    pub is_directory: bool,
+}
+
+fn classify_dropped_paths_impl(paths: Vec<String>) -> Vec<ClassifiedDroppedPath> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let trimmed = path.trim();
+            let is_directory = !trimmed.is_empty()
+                && fs::metadata(trimmed)
+                    .map(|meta| meta.is_dir())
+                    .unwrap_or(false);
+            ClassifiedDroppedPath { path, is_directory }
+        })
+        .collect()
+}
+
+/// Classify drag-dropped local filesystem paths with O(N) stat only (zero
+/// recursion, zero file reads). Runs in all connection modes so remote mode
+/// can still recognize local folders and surface a clear guidance message.
+#[tauri::command]
+pub fn classify_dropped_paths(paths: Vec<String>) -> Vec<ClassifiedDroppedPath> {
+    classify_dropped_paths_impl(paths)
+}
+
 #[tauri::command]
 pub async fn pick_files(
     app: tauri::AppHandle,
@@ -371,5 +400,82 @@ mod tests {
                 "{raw:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn classifies_dropped_paths_as_directories_or_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sub_dir = dir.path().join("logs");
+        fs::create_dir(&sub_dir).expect("create subdir");
+        let file_path = dir.path().join("app.log");
+        fs::write(&file_path, "hello").expect("write file");
+        let missing_path = dir.path().join("does-not-exist");
+
+        let sub_dir_str = sub_dir.to_string_lossy().to_string();
+        let file_str = file_path.to_string_lossy().to_string();
+        let missing_str = missing_path.to_string_lossy().to_string();
+
+        let classified = classify_dropped_paths_impl(vec![
+            sub_dir_str.clone(),
+            file_str.clone(),
+            missing_str.clone(),
+            "   ".to_string(),
+        ]);
+
+        assert_eq!(
+            classified,
+            vec![
+                ClassifiedDroppedPath {
+                    path: sub_dir_str,
+                    is_directory: true,
+                },
+                ClassifiedDroppedPath {
+                    path: file_str,
+                    is_directory: false,
+                },
+                ClassifiedDroppedPath {
+                    path: missing_str,
+                    is_directory: false,
+                },
+                ClassifiedDroppedPath {
+                    path: "   ".to_string(),
+                    is_directory: false,
+                },
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn classifies_symlinked_directory_and_broken_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_dir = dir.path().join("real-logs");
+        fs::create_dir(&real_dir).expect("create real dir");
+        let dir_link = dir.path().join("logs-link");
+        symlink(&real_dir, &dir_link).expect("symlink dir");
+        let broken_link = dir.path().join("broken-link");
+        symlink(dir.path().join("missing-target"), &broken_link).expect("broken symlink");
+
+        let dir_link_str = dir_link.to_string_lossy().to_string();
+        let broken_link_str = broken_link.to_string_lossy().to_string();
+
+        let classified =
+            classify_dropped_paths_impl(vec![dir_link_str.clone(), broken_link_str.clone()]);
+
+        assert_eq!(
+            classified,
+            vec![
+                ClassifiedDroppedPath {
+                    path: dir_link_str,
+                    is_directory: true,
+                },
+                ClassifiedDroppedPath {
+                    path: broken_link_str,
+                    is_directory: false,
+                },
+            ]
+        );
     }
 }

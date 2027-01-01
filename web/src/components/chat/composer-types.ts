@@ -8,7 +8,7 @@ import type {
   SlashCompletionResult,
 } from "@hermes/protocol";
 import type { ContextInspector } from "@/hooks/use-context-inventory";
-import type { ReasoningEffort } from "@/lib/reasoning-effort";
+import type { ReasoningEffort, ReasoningEffortDisplay } from "@/lib/reasoning-effort";
 import type { MentionAgent } from "@/lib/composer-mentions";
 import type { SlashCommandEntry } from "@/lib/slash-catalog";
 import type { SubagentProgress } from "@/stores/subagents";
@@ -188,9 +188,15 @@ export interface ComposerMentionPickerProps {
 }
 
 export interface ComposerReasoningPickerProps {
-  /** 当前思考强度；null 表示配置里未显式设置（后端回落到默认档）。 */
-  value: ReasoningEffort | null;
-  onSelect: (effort: ReasoningEffort) => void | Promise<void>;
+  /** 当前展示的生效思考强度（含模型/档案继承值）；null 表示跟随模型默认。 */
+  value: ReasoningEffortDisplay | null;
+  /**
+   * 用户在本会话或新对话显式手选的覆盖档位；null 表示当前处于「跟随默认」继承态。
+   * 建会话、排队、重试仅发送显式覆盖，绝不将继承的全局/档案默认写成会话覆盖。
+   * 省略时兼容旧调用方（回落到 `value`）。
+   */
+  override?: ReasoningEffortDisplay | null;
+  onSelect: (effort: ReasoningEffort | null) => void | Promise<void>;
   disabled?: boolean;
   /** 显式声明当前模型是否支持思考深度调节；省略时结合模型能力元数据自动判断。 */
   supported?: boolean;
