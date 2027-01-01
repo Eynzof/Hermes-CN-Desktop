@@ -1,13 +1,213 @@
-.notice { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px calc(var(--h-floating-toolbar-w, 220px) + 24px) 8px 16px; border-bottom: 1px solid var(--h-accent-border); color: var(--h-accent); background: var(--h-accent-soft); font-size: 10px; }
-.notice[data-tone="error"] { min-height: 48px; border-color: color-mix(in srgb, var(--h-danger) 40%, transparent); color: var(--h-danger); background: color-mix(in srgb, var(--h-danger) 9%, var(--h-bg-pane)); }
-.copy { flex: 1; min-width: 0; }
-.heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.heading strong { flex: 0 0 auto; color: var(--h-text); }
-.heading span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--h-text-2); font-family: var(--h-font-mono); }
-.detail { margin-top: 4px; overflow: hidden; color: var(--h-danger); font-size: 9px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-.actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; margin-left: auto; }
-.actions em { color: var(--h-text-2); font-style: normal; white-space: nowrap; }
-.actions button { padding: 4px 8px; border: 1px solid color-mix(in srgb, var(--h-danger) 35%, transparent); border-radius: var(--h-radius-sm); color: var(--h-danger); background: var(--h-bg-pane); font: 600 9px/1.2 inherit; cursor: pointer; }
-.actions button:hover:not(:disabled) { background: color-mix(in srgb, var(--h-danger) 8%, var(--h-bg-pane)); }
-.actions button:disabled { cursor: default; opacity: .55; }
-.actions .iconButton { display: grid; width: 24px; height: 24px; padding: 0; place-items: center; border-color: color-mix(in srgb, currentColor 24%, transparent); color: inherit; background: transparent; }
+/* Unified top notification strip for AppShell `.topBannerStack`
+   (ConnectionTargetNotice + ExternalCoreLanguageBanner).
+   Matches community `light-modern` / `dark-modern` calm neutral chrome with
+   crisp 1px hairlines, 12px/12.5px UI typography, and clean ShellFloatingToolbar clearance. */
+
+.notice {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px calc(var(--h-floating-toolbar-w, 220px) + 24px) 4px 16px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-x: hidden;
+}
+
+.notice:last-child {
+  border-bottom-color: var(--h-line);
+}
+
+/* Stacked subsequent strips sit below ShellFloatingToolbar (y >= 44px),
+   so they tighten to a compact 40px single-line strip and reclaim full right width
+   without touching padding-left (which AppShell overrides on collapsed/mobile layouts). */
+.notice + .notice {
+  min-height: 40px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  padding-right: 12px;
+}
+
+.notice[data-tone="error"] {
+  border-bottom-color: color-mix(in srgb, var(--h-status-danger-dot) 24%, var(--h-line));
+  background: color-mix(in srgb, var(--h-status-danger-dot) 6%, var(--h-bg-soft));
+}
+
+.icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--h-text-3);
+}
+
+.icon[data-tone="info"] {
+  color: var(--h-color-info-fg);
+}
+
+.icon[data-tone="success"] {
+  color: var(--h-color-success-fg);
+}
+
+.icon[data-tone="error"] {
+  color: var(--h-color-danger-fg);
+}
+
+.copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  column-gap: 8px;
+  min-width: 0;
+}
+
+.title {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--h-text);
+  font-family: var(--h-font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.subtitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--h-text-2);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.codePill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.codePillText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  overflow: hidden;
+  color: var(--h-color-danger-fg);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.hint {
+  color: var(--h-text-3);
+  font-family: var(--h-font-ui);
+  font-size: 12px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+@media (max-width: 1120px) {
+  .hint {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .notice[data-tone="error"] {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: start;
+    row-gap: 8px;
+    column-gap: 8px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .notice[data-tone="error"] .icon {
+    height: 1.45em;
+  }
+
+  .notice[data-tone="error"] .copy {
+    padding: 0;
+  }
+
+  .notice[data-tone="error"] .detail {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .notice[data-tone="error"] .actions {
+    grid-column: 2;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+}
+
+@media not all and (min-width: 768px) {
+  .notice + .notice {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: start;
+    row-gap: 8px;
+    column-gap: 8px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .notice + .notice .icon {
+    height: 1.45em;
+  }
+
+  .notice + .notice .copy {
+    padding: 0;
+  }
+
+  .notice + .notice .actions {
+    grid-column: 2;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+}

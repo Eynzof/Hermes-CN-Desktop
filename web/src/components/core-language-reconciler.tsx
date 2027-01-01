@@ -1,6 +1,8 @@
 import { useContext, useEffect, useState } from "react";
 import { useAtomValue } from "jotai";
 import { QueryClientContext } from "@tanstack/react-query";
+import { SysInfoIcon, SysWarnIcon } from "@hermes/icons";
+import { Button } from "@hermes/shared-ui";
 import { activeProfileAtom } from "@/stores/ui";
 import {
   applyExternalCoreChineseLanguage,
@@ -117,30 +119,36 @@ export function ExternalCoreLanguageBanner() {
       className={s.notice}
       data-tone={error ? "error" : "normal"}
       data-testid="external-core-language-banner"
-      role="status"
+      role={error ? "alert" : "status"}
     >
+      <span className={s.icon} data-tone={error ? "error" : "info"} aria-hidden="true">
+        {error ? <SysWarnIcon size={16} /> : <SysInfoIcon size={16} />}
+      </span>
       <div className={s.copy}>
         <div className={s.heading}>
-          <strong>{heading}</strong>
-          <span>是否将所连内核的语言切换为简体中文？</span>
+          <strong className={s.title}>{heading}</strong>
+          <span className={s.subtitle}>是否将所连内核的语言切换为简体中文？</span>
         </div>
         {error && <div className={s.detail}>{error}</div>}
       </div>
       <div className={s.actions}>
-        <button
-          type="button"
+        <Button
+          variant="solid"
+          tone="accent"
+          size="sm"
+          loading={busy}
           onClick={() => void handleSwitchToChinese()}
-          disabled={busy}
         >
           {busy ? "切换中…" : "切换为中文"}
-        </button>
-        <button
-          type="button"
-          onClick={handleKeepCurrent}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
           disabled={busy}
+          onClick={handleKeepCurrent}
         >
           保持当前语言
-        </button>
+        </Button>
       </div>
     </div>
   );
