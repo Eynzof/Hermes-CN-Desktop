@@ -28,7 +28,9 @@ use crate::process::runtime;
 use crate::state::DashboardHandle;
 
 const MANAGED_GATEWAY_READY_TIMEOUT: Duration = Duration::from_secs(120);
-const MANAGED_GATEWAY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const MANAGED_GATEWAY_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const MANAGED_GATEWAY_PROBE_BUDGET: Duration =
+    Duration::from_secs(if cfg!(windows) { 20 } else { 10 });
 const PLANNED_STOP_MARKER_FILENAME: &str = ".gateway-planned-stop.json";
 const RUNNING: i32 = i32::MIN;
 const PLANNED_DRAIN: i32 = 75;
@@ -321,57 +323,75 @@ pub(crate) async fn probe_with(program: &Path, snapshot: &LaunchEnv) -> Result<(
         &disposable.path().join("runtime"),
         &disposable.path().join("locks"),
     );
-    let result = probe_with_retry(program, &env, snapshot)
-        .await
-        .map_err(|e| incompatible(crate::error::logged_error("无法确认内核是否兼容", e)))?;
+    let result = probe_with_retry(program, &env, snapshot).await;
     snapshot.validate()?;
-    let result = result.ok_or_else(|| {
-        AppError::DashboardStartup(
-            "内核未能及时启动，可能正在解压或被安全软件临时占用。请稍后重试，若仍失败，请检查文件权限和安全软件的拦截记录。".into(),
-        )
-    })?;
+    let result = result?;
     if !result.supports_managed_gateway_v1() {
         return Err(incompatible("当前内核不支持桌面端所需的功能"));
     }
     Ok(())
 }
 
-/// Only a protocol reply can establish incompatibility. No reply means
-/// the executable was unavailable, even if the OS returned an exit code.
+fn blocked_spawn(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 225 | 226)))
+}
+
+fn probe_failure(program: &Path, error: GatewayControlError) -> AppError {
+    use GatewayControlError::{Protocol, Spawn, Timeout};
+    match error {
+        Protocol(_) => incompatible(crate::error::logged_error("无法确认内核是否兼容", error)),
+        Timeout(_) => AppError::DashboardStartup(
+            "内核启动超时，安全软件可能仍在扫描文件，或磁盘解压较慢。请稍后重试。".into(),
+        ),
+        Spawn(e) if blocked_spawn(&e) => AppError::DashboardStartup(format!(
+            "系统拒绝运行内核文件 {}，安全软件可能已将其拦截或隔离。请检查文件权限和拦截记录后重试。",
+            program.display()
+        )),
+        _ => AppError::DashboardStartup(
+            "内核未能启动，文件可能被占用。请稍后重试，若仍失败，请检查文件权限和安全软件的拦截记录。".into(),
+        ),
+    }
+}
+
+/// Backoffs, launch and execution all share one deadline. A child exiting
+/// with code 5 is retryable, unlike OS error 5 when spawning that child.
 async fn probe_with_retry(
     program: &Path,
     env: &[(String, String)],
     snapshot: &LaunchEnv,
-) -> Result<Option<TicketsProbeResult>, GatewayControlError> {
-    use GatewayControlError::{Io, ProcessFailed, Protocol};
-    let delays = [0, 150, 350, 700].map(Duration::from_millis);
-    // Slow failures share one execution budget across all attempts.
-    let deadline = Instant::now() + MANAGED_GATEWAY_PROBE_TIMEOUT + delays.iter().sum::<Duration>();
-    for delay in delays {
+) -> Result<TicketsProbeResult, AppError> {
+    use GatewayControlError::{Io, ProcessFailed, Spawn, Timeout};
+    let deadline = Instant::now() + MANAGED_GATEWAY_PROBE_BUDGET;
+    let mut last = Timeout("gateway tickets --probe".into());
+    for delay in [0, 150, 350, 700].map(Duration::from_millis) {
         if Instant::now() + delay >= deadline {
             break;
         }
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        // The caller revalidates the snapshot and propagates policy errors.
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || snapshot.validate().is_err() {
+        snapshot.validate()?;
+        let timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .min(MANAGED_GATEWAY_PROBE_TIMEOUT);
+        if timeout.is_zero() {
             break;
         }
-        let timeout = remaining.min(MANAGED_GATEWAY_PROBE_TIMEOUT);
         match probe_gateway_tickets(program, &[], env, timeout).await {
-            Ok(reply) => return Ok(Some(reply)),
-            Err(err @ Protocol(_)) => return Err(err),
+            Ok(reply) => return Ok(reply),
             Err(err) => {
                 log::warn!("Gateway capability probe failed: {err}");
-                if !matches!(err, ProcessFailed(_) | Io(_)) {
+                let retry = matches!(err, ProcessFailed(_) | Io(_) | Timeout(_))
+                    || matches!(&err, Spawn(e) if !blocked_spawn(e));
+                last = err;
+                if !retry {
                     break;
                 }
             }
         }
     }
-    Ok(None)
+    Err(probe_failure(program, last))
 }
 
 /// Check the installed runtime without syncing resources into a live tree.
@@ -489,12 +509,41 @@ pub(crate) async fn attach_for_boot_with(
     install: bool,
     env: &Arc<LaunchEnv>,
 ) -> Result<Option<ManagedBackend>, AppError> {
-    let Some(mut live) = discover_with(lock, env).await? else {
+    let probe = lock.probe_for_boot().await?;
+    if matches!(probe, lifecycle::Probe::Absent) {
+        return Ok(None);
+    }
+    let allow_bundle = std::env::var("HERMES_DESKTOP_SKIP_BUNDLED_RUNTIME").as_deref() != Ok("1");
+    if let lifecycle::Probe::UnusableOwner(owner) = probe {
+        // The normal version comparison needs both records. With a missing
+        // installation or unreadable manifest, demand a validated candidate
+        // before allowing boot to disturb the only running gateway.
+        let needs_staging = install
+            && runtime::bundled_runtime_available(resources)
+            && (runtime::read_current_record().is_none()
+                || runtime::bundled_runtime_version(resources).is_none());
+        let replace =
+            allow_bundle && (needs_staging || runtime::bundled_replacement_needed(resources));
+        owner.check_for_boot(lock, env, install || replace)?;
+        let staged = if replace {
+            let next = env
+                .stage(runtime::stage_bundled(resources))
+                .await
+                .map_err(AppError::RuntimeInstallFailed)?;
+            env.stage(next.validate_gateway()).await?;
+            Some(next)
+        } else {
+            validate_current_with(env).await?;
+            None
+        };
+        owner.stop_for_boot(lock, env).await?;
+        env.validate()?;
+        return publish_for_boot(staged);
+    }
+    let Some(mut live) = discover_with(lock, env, probe.into_ready()?).await? else {
         return Ok(None);
     };
-    let replace = install
-        && std::env::var("HERMES_DESKTOP_SKIP_BUNDLED_RUNTIME").as_deref() != Ok("1")
-        && runtime::bundled_replacement_needed(resources);
+    let replace = install && allow_bundle && runtime::bundled_replacement_needed(resources);
     // Preserve a healthy unknown owner. An incompatible installation may
     // still be repaired from a validated bundle if the owner is idle.
     if (!replace && live.source != OwnerSource::Stale)
@@ -534,6 +583,14 @@ pub(crate) async fn attach_for_boot_with(
         }
         return Err(e);
     }
+    publish_for_boot(staged)
+}
+
+// Publish the exact candidate that passed validation. Bootstrap will still
+// run its normal preparation and resource sync under the lifecycle lock.
+fn publish_for_boot(
+    staged: Option<runtime::StagedRuntime>,
+) -> Result<Option<ManagedBackend>, AppError> {
     if let Some(next) = staged {
         if let Some(e) = next.publish().error {
             return Err(AppError::RuntimeInstallFailed(e));
@@ -571,8 +628,9 @@ async fn discover_existing(lock: &LifecycleLock) -> Result<Option<LiveOwner>, Ap
 async fn discover_with(
     lock: &LifecycleLock,
     env: &Arc<LaunchEnv>,
+    ready: Option<Identified>,
 ) -> Result<Option<LiveOwner>, AppError> {
-    match lock.ready().await? {
+    match ready {
         Some(ready) if ready.home != env.policy.gateway_home() => Err(AppError::ProfileNotOwner),
         Some(ready) => discover(lock, ready, None, env).await.map(Some),
         None => Ok(None),
@@ -719,7 +777,7 @@ pub(crate) async fn acquire_pending(
     if process_util::app_exiting() {
         return Err(process_util::app_exiting_error());
     }
-    if let Some(live) = discover_with(lock, env).await? {
+    if let Some(live) = discover_with(lock, env, lock.ready().await?).await? {
         return live.admit(lock).await;
     }
     let (record, _) = runtime::current_runtime_with_cli().ok_or_else(|| {
@@ -743,7 +801,7 @@ pub(crate) async fn acquire_pending(
     let _ = fs::create_dir_all(&host_state_dir);
     let _ = fs::create_dir_all(&gateway_lock_dir);
 
-    if let Some(live) = discover_with(lock, env).await? {
+    if let Some(live) = discover_with(lock, env, lock.ready().await?).await? {
         return live.admit(lock).await;
     }
     env.validate()?;
@@ -831,94 +889,4 @@ pub(crate) async fn acquire_pending(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(unix)]
-    use serial_test::serial;
-
-    #[test]
-    fn global_cli_home_guard_catches_posix_windows_and_suffix_variants() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let home = tmp.path().join("user");
-        let lad = tmp.path().join("localappdata");
-        let alt_platform_lad = tmp.path().join("platform-data-local");
-        fs::create_dir_all(home.join(".hermes")).unwrap();
-        fs::create_dir_all(home.join(".hermesdev")).unwrap();
-        fs::create_dir_all(home.join(".hermes-dev")).unwrap();
-        fs::create_dir_all(lad.join("hermes")).unwrap();
-        fs::create_dir_all(lad.join("hermesdev")).unwrap();
-        fs::create_dir_all(lad.join("hermes-dev")).unwrap();
-        fs::create_dir_all(home.join("AppData").join("Local").join("hermesdev")).unwrap();
-        let managed = tmp.path().join("desktop-runtime").join("hermes-home");
-        fs::create_dir_all(&managed).unwrap();
-
-        let lad_str = lad.to_string_lossy().to_string();
-        let padded_lad = format!("  {lad_str}  ");
-
-        assert!(is_global_cli_home_candidate(
-            &home.join(".hermes"),
-            Some(&home),
-            Some(&lad_str),
-            None,
-            None
-        )
-        .is_some());
-        // Whitespace-padded LOCALAPPDATA matches Core's `.strip()` (#17).
-        assert!(is_global_cli_home_candidate(
-            &lad.join("hermes"),
-            Some(&home),
-            Some(&padded_lad),
-            None,
-            None
-        )
-        .is_some());
-        // Literal suffix without leading hyphen matches Core (`hermes_constants.py:73-80`) (#17).
-        assert!(is_global_cli_home_candidate(
-            &home.join(".hermesdev"),
-            Some(&home),
-            Some(&lad_str),
-            None,
-            Some("dev")
-        )
-        .is_some());
-        assert!(is_global_cli_home_candidate(
-            &lad.join("hermesdev"),
-            Some(&home),
-            Some(&padded_lad),
-            None,
-            Some("dev")
-        )
-        .is_some());
-        // Blank LOCALAPPDATA must STILL check ~/AppData/Local even when
-        // platform `dirs::data_local_dir()` resolves somewhere else (#17).
-        assert!(is_global_cli_home_candidate(
-            &home.join("AppData").join("Local").join("hermesdev"),
-            Some(&home),
-            Some("   "),
-            Some(&alt_platform_lad),
-            Some("dev")
-        )
-        .is_some());
-        // Literal suffix WITH leading hyphen also matches verbatim.
-        assert!(is_global_cli_home_candidate(
-            &lad.join("hermes-dev"),
-            Some(&home),
-            Some(&lad_str),
-            None,
-            Some("-dev")
-        )
-        .is_some());
-        assert!(is_global_cli_home_candidate(
-            &managed,
-            Some(&home),
-            Some(&lad_str),
-            Some(&alt_platform_lad),
-            Some("dev")
-        )
-        .is_none());
-    }
-
-    #[cfg(unix)]
-    mod persistent;
-    mod probe;
-}
+mod tests;

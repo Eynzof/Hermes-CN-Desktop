@@ -3,6 +3,28 @@ use crate::process::gateway_control::{REQUIRED_MANAGED_CAPABILITIES, REQUIRED_TI
 use serde_json::json;
 use serial_test::serial;
 
+#[test]
+fn capability_probe_allows_cold_start_without_extending_the_total_budget() {
+    assert_eq!(MANAGED_GATEWAY_PROBE_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(
+        MANAGED_GATEWAY_PROBE_BUDGET,
+        Duration::from_secs(if cfg!(windows) { 20 } else { 10 })
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn access_denied_and_quarantine_are_not_timeouts_or_child_exit_codes() {
+    for code in [5, 225, 226] {
+        let error = std::io::Error::from_raw_os_error(code);
+        assert!(blocked_spawn(&error));
+        let hint =
+            probe_failure(Path::new("hermes.exe"), GatewayControlError::Spawn(error)).to_string();
+        assert!(hint.contains("隔离") && hint.contains("hermes.exe") && !hint.contains("超时"));
+    }
+    assert!(!blocked_spawn(&std::io::Error::from_raw_os_error(2)));
+}
+
 fn mock_probe(dir: &Path, failures: u8, managed: bool) -> PathBuf {
     let mut reply = json!({"protocol": 1, "purposes": REQUIRED_TICKET_PURPOSES});
     if managed {
@@ -121,10 +143,13 @@ async fn probe_handles_access_denied_and_localized_stderr_as_startup_failures() 
     let dir = tempfile::tempdir().unwrap();
     let program = mock_probe(dir.path(), 0, true);
     fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(matches!(
-        probe_with(&program, &LaunchEnv::for_drain()).await,
-        Err(AppError::DashboardStartup(_))
-    ));
+    let denied = probe_with(&program, &LaunchEnv::for_drain())
+        .await
+        .unwrap_err();
+    assert!(matches!(denied, AppError::DashboardStartup(_)));
+    assert!(denied.to_string().contains("隔离"), "{denied}");
+    assert!(denied.to_string().contains(&*program.to_string_lossy()));
+    assert!(!denied.to_string().contains("超时"));
     // A 4096-byte tail starts inside a multibyte character.
     fs::write(
         &program,
@@ -157,6 +182,11 @@ async fn probe_timeout_is_a_startup_failure() {
         .await
         .unwrap_err();
     assert!(matches!(error, AppError::DashboardStartup(_)), "{error}");
+    let hint = error.to_string();
+    for word in ["超时", "扫描", "重试"] {
+        assert!(hint.contains(word), "{hint}");
+    }
+    assert!(!hint.contains("隔离"));
     assert_eq!(
         fs::read_to_string(program.with_extension("calls")).unwrap(),
         "1\n"

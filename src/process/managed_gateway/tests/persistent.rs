@@ -115,6 +115,16 @@ fn mock_core() {
                 fs::remove_file(home.join("eof-once")).unwrap();
                 continue;
             }
+            "identify" if std::env::var_os("HERMES_TEST_UNUSABLE").is_some() => {
+                let mut reply = json!({"kind":"hermes-gateway","hermes_home":home,
+                    "pid":pid, "start_time":peer.start_time});
+                if std::env::var("HERMES_TEST_UNUSABLE").unwrap() == "failed" {
+                    reply["state"] = json!("failed");
+                    reply["instance_id"] = json!("owner-1");
+                    reply["runtime_protocol"] = json!(1);
+                }
+                reply
+            }
             "identify" => json!({
                 "pid":pid, "start_time":peer.start_time, "hermes_home":home,
                 "instance_id":"owner-1","runtime_protocol":1,"authority_epoch":1,
@@ -1278,4 +1288,5 @@ async fn network_proxy_version_follows_the_admitted_child_across_reattach_and_re
     lifecycle::drain(&lock, &next, None).await.unwrap();
 }
 
+mod handoff;
 mod quit;
