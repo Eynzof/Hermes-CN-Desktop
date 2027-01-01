@@ -104,6 +104,7 @@ async fn finish_login(
         inner.invalidate_backend();
         inner.oauth_session = Some(session.clone());
         crate::commands::kanban_events::shutdown();
+        crate::commands::voice_live::shutdown();
     }
     let cookies = session.export_cookies();
     drop(inner);
@@ -352,6 +353,7 @@ pub async fn connection_oauth_logout(
             inner.invalidate_backend();
             inner.oauth_session = None;
             crate::commands::kanban_events::shutdown();
+            crate::commands::voice_live::shutdown();
         }
         drop(inner);
         let mut config = connection::read_config();

@@ -12,6 +12,9 @@
 //! - Provides strictly read-only discovery via `hermes gateway attach --json`
 //!   (never passing `--start` or `--recover`).
 
+#[cfg(not(windows))]
+mod interactive;
+
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1736,15 +1739,13 @@ impl NativeGatewayClient {
                 "gateway ticket deadline exhausted".to_string(),
             ));
         }
-        let effective_profile = if purpose == GatewayTicketPurpose::Interactive {
-            None
-        } else {
-            profile.map(str::trim).filter(|p| !p.is_empty())
-        };
+        // A host-scoped /api/ws can multiplex, but Core checks every audio
+        // selector against the interactive grant's actual profile_id.
+        let profile = profile.map(str::trim).filter(|p| !p.is_empty());
+        let routed = routed_gateway_endpoint(&self.endpoint, profile)?;
 
         #[cfg(unix)]
         {
-            let routed = routed_gateway_endpoint(&self.endpoint, effective_profile)?;
             match mint_local_gateway_ticket_unix(&routed, purpose, remaining).await {
                 Ok(ticket) => return Ok(ticket),
                 Err(GatewayControlError::GroupWritableHome(dirs)) => {
@@ -1759,12 +1760,14 @@ impl NativeGatewayClient {
 
         #[cfg(windows)]
         {
-            let routed = routed_gateway_endpoint(&self.endpoint, effective_profile)?;
             super::gateway_control_windows::mint(&routed, purpose, deadline).await
         }
         #[cfg(not(windows))]
-        self.mint_via_bridge_until(purpose, effective_profile, deadline)
-            .await
+        if purpose == GatewayTicketPurpose::Interactive {
+            self.mint_interactive_via_bridge(routed, deadline).await
+        } else {
+            self.mint_via_bridge_until(purpose, profile, deadline).await
+        }
     }
 
     /// Start a single-pass synchronous ticket session bounded by one shared
@@ -1865,21 +1868,18 @@ impl NativeGatewayClient {
             let mut bridge = if let Some(cached) = guard.take() {
                 cached
             } else {
-                let spawned = GatewayTicketsBridge::spawn(
-                    program,
-                    &self.cli_base_args,
-                    &self.cli_env,
-                    remaining,
-                )
-                .await?;
-                if spawned.endpoint().instance_id != self.endpoint.instance_id {
-                    spawned.shutdown_bounded(deadline).await;
-                    return Err(GatewayControlError::StaleOwner(
-                        "gateway instance changed during ticket bridge reconnect".to_string(),
-                    ));
-                }
-                spawned
+                GatewayTicketsBridge::spawn(program, &self.cli_base_args, &self.cli_env, remaining)
+                    .await?
             };
+            if bridge.endpoint().instance_id != self.endpoint.instance_id
+                || (purpose == GatewayTicketPurpose::Interactive
+                    && bridge.endpoint().profile_id != self.endpoint.profile_id)
+            {
+                bridge.shutdown_bounded(deadline).await;
+                return Err(GatewayControlError::StaleOwner(
+                    "gateway identity changed during ticket bridge reconnect".into(),
+                ));
+            }
             let mint_remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if mint_remaining.is_zero() {
                 return Err(GatewayControlError::Timeout(
@@ -2068,7 +2068,7 @@ mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
 
-    fn sample_endpoint(home: &str) -> GatewayEndpoint {
+    pub(super) fn sample_endpoint(home: &str) -> GatewayEndpoint {
         GatewayEndpoint {
             profile_id: home.to_string(),
             instance_id: "gw-instance-1".to_string(),

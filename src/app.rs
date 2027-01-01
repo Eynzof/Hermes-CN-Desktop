@@ -173,6 +173,7 @@ pub fn run_with_extensions(
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         if webview.label() == tray::MAIN_WINDOW_LABEL {
+            commands::voice_live::shutdown();
             log::warn!("Main WebView WebContent process terminated; arming reload self-heal");
             if tray::main_window_hidden_to_tray() {
                 tray::mark_web_content_terminated();
@@ -683,6 +684,10 @@ pub fn run_with_extensions(
             crate::gateway_link::gateway_link_close,
             commands::kanban_events::kanban_events_open,
             commands::kanban_events::kanban_events_close,
+            commands::voice_live::voice_live_open,
+            commands::voice_live::voice_live_send_text,
+            commands::voice_live::voice_live_send_audio,
+            commands::voice_live::voice_live_close,
             commands::kanban_attachments::kanban_reveal_attachment,
             commands::soul_store::soul_store_read,
             commands::soul_store::soul_store_write,
@@ -790,6 +795,7 @@ pub fn run_with_extensions(
             tauri::WindowEvent::Destroyed if window.label() == tray::MAIN_WINDOW_LABEL => {
                 #[cfg(target_os = "macos")]
                 crate::macos_wheel::uninstall();
+                commands::voice_live::shutdown();
                 log::info!("Main window destroyed");
             }
             _ => {}

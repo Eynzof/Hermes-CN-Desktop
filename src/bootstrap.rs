@@ -433,6 +433,7 @@ async fn publish_managed(
     drop(inner);
     if let Some(previous) = previous {
         crate::commands::kanban_events::shutdown();
+        crate::commands::voice_live::shutdown();
         crate::state::checkpoint_ui_wal(&previous);
     }
     Ok(urls)

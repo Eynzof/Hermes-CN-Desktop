@@ -255,6 +255,7 @@ impl AppState {
             inner.hermes_home.clone()
         };
         crate::commands::kanban_events::shutdown();
+        crate::commands::voice_live::shutdown();
         crate::commands::terminal::shutdown();
         crate::prevent_sleep::release_all();
         checkpoint_ui_wal(&home);

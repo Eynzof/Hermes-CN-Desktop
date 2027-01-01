@@ -49,5 +49,6 @@ pub mod tabular_preview;
 pub mod terminal;
 pub mod ui_store;
 pub mod ui_update;
+pub mod voice_live;
 pub mod webview_snapshot;
 pub mod yolo;
