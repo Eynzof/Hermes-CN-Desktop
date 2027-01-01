@@ -3403,10 +3403,12 @@ pub(crate) fn publish_record(record: RuntimeInstallRecord) -> RuntimeInstallUpda
     }
 }
 
-const MAX_ZIP_ENTRIES: usize = 20_000;
-// v0.21's Windows payload (Python, Node, TUI and built-in tools) contains
-// over 5,300 files. Keep a bounded allowance for the supported release.
-const MAX_ZIP_FILES: usize = 10_000;
+const MAX_ZIP_ENTRIES: usize = 24_000;
+// cn.20's Windows payload (Python, Node, TUI, built-in tools, third-party
+// notices, and LGPL python-telegram-bot .py modules) exceeds 10,000 regular
+// files (~10,048). Keep a bounded allowance with headroom while retaining the
+// 2 GiB unpacked size and zip-slip guards.
+const MAX_ZIP_FILES: usize = 18_000;
 const MAX_ZIP_TOTAL_BYTES: u64 = 500 * 1024 * 1024; // 500 MB
 
 // The v0.21 runtime with local voice dependencies expands to over 500 MiB.
@@ -5419,6 +5421,36 @@ mod tests {
         assert_eq!(
             validate_zip_entry_counts(&mut archive).unwrap(),
             (MAX_ZIP_FILES + 1, MAX_ZIP_FILES)
+        );
+    }
+
+    #[test]
+    fn validate_zip_entry_counts_accepts_cn20_windows_runtime_scale() {
+        let dir = TempDir::new().unwrap();
+        let zip_path = dir.path().join("cn20-win-scale.zip");
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+
+        // Exceeds the previous 10,000-file ceiling that rejected cn.20's
+        // Windows archive (~10,048 regular files after LGPL .py expansion).
+        for i in 0..10_500usize {
+            writer
+                .start_file(format!("_internal/f{}.py", i), opts)
+                .unwrap();
+        }
+        for i in 0..1_500usize {
+            writer
+                .add_directory(format!("_internal/d{}/", i), opts)
+                .unwrap();
+        }
+        writer.finish().unwrap();
+
+        let file = std::fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert_eq!(
+            validate_zip_entry_counts(&mut archive).unwrap(),
+            (12_000, 10_500)
         );
     }
 
