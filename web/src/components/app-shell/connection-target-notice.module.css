@@ -117,6 +117,7 @@
 
 .codePillText {
   min-width: 0;
+  line-height: 16px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
