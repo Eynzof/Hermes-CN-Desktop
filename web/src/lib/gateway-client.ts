@@ -228,6 +228,7 @@ export class GatewayClient {
     let syncConnectFailed = false;
     promise = new Promise<void>((resolve, reject) => {
       let settled = false;
+      let ready = false;
       let connectTimer: ReturnType<typeof setTimeout> | null = null;
       let ws: GatewaySocket;
       const isCurrentSocket = () => this.ws === ws;
@@ -246,7 +247,7 @@ export class GatewayClient {
       const settleOpen = () => {
         if (!isCurrentSocket()) return;
         if (settled) return;
-        settled = true;
+        settled = ready = true;
         clearConnectState();
         this.cancelReconnect();
         this.reconnectAttempts = 0;
@@ -327,7 +328,7 @@ export class GatewayClient {
 
         if (ev?.code === 1009 || ev?.origin === "spool_overflow") this.engine?.invalidateAll();
         this.rejectPending(ev?.origin === "spool_overflow" || ev?.origin === "ipc_timeout" ? "unknown_delivery" : "WebSocket closed");
-        const wasReady = settled;
+        const wasReady = ready;
         if (ev?.code === 4401 || ev?.code === 4403) this.authSuspended = true;
         if (!settled) settleConnectError(new Error("WebSocket closed"), "closed");
         else this.setState("closed");
@@ -351,7 +352,7 @@ export class GatewayClient {
         }
 
         if (!this.intentionalClose) {
-          this.emitDisconnect();
+          this.emitDisconnect(false, wasReady ? "ws_connection_lost" : "ws_dial_failed");
           if (ev?.origin && this.autoReconnect && wasReady) this.connect().catch(() => {});
           else this.scheduleReconnect();
         }
@@ -361,6 +362,7 @@ export class GatewayClient {
         // A terminal link error is followed synchronously by onclose with
         // the peer code/reason. Leave the socket current for that dispatch.
         if (!isCurrentSocket() || ws.readyState === WebSocket.CLOSED) return;
+        const wasReady = ready;
         this.ws = null;
         this.rejectPending("WebSocket connection failed");
         if (!settled) {
@@ -370,7 +372,7 @@ export class GatewayClient {
         }
         try { ws.close(); } catch {}
         if (!this.intentionalClose) {
-          this.emitDisconnect();
+          this.emitDisconnect(false, wasReady ? "ws_connection_lost" : "ws_dial_failed");
           this.scheduleReconnect();
         }
       };
@@ -733,8 +735,9 @@ export class GatewayClient {
     this.reconnectAttempts = 0;
 
     if (this.ws || this.connectPromise) {
+      const wasOpen = this._state === "open";
       this.detachSocket("WebSocket connection lost", "closed");
-      this.emitDisconnect(manual && reason !== "liveness");
+      this.emitDisconnect(manual && reason !== "liveness", wasOpen || reason === "liveness" ? "ws_connection_lost" : "ws_dial_failed");
     }
 
     this.connect().catch(() => {});

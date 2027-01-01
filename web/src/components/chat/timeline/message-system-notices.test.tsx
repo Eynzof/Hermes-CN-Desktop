@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
+import { getDefaultStore } from "jotai";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { feedbackCategories } from "@/lib/feedback";
+import { feedbackPanelAtom } from "@/stores/feedback";
 import {
+  buildErrorNoticeFeedbackSeed,
   ErrorNotice,
   FoldedErrorNoticeList,
   foldConsecutiveErrorNotices,
@@ -10,7 +14,9 @@ import {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  getDefaultStore().set(feedbackPanelAtom, null);
 });
 
 describe("ErrorNotice — zero-dead-end actions, stale auto-settlement & ×N folding (H247 1.8)", () => {
@@ -183,5 +189,77 @@ describe("ErrorNotice — zero-dead-end actions, stale auto-settlement & ×N fol
     expect(screen.queryByRole("button", { name: "压缩上下文 (/compress)" })).toBeNull();
     expect(screen.queryByTestId("error-compress-feedback")).toBeNull();
     expect(screen.getByRole("button", { name: "新开对话" })).toBeTruthy();
+  });
+});
+
+describe("ErrorNotice one-click feedback routing (H361 Fix 2)", () => {
+  it.each([
+    ["gateway disconnect", "连接已断开", "model_connection", "gateway_disconnected", "连接异常，"],
+    ["network unreachable", "ECONNREFUSED 127.0.0.1:11434", "model_connection", "network_connection_failed", "模型连接异常，"],
+    ["request timeout", "request timed out after 30s", "model_connection", "request_timeout", "模型连接异常，"],
+    ["TLS cert error", "SSL_CERT_VERIFICATION failed", "model_connection", "ssl_cert_error", "模型连接异常，"],
+  ])("routes %s to model_connection with accurate Chinese summary", (_label, rawText, expectedCategory, expectedSig, expectedPrefix) => {
+    vi.stubGlobal("hermesDesktop", { prepareFeedbackPreview: vi.fn() });
+    render(<ErrorNotice text={rawText} isLatest />);
+    fireEvent.click(screen.getByRole("button", { name: "一键反馈" }));
+
+    const panel = getDefaultStore().get(feedbackPanelAtom);
+    expect(panel).toMatchObject({
+      view: "submit",
+      seed: { category: expectedCategory },
+    });
+    const seed = panel?.view === "submit" ? panel.seed : undefined;
+    expect(seed?.category && Object.hasOwn(feedbackCategories, seed.category)).toBe(true);
+    expect(seed?.description?.startsWith(expectedPrefix)).toBe(true);
+    expect(seed?.description).toContain(`（${expectedSig}）`);
+    expect([...(seed?.description ?? "")].length).toBeGreaterThanOrEqual(10);
+  });
+
+  it.each([
+    ["HTTP 400 invalid request", "HTTP 400 bad request: invalid_request_error", "invalid_request_format", "对话回复异常，"],
+    ["HTTP 401 revoked API key", "401 invalid_api_key private-token", "invalid_api_key", "模型配置或鉴权异常，"],
+    ["HTTP 404 model not found", "404 model_not_found: ghost-model", "model_not_found", "模型配置或鉴权异常，"],
+    ["HTTP 429 rate limit", "429 Too Many Requests", "rate_limit", "对话回复异常，"],
+    ["context overflow", "This model's maximum context length is 128000 tokens", "context_length_exceeded", "对话回复异常，"],
+    ["upstream 503", "503 Service Unavailable", "server_unavailable", "对话回复异常，"],
+    ["missing credentials", "no api key configured", "missing_credentials", "模型配置或鉴权异常，"],
+    ["session storage corrupt", "session store is corrupt", "session_store_corrupt", "会话异常，"],
+    ["generic upstream failure", "private upstream failure payload", "generic", "对话回复异常，"],
+  ])("routes non-connection error (%s) to ui_freeze_or_bug instead of model_connection", (_label, rawText, expectedSig, expectedPrefix) => {
+    vi.stubGlobal("hermesDesktop", { prepareFeedbackPreview: vi.fn() });
+    render(<ErrorNotice text={rawText} isLatest />);
+    fireEvent.click(screen.getByRole("button", { name: "一键反馈" }));
+
+    const panel = getDefaultStore().get(feedbackPanelAtom);
+    expect(panel).toMatchObject({
+      view: "submit",
+      seed: { category: "ui_freeze_or_bug" },
+    });
+    const seed = panel?.view === "submit" ? panel.seed : undefined;
+    expect(seed?.category && Object.hasOwn(feedbackCategories, seed.category)).toBe(true);
+    expect(seed?.description?.startsWith(expectedPrefix)).toBe(true);
+    expect(seed?.description).not.toContain("模型连接异常");
+    expect(seed?.description).toContain(`（${expectedSig}）`);
+    expect(seed?.description).not.toContain("private");
+    expect([...(seed?.description ?? "")].length).toBeGreaterThanOrEqual(10);
+  });
+
+  it("maps macOS local network permission errors to model_connection without forwarding generic text", () => {
+    const macSeed = buildErrorNoticeFeedbackSeed({
+      signature: "macos_local_network_permission",
+      title: "本地网络权限未开启",
+    });
+    expect(macSeed).toEqual({
+      category: "model_connection",
+      description: "连接异常，本地网络权限未开启（macos_local_network_permission）",
+    });
+    const genericSeed = buildErrorNoticeFeedbackSeed({
+      signature: "generic:secret user prompt text",
+      title: "这次回复出错了",
+    });
+    expect(genericSeed).toEqual({
+      category: "ui_freeze_or_bug",
+      description: "对话回复异常，这次回复出错了（generic）",
+    });
   });
 });

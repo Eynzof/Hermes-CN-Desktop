@@ -1,6 +1,7 @@
 import type { GatewayModelProvider, OAuthProvider } from "@hermes/protocol";
 import type { ModelUsageEntry } from "@/lib/model-usage-log";
 import { isSubscriptionProviderSlug } from "@/lib/subscription-providers";
+import { canParseUrl } from "@/lib/url-utils";
 
 export const LIVE_DISCOVERY_FALLBACK_WARNING =
   "Live model discovery is unavailable; showing bundled fallback models.";
@@ -37,7 +38,7 @@ export function isLocalEndpointProvider(provider: GatewayModelProvider): boolean
   const bare = slug.startsWith("custom:") ? slug.slice("custom:".length) : slug;
   if (LOCAL_PROVIDER_SLUGS.has(bare)) return true;
   const url = typeof provider.api_url === "string" ? provider.api_url : "";
-  if (url && URL.canParse(url)) {
+  if (url && canParseUrl(url)) {
     const host = new URL(url).hostname.toLowerCase();
     if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true;
   }

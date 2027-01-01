@@ -3,6 +3,7 @@ import { GatewayClient } from "./gateway-client";
 import { runtime } from "./runtime";
 import * as webappAuth from "./webapp-auth";
 import * as versionCheck from "./version-check";
+import * as telemetryStability from "./telemetry-stability";
 import { rememberSessionMapping, resolveGatewaySessionId } from "./session-map";
 
 class MockWebSocket {
@@ -1524,6 +1525,117 @@ describe("GatewayClient 服务端请求（新内核）", () => {
     ws.readyState = MockWebSocket.CLOSED;
     vi.spyOn(client, "connect").mockResolvedValue(undefined);
     await expect(client.request("sudo.respond", { request_id: "srq-0000000000e1", password: "pw" })).rejects.toThrow("not connected");
+    client.close();
+  });
+});
+
+describe("GatewayClient ws_disconnect stability telemetry attribution (H361 Fix 3)", () => {
+  beforeEach(() => {
+    MockWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("window", {
+      location: {
+        href: "http://localhost:9545/tasks/s1",
+        protocol: "http:",
+      },
+      __HERMES_SESSION_TOKEN__: "token",
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("emits ws_dial_failed (not ws_connection_lost) when socket closes before gateway.ready", async () => {
+    const spy = vi.spyOn(telemetryStability, "recordStabilityError").mockImplementation(() => {});
+    const client = new GatewayClient();
+
+    // Case 1: close before ws.onopen
+    const dial1 = client.connect();
+    MockWebSocket.instances[0]!.close(1006, "boot failed");
+    await expect(dial1).rejects.toThrow("WebSocket closed");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_dial_failed");
+
+    // Case 2: ws.onopen fired, but socket closes before gateway.ready arrives
+    const dial2 = client.connect();
+    const ws2 = MockWebSocket.instances[1]!;
+    ws2.readyState = MockWebSocket.OPEN;
+    ws2.onopen?.();
+    ws2.close(1006, "closed before ready");
+    await expect(dial2).rejects.toThrow("WebSocket closed");
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_dial_failed");
+
+    client.close();
+  });
+
+  it("emits ws_dial_failed once without double-counting when onerror fails before gateway.ready", async () => {
+    const spy = vi.spyOn(telemetryStability, "recordStabilityError").mockImplementation(() => {});
+    const client = new GatewayClient();
+
+    // Subcase A: onerror fires while CONNECTING, then gateway-client calls ws.close() -> triggers onclose synchronously.
+    const dial1 = client.connect();
+    MockWebSocket.instances[0]!.fail();
+    await expect(dial1).rejects.toThrow("WebSocket connection failed");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_dial_failed");
+
+    // Subcase B: browser sets readyState=CLOSED then dispatches onerror followed by onclose.
+    const dial2 = client.connect();
+    const ws2 = MockWebSocket.instances[1]!;
+    ws2.readyState = MockWebSocket.CLOSED;
+    ws2.onerror?.();
+    ws2.close(1006, "terminal error");
+    await expect(dial2).rejects.toThrow("WebSocket closed");
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_dial_failed");
+
+    client.close();
+  });
+
+  it("emits ws_connection_lost when an established connection drops via onclose or onerror", async () => {
+    const spy = vi.spyOn(telemetryStability, "recordStabilityError").mockImplementation(() => {});
+    const client = new GatewayClient();
+
+    // Drop after ready via onclose
+    const conn1 = client.connect();
+    MockWebSocket.instances[0]!.open();
+    await conn1;
+    MockWebSocket.instances[0]!.close(1006, "dropped");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_connection_lost");
+
+    // Drop after ready via onerror (must not double-count on synchronous ws.close())
+    const conn2 = client.connect();
+    MockWebSocket.instances[1]!.open();
+    await conn2;
+    MockWebSocket.instances[1]!.fail();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_connection_lost");
+
+    client.close();
+  });
+
+  it("preserves ws_auth_failed on 4401 and 4403 closes both before and after gateway.ready", async () => {
+    const spy = vi.spyOn(telemetryStability, "recordStabilityError").mockImplementation(() => {});
+    const client = new GatewayClient();
+
+    // 4401 during handshake (before ready)
+    const dial = client.connect();
+    MockWebSocket.instances[0]!.close(4401, "unauthenticated");
+    await expect(dial).rejects.toThrow("WebSocket closed");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_auth_failed");
+
+    // 4403 after ready
+    const conn = client.connect();
+    MockWebSocket.instances[1]!.open();
+    await conn;
+    MockWebSocket.instances[1]!.close(4403, "origin_mismatch");
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy).toHaveBeenLastCalledWith("ws_disconnect", "ws_auth_failed");
+
     client.close();
   });
 });

@@ -62,10 +62,14 @@ it.each([["反馈问题", "submit"], ["查看进度 · 我的反馈", "receipts"
   expect(panel()?.view).toBe(view);
 });
 
-it.each(["private user prompt", "401 invalid_api_key private assistant content"])("never copies raw error details into a model report", (message) => {
+it.each([
+  ["private user prompt", "ui_freeze_or_bug"],
+  ["401 invalid_api_key private assistant content", "ui_freeze_or_bug"],
+  ["ECONNREFUSED private proxy endpoint", "model_connection"],
+] as const)("never copies raw error details into a chat error report (%s)", (message, expectedCategory) => {
   render(<ErrorNotice text={message} />);
   fireEvent.click(screen.getByText("一键反馈"));
-  expect(panel()).toMatchObject({ view: "submit", seed: { category: "model_connection" } });
+  expect(panel()).toMatchObject({ view: "submit", seed: { category: expectedCategory } });
   expect(JSON.stringify(panel())).not.toContain("private");
 });
 

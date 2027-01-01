@@ -11,10 +11,11 @@ import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import {
   errorNoticeSignature,
   presentError,
+  type ErrorPresentation,
   type ErrorPresentationAction,
 } from "@/lib/error-presentation";
 import { openExternalUrl } from "@/lib/external-links";
-import { canGiveFeedback } from "@/lib/feedback";
+import { canGiveFeedback, type FeedbackSeed } from "@/lib/feedback";
 import { openFeedback } from "@/stores/feedback";
 import { SmoothCollapse } from "../tool-trace";
 import s from "../message-timeline.module.css";
@@ -232,6 +233,64 @@ export interface ErrorNoticeProps {
   errorSource?: RemoteErrorContext["source"];
 }
 
+const CONNECTION_ERROR_SIGNATURES: ReadonlySet<string> = new Set([
+  "gateway_disconnected",
+  "network_connection_failed",
+  "request_timeout",
+  "ssl_cert_error",
+  "macos_local_network_permission",
+]);
+
+const MODEL_CONFIG_OR_AUTH_ERROR_SIGNATURES: ReadonlySet<string> = new Set([
+  "auth_session_expired",
+  "missing_credentials",
+  "invalid_api_key",
+  "insufficient_balance",
+  "forbidden_region",
+  "model_not_found",
+  "ambiguous_provider_model",
+  "unsupported_capability",
+]);
+
+const SESSION_STORAGE_ERROR_SIGNATURES: ReadonlySet<string> = new Set([
+  "session_busy",
+  "session_store_corrupt",
+  "session_store_busy",
+  "storage_unavailable",
+]);
+
+/**
+ * Route chat error one-click feedback to the accurate supported category and
+ * sanitized Chinese summary. Only actual connection/network/timeout/TLS/gateway
+ * failures map to `model_connection`; upstream model HTTP/auth/quota/context/
+ * format/generic failures map to `ui_freeze_or_bug`.
+ */
+export function buildErrorNoticeFeedbackSeed(
+  shown: Pick<ErrorPresentation, "signature" | "title">,
+): FeedbackSeed {
+  // Generic signatures include normalized raw text. Never forward it.
+  const safeSignature = shown.signature.startsWith("generic:") ? "generic" : shown.signature;
+  if (CONNECTION_ERROR_SIGNATURES.has(safeSignature)) {
+    const prefix =
+      safeSignature === "gateway_disconnected" || safeSignature === "macos_local_network_permission"
+        ? "连接异常，"
+        : "模型连接异常，";
+    return {
+      category: "model_connection",
+      description: `${prefix}${shown.title}（${safeSignature}）`,
+    };
+  }
+  const prefix = MODEL_CONFIG_OR_AUTH_ERROR_SIGNATURES.has(safeSignature)
+    ? "模型配置或鉴权异常，"
+    : SESSION_STORAGE_ERROR_SIGNATURES.has(safeSignature)
+      ? "会话异常，"
+      : "对话回复异常，";
+  return {
+    category: "ui_freeze_or_bug",
+    description: `${prefix}${shown.title}（${safeSignature}）`,
+  };
+}
+
 export function ErrorNotice({
   text,
   onRetry,
@@ -324,12 +383,13 @@ export function ErrorNotice({
       <div className={ns.titleRow}>
         <div className={s.systemNoticeTitle}>{shown.title}</div>
         {!isSettled && canGiveFeedback() && (
-          <button type="button" className={ns.secondaryLink} onClick={() => openFeedback({
-            category: "model_connection",
-            // Generic signatures include normalized raw text. Never forward it.
-            description: "模型连接异常，" + shown.title + "（" +
-              (shown.signature.startsWith("generic:") ? "generic" : shown.signature) + "）",
-          })}>一键反馈</button>
+          <button
+            type="button"
+            className={ns.secondaryLink}
+            onClick={() => openFeedback(buildErrorNoticeFeedbackSeed(shown))}
+          >
+            一键反馈
+          </button>
         )}
         {repeatCount > 1 ? (
           <span

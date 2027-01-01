@@ -464,11 +464,13 @@ describe("update_outcome, stability_daily, and server protocol sanitization", ()
     recordStabilityError("frontend_boundary", "TypeError: /Users/alice/secret.ts:12");
     recordStabilityError("ws_disconnect", "ws_connection_lost");
     recordStabilityError("ws_disconnect", "ws_connection_lost");
+    recordStabilityError("ws_disconnect", "ws_dial_failed");
 
     const snap = snapshotStabilityErrorsForReport();
     expect(snap.errors).toEqual([
       { category: "ws_disconnect", error_code: "ws_connection_lost", count: 2 },
       { category: "frontend_boundary", error_code: "unknown_error", count: 1 },
+      { category: "ws_disconnect", error_code: "ws_dial_failed", count: 1 },
     ]);
 
     const start = 30_000_000;
@@ -482,6 +484,7 @@ describe("update_outcome, stability_daily, and server protocol sanitization", ()
       errors: [
         { category: "ws_disconnect", error_code: "ws_connection_lost", count: 2 },
         { category: "frontend_boundary", error_code: "unknown_error", count: 1 },
+        { category: "ws_disconnect", error_code: "ws_dial_failed", count: 1 },
       ],
     });
     expect(JSON.stringify(posted)).not.toMatch(/alice|secret/i);
