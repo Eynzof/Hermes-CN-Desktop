@@ -1,6 +1,7 @@
 import { getDefaultStore } from "jotai";
 import { runtime } from "./runtime";
 import { debugBus } from "./debug-bus";
+import { classifyOperationError } from "./error-normalizer";
 import { handleWebappUnauthenticatedResponse } from "./webapp-auth";
 import { activeProfileAtom } from "@/stores/ui";
 import { AttachmentUploadResult } from "@hermes/protocol";
@@ -748,7 +749,11 @@ export async function readImageBytesFromPath(
   } catch (failure) {
     const heicError = extractHeicIpcError(failure, path);
     if (heicError) throw heicError;
-    return null;
+    const { title } = classifyOperationError(failure, {
+      domain: "operation",
+      fallbackTitle: "无法读取所选图片，请检查文件和读取权限后重试。",
+    });
+    throw new Error(title.replace(/^(?:请求参数无效|文件操作失败|请求地址超出允许范围)：/, ""));
   }
   if (!dataUrl) return null;
 
