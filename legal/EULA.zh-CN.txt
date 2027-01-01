@@ -7,7 +7,7 @@ Hermes Agent 中文社区桌面版（v1.0.x）最终用户许可协议与使用�
 
 一、产品定位与许可说明
 1. 桌面端客户端许可：本软件桌面端客户端的非商业使用遵守仓库根目录 LICENSE 文件中的 PolyForm Noncommercial License 1.0.0。个人学习、研究、实验、测试、兴趣项目及许可证明确允许的非商业组织，均可在非商业目的下免费使用、复制、修改与分发，并须保留原始版权声明、Required Notice 与 LICENSE 文件。
-2. 开源内核与第三方组件（MIT 许可）：本软件内置及集成的上游 Hermes Agent 核心能力（NousResearch/hermes-agent）及相关社区技能/组件（如 agency-agents 等）遵循 MIT 开源许可证（MIT License），完整许可证文本随应用打包分发（hermes-agent.MIT.txt、agency-agents.MIT.txt）；界面字体 HarmonyOS Sans 遵循其原始许可协议（HarmonyOS_Sans_LICENSE.txt）随应用分发。
+2. 开源内核与第三方组件：本软件内置及集成的上游 Hermes Agent 核心能力（NousResearch/hermes-agent）及相关社区技能/组件（如 agency-agents 等）遵循 MIT 开源许可证（MIT License），完整许可证文本随应用打包分发（hermes-agent.MIT.txt、agency-agents.MIT.txt）；界面字体 HarmonyOS Sans 遵循其原始许可协议（HarmonyOS_Sans_LICENSE.txt）随应用分发；其余随包分发的第三方开源与商业许可组件清单及 LGPL 可替换组件说明见 THIRD_PARTY_NOTICES.txt。
 3. 商业使用与企业授权：将本软件桌面端用于商业产品、商业服务、商业分发、商业集成、托管销售或企业营利性业务场景，须提前取得青岛万德缦思网络科技有限公司的单独书面商业授权。
    - 授权主体：青岛万德缦思网络科技有限公司（https://wanderminds.cn）
    - 企业服务与商业授权：https://hermesagent.org.cn/enterprise
