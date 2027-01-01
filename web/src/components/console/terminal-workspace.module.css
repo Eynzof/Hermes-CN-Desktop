@@ -39,10 +39,20 @@
 }
 
 .workspace[data-variant="rail"] .toolbar {
-  height: 32px;
-  min-height: 32px;
-  padding: 0 8px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
   gap: 4px;
+}
+
+.workspace[data-variant="rail"][data-terminal-appearance="light"] .toolbar {
+  background: var(--h-bg-pane);
+  border-bottom-color: var(--h-line-soft);
+}
+
+.workspace[data-variant="rail"][data-terminal-appearance="dark"] .toolbar {
+  background: var(--h-term-bg);
+  border-bottom-color: var(--h-term-border-soft);
 }
 
 .toolbarLeft {
@@ -84,12 +94,20 @@
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+  box-sizing: border-box;
   transition: background-color 0.12s, color 0.12s;
 }
 
 .workspace[data-variant="rail"] .termTab {
   font-size: 11.5px;
   max-width: 128px;
+}
+
+.workspace[data-variant="rail"] .termTab:only-child {
+  flex: 0 1 auto;
+  min-width: 56px;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .termTab:hover {
@@ -112,10 +130,13 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   cursor: pointer;
 }
 
 .tabTitle {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -136,8 +157,8 @@
 }
 
 .statusDot {
-  width: 8px;
-  height: 8px;
+  width: var(--h-status-dot-size);
+  height: var(--h-status-dot-size);
   border-radius: 50%;
   flex-shrink: 0;
   background: var(--h-term-fg-dim, var(--h-text-4));
@@ -464,22 +485,8 @@
   padding: 12px 16px 8px 16px;
 }
 
-/* Subtle top focus hairline so keyboard focus in terminal vs chat is immediately legible */
-.surfaceRoot::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: transparent;
-  pointer-events: none;
-  z-index: 8;
-  transition: background-color 140ms ease;
-}
-
-.surfaceRoot[data-focused="true"]::before {
-  background: var(--h-term-focus-edge, var(--h-line-strong));
+.workspace[data-variant="rail"] .surfaceRoot {
+  padding: 12px 12px 8px 12px;
 }
 
 .xtermMount {

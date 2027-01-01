@@ -45,7 +45,7 @@ describe("ChatFrostedHeader H232 topbar additions (Home channel & #475 export)",
     expect(onExport).toHaveBeenCalledWith("json");
   });
 
-  it("P1-1: disables both topbar YOLO pill and popover YOLO toggle when sessionYolo.disabled is true", () => {
+  it("P1-1 / H356b: omits redundant topbar YOLO pill and disables popover YOLO toggle when sessionYolo.disabled is true", () => {
     const onToggle = vi.fn();
     render(
       <ChatFrostedHeader
@@ -70,10 +70,8 @@ describe("ChatFrostedHeader H232 topbar additions (Home channel & #475 export)",
       />,
     );
 
-    const pill = screen.getByTestId("session-yolo-active-pill") as HTMLButtonElement;
-    expect(pill.disabled).toBe(true);
-    fireEvent.click(pill);
-    expect(onToggle).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("session-yolo-active-pill")).toBeNull();
+    expect(screen.queryByTestId("session-yolo-global-badge")).toBeNull();
 
     fireEvent.click(screen.getByTestId("chat-options-menu-trigger"));
     const toggle = screen.getByTestId("session-yolo-toggle") as HTMLButtonElement;
