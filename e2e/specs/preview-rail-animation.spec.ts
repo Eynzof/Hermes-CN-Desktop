@@ -212,7 +212,9 @@ test.describe("PreviewRail 展开与收起", () => {
     test(overlay ? "浮层滑动时聊天列宽度不变" : "分栏开合只改变一次布局，面板可见边缘对称滑动", async ({
       page, browserName,
     }) => {
-      if (overlay) await page.setViewportSize({ width: 700, height: 800 });
+      // Mobile (<768px) hides the rail. Keep its desktop host under the
+      // 721px split threshold even with only the 72px navigation rail.
+      if (overlay) await page.setViewportSize({ width: 780, height: 800 });
       await installSessionFixtures(page);
       await page.goto(`/tasks/${SESSION_ID}`);
       const shell = page.getByTestId("preview-rail-shell");
