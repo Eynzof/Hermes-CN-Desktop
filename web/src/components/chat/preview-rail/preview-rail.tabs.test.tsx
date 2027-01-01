@@ -10,6 +10,7 @@ import { registerEscapeHandler } from "@/lib/shortcut-registry";
 import { stepFindIndex, type FindMatchItem } from "@/lib/chat-find";
 import {
   __resetPreviewRailAutoOpenStateForTests,
+  previewEditorDirtyAtom,
   previewRailDismissedSessionsAtom,
 } from "@/stores/preview-rail";
 import { PREVIEW_RAIL_WIDTH_STORAGE_KEY } from "../panel-resize";
@@ -24,6 +25,7 @@ afterEach(() => {
   cleanup();
   window.localStorage.removeItem(PREVIEW_RAIL_WIDTH_STORAGE_KEY);
   __resetPreviewRailAutoOpenStateForTests();
+  getDefaultStore().set(previewEditorDirtyAtom, false);
   delete window.__HERMES_RUNTIME__;
 });
 
@@ -136,12 +138,26 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
 
     // Switching to 子 Agent tab clears timeline highlights cleanly and renders active subagents + badge.
     const subagentTab = screen.getByRole("tab", { name: "子 Agent" });
+    expect(subagentTab.querySelector('svg[data-hermes-icon="nav-agent"][aria-hidden="true"]')).not.toBeNull();
     expect(screen.getByTestId("preview-rail-subagent-badge").textContent).toBe("1");
     fireEvent.click(subagentTab);
 
     expect(container.querySelectorAll('mark[data-find-match="true"]')).toHaveLength(0);
     expect(screen.getByTestId("preview-rail-subagents-tab")).toBeTruthy();
     expect(screen.getByText("分析缓存失效原因")).toBeTruthy();
+  });
+
+  it("H343: renders dirty dot and active subagent count badge alongside decorative icons without breaking tab queries", () => {
+    getDefaultStore().set(previewEditorDirtyAtom, true);
+    render(<IntegratedFindHarness initialTab="files" />);
+
+    const filesTab = screen.getByRole("tab", { name: "文件 有未保存的修改" });
+    expect(filesTab.querySelector('svg[data-hermes-icon="doc-folder"][aria-hidden="true"]')).not.toBeNull();
+    expect(filesTab.querySelector('[aria-label="有未保存的修改"]')).not.toBeNull();
+
+    const subagentTab = screen.getByRole("tab", { name: "子 Agent" });
+    expect(subagentTab.querySelector('svg[data-hermes-icon="nav-agent"][aria-hidden="true"]')).not.toBeNull();
+    expect(screen.getByTestId("preview-rail-subagent-badge").textContent).toBe("1");
   });
 
   it("keeps 子 Agent and 查找 tabs enabled in remote mode while local-only tabs remain disabled", () => {
@@ -558,13 +574,22 @@ describe("PreviewRail integrated 子 Agent & 查找 tabs", () => {
         "子 Agent",
         "查找",
       ]);
-      // Pure text tabs contain zero redundant leading icons (only icon-only 查找 carries an svg)
-      for (const tab of tabs) {
-        if (tab.getAttribute("data-icon-only") === "true") {
-          expect(tab.querySelector("svg")).not.toBeNull();
-        } else {
-          expect(tab.querySelector("svg")).toBeNull();
-        }
+      // Every visible tab renders a decorative @hermes/icons SVG while preserving exact accessible names.
+      const expectedIcons = [
+        ["文件", "doc-folder"],
+        ["改动", "ai-git-review"],
+        ["轨迹", "sys-activity"],
+        ["产物", "nav-artifacts"],
+        ["终端", "ai-terminal"],
+        ["子 Agent", "nav-agent"],
+        ["查找", "chat-search"],
+      ] as const;
+      for (const [index, [name, iconId]] of expectedIcons.entries()) {
+        const tab = tabs[index]!;
+        const icon = tab.querySelector("svg[aria-hidden=\"true\"]");
+        expect(icon).not.toBeNull();
+        expect(icon?.getAttribute("data-hermes-icon")).toBe(iconId);
+        expect(tab.getAttribute("aria-label") || tab.textContent).toBe(name);
       }
       expect(screen.getByRole("tab", { name: "改动" }).getAttribute("aria-selected")).toBe("true");
       expect(screen.getByTestId("preview-rail-review-tab")).toBeTruthy();
