@@ -520,4 +520,35 @@ describe("Demo Mode v1.1.1 Overhaul (WanderMemory, MCP, Voice, 6-IM, Skills, Pro
       window.location.origin,
     );
   });
+
+  it("DeepSeek V4 alignment: exposes deepseek-flash / deepseek-v4-pro (1M context) with zero deepseek-v3/r1 remnants", async () => {
+    const { store, transport } = setup();
+    expect(store.modelInfo.model).toBe("deepseek-flash");
+    expect(store.modelInfo.effective_context_length).toBe(1_048_576);
+    const dsProvider = store.modelOptions.providers.find((p) => p.slug === "deepseek");
+    expect(dsProvider?.models).toEqual(["deepseek-flash", "deepseek-v4-pro"]);
+    expect(dsProvider?.capabilities?.["deepseek-flash"]?.context_window).toBe(1_048_576);
+    expect(dsProvider?.capabilities?.["deepseek-flash"]?.supports_vision).toBe(true);
+    expect(dsProvider?.capabilities?.["deepseek-v4-pro"]?.context_window).toBe(1_048_576);
+
+    const configRaw = await transport.fetchJSON<{ yaml: string }>("/api/config/raw");
+    expect(configRaw.yaml).toContain("default: deepseek-flash");
+
+    const serialized = JSON.stringify({
+      config: store.config,
+      modelInfo: store.modelInfo,
+      modelOptions: store.modelOptions,
+      moaConfig: store.moaConfig,
+      profiles: store.profiles,
+      roster: store.roster,
+      cronRunsByJobId: store.cronRunsByJobId,
+      analytics: store.analytics,
+      turnStats: store.turnStats,
+      sessions: Array.from(store.sessions.values()),
+      wanderWiki: store.wanderWiki,
+      v111: store.v111,
+      configRawYaml: configRaw.yaml,
+    });
+    expect(serialized).not.toMatch(/deepseek-v3|deepseek-r1|v3\.2/i);
+  });
 });

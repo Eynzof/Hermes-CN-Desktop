@@ -109,7 +109,7 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
   };
 
   const config: Record<string, unknown> = {
-    model: { default: "deepseek-v3.2", provider: "deepseek", supports_vision: true, context_length: 128_000 },
+    model: { default: "deepseek-flash", provider: "deepseek", supports_vision: true, context_length: 1_048_576 },
     fallback_providers: [
       { provider: "dashscope", model: "qwen3.5-plus" },
       { provider: "zhipu", model: "glm-5" },
@@ -117,7 +117,7 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
     ],
     auxiliary: {
       vision: { provider: "dashscope", model: "qwen3.5-plus" },
-      compression: { provider: "deepseek", model: "deepseek-v3.2" },
+      compression: { provider: "deepseek", model: "deepseek-flash" },
     },
     agent: { image_input_mode: "auto", max_turns: 40, reasoning_effort: "medium" },
     memory: {
@@ -171,33 +171,33 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
   };
 
   const modelInfo: ModelInfo = {
-    model: "deepseek-v3.2",
+    model: "deepseek-flash",
     provider: "deepseek",
-    auto_context_length: 128_000,
-    config_context_length: 128_000,
-    effective_context_length: 128_000,
+    auto_context_length: 1_048_576,
+    config_context_length: 1_048_576,
+    effective_context_length: 1_048_576,
     capabilities: {
       supports_tools: true,
       supports_vision: true,
       supports_reasoning: true,
       supports_reasoning_control: true,
-      context_window: 128_000,
+      context_window: 1_048_576,
     },
   };
 
   const modelOptions: ModelOptionsResult = {
-    model: "deepseek-v3.2",
+    model: "deepseek-flash",
     provider: "deepseek",
     providers: [
       {
         slug: "deepseek",
         name: "DeepSeek",
-        models: ["deepseek-v3.2", "deepseek-r1"],
+        models: ["deepseek-flash", "deepseek-v4-pro"],
         total_models: 2,
         is_current: true,
         capabilities: {
-          "deepseek-v3.2": { supports_tools: true, supports_vision: true, supports_reasoning: true, context_window: 128_000 },
-          "deepseek-r1": { supports_tools: true, supports_reasoning: true, context_window: 128_000 },
+          "deepseek-flash": { supports_tools: true, supports_vision: true, supports_reasoning: true, context_window: 1_048_576 },
+          "deepseek-v4-pro": { supports_tools: true, supports_reasoning: true, context_window: 1_048_576 },
         },
       },
       {
@@ -235,11 +235,11 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
       "writing-and-review": {
         enabled: true,
         reference_models: [
-          { provider: "deepseek", model: "deepseek-v3.2", enabled: true },
+          { provider: "deepseek", model: "deepseek-flash", enabled: true },
           { provider: "dashscope", model: "qwen3.5-plus", enabled: true },
           { provider: "moonshot", model: "kimi-k2.5", enabled: true },
         ],
-        aggregator: { provider: "deepseek", model: "deepseek-v3.2" },
+        aggregator: { provider: "deepseek", model: "deepseek-v4-pro" },
         fanout: "parallel",
       },
     },

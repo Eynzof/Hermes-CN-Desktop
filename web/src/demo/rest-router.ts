@@ -215,7 +215,7 @@ export function createDemoTransportHooks(
           name,
           path: `/demo/.hermes/profiles/${name}`,
           is_default: false,
-          model: String(body.model || "deepseek-v3.2"),
+          model: String(body.model || "deepseek-flash"),
           provider: String(body.provider || "deepseek"),
           has_env: true,
           skill_count: 4,
@@ -232,7 +232,7 @@ export function createDemoTransportHooks(
           is_default: false,
           display_name: name,
           description: String(body.description || "演示模式新建智能体档案"),
-          model: String(body.model || "deepseek-v3.2"),
+          model: String(body.model || "deepseek-flash"),
           provider: String(body.provider || "deepseek"),
           has_avatar: false,
           ui_meta: null,
@@ -263,7 +263,7 @@ export function createDemoTransportHooks(
       if (name === store.activeProfile && model) {
         store.modelInfo = { ...store.modelInfo, model, ...(provider ? { provider } : {}) };
       }
-      return { ok: true, provider: provider || prof?.provider || "deepseek", model: model || prof?.model || "deepseek-v3.2" };
+      return { ok: true, provider: provider || prof?.provider || "deepseek", model: model || prof?.model || "deepseek-flash" };
     }
     const soulMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/soul$/);
     if (soulMatch) {

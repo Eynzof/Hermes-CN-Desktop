@@ -317,7 +317,7 @@ export function handleCronRoute(
         end_reason: "completed",
         is_active: false,
         profile: job.profile ?? "default",
-        model: "deepseek-v3.2",
+        model: "deepseek-flash",
         title: `${job.name ?? job.id}（演示立即运行）`,
         preview: "演示模式模拟执行完成，已生成最新简报摘要（未真实外发消息）。",
         summary: "演示模式模拟执行完成，已生成最新简报摘要（未真实外发消息）。",
