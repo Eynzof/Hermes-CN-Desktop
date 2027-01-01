@@ -83,6 +83,12 @@ impl Snapshot {
         })
     }
 
+    /// Use this generation's proxy settings for a request with pinned DNS.
+    pub(crate) fn external_builder(&self) -> Result<reqwest::ClientBuilder, &'static str> {
+        Ok(Routes::new(&self.config, &self.system)?
+            .builder(crate::commands::api_proxy::external_builder()))
+    }
+
     pub fn summary(&self) -> Summary {
         self.system.summary()
     }

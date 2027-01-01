@@ -547,6 +547,23 @@ describe("provider credential persistence", () => {
 });
 
 describe("provider request and credential boundaries", () => {
+  it("allows Coding Plan list refresh at a draft LAN HTTP endpoint only with a new key", async () => {
+    mocks.envVars = { GLM_CODING_API_KEY: makeEnv() };
+    renderModels();
+    fireEvent.click(document.getElementById("provider-zai-coding-cn")!);
+    const baseUrl = "http://192.168.1.10:11434/v1";
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: baseUrl } });
+    const refresh = screen.getByRole("button", { name: "刷新模型列表" }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("GLM_CODING_API_KEY"), { target: { value: "draft-key" } });
+    expect(refresh.disabled).toBe(false);
+    fireEvent.click(refresh);
+    await waitFor(() => expect(mocks.listModels).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "custom-draft", base_url: baseUrl, api_key: "draft-key",
+    })));
+    expect(mocks.revealEnv).not.toHaveBeenCalled();
+  });
+
   it.each(["http://relay.local/v1", "http://127.0.0.1:9999/v1"])(
     "does not let Core inject the builtin key when probing %s", async baseUrl => {
       mocks.envVars = { DEEPSEEK_API_KEY: makeEnv() };

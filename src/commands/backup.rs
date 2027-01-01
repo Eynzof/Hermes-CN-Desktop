@@ -1527,6 +1527,7 @@ async fn rescan_and_read_restored_profile(
         .map_err(control_error)?;
     let config = super::api_proxy::api_request_impl_native_gateway(
         super::api_proxy::ApiRequestInput {
+            allow_model_endpoint: false,
             path: gateway_control::append_profile_query("/api/config", profile),
             method: None,
             headers: None,

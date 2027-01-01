@@ -61,6 +61,7 @@ pub(crate) async fn authenticated_get<R: tauri::Runtime>(
     let result = api_request_from_state_for_caller(
         app,
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: format!("{path}?profile={}", urlencoding::encode(profile)),
             method: None,
             headers: None,

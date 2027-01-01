@@ -305,6 +305,8 @@ export async function fetchDevSessionToken(): Promise<string | undefined> {
 }
 
 export interface ExternalRequestInit extends RequestInit {
+  /** Opt in at model call sites only. Never forward this IPC flag to browser fetch. */
+  allowModelEndpoint?: boolean;
   redactSecrets?: readonly string[];
   omitErrorBody?: boolean;
   /** When set, reject any HTTP status other than this exact status code (e.g. 200). */
@@ -314,16 +316,25 @@ export interface ExternalRequestInit extends RequestInit {
 /** Diagnostics must inspect non-JSON/failed replies without logging provider data to debugBus. */
 export async function fetchExternalProbe(
   path: string,
-  init: { method: "GET" | "POST"; headers: Record<string, string>; body?: string; signal?: AbortSignal },
+  init: {
+    method: "GET" | "POST";
+    headers: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+    allowModelEndpoint?: boolean;
+  },
 ) {
   if (isDemoMode()) {
     throw new Error("演示模式已拦截外部探测请求");
   }
-  const { signal, method, headers, body } = init;
+  const { signal, method, headers, body, allowModelEndpoint } = init;
   throwIfAborted(signal);
   const externalRequest = window.hermesDesktop?.externalRequest;
   if (externalRequest) {
-    const result = await raceAbort(externalRequest({ path, method, headers, body: body ?? null }), signal);
+    const result = await raceAbort(externalRequest({
+      path, method, headers, body: body ?? null,
+      ...(allowModelEndpoint === true && { allowModelEndpoint }),
+    }), signal);
     return { status: result.status, headers: result.headers, body: result.body };
   }
   return fetchExternalBrowser(path, {
@@ -393,7 +404,7 @@ export async function fetchExternalJSON<T>(
   if (isDemoMode()) {
     throw new Error("演示模式已拦截外部网络请求");
   }
-  const { redactSecrets, omitErrorBody, expectedStatus, ...fetchInit } = init ?? {};
+  const { redactSecrets, omitErrorBody, expectedStatus, allowModelEndpoint, ...fetchInit } = init ?? {};
   const headers = (fetchInit.headers as Record<string, string>) ?? {};
   const safeUrl = sanitizeTransportText(url, redactSecrets);
   const externalRequest = window.hermesDesktop?.externalRequest;
@@ -406,6 +417,7 @@ export async function fetchExternalJSON<T>(
         method: fetchInit.method,
         headers,
         body: typeof fetchInit.body === "string" ? fetchInit.body : null,
+        ...(allowModelEndpoint === true && { allowModelEndpoint }),
       }),
       signal,
     );

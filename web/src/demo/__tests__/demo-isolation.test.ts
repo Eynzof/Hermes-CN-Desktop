@@ -179,6 +179,11 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
     // External network helpers hard-fail without calling fetch or real bridge
     await expect(fetchExternalProbe("https://example.com", { method: "GET", headers: {} })).rejects.toThrow(/演示模式/);
     await expect(fetchExternalJSON("https://example.com/api")).rejects.toThrow(/演示模式/);
+    const modelUrl = "http://192.168.1.10:11434/v1/models";
+    await expect(fetchExternalJSON(modelUrl, { allowModelEndpoint: true })).rejects.toThrow(/演示模式/);
+    await expect(fetchExternalProbe(modelUrl, {
+      method: "GET", headers: {}, allowModelEndpoint: true,
+    })).rejects.toThrow(/演示模式/);
     await expect(fetchExternalText("https://example.com/doc")).rejects.toThrow(/演示模式/);
     await expect(downloadExternalImageFile("https://example.com/pic.png")).rejects.toThrow(/演示模式/);
 

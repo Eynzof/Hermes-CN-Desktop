@@ -38,6 +38,17 @@ afterEach(() => {
 });
 
 describe("model diagnostics · protocols", () => {
+  it.each([
+    "http://public.test/v1", "http://127.example.test/v1", "http://192.168.1.10:11434/v1",
+    "http://[fd00::1]:8000/v1", "https://10.0.0.1/v1",
+  ])("opts in for all three desktop diagnostics at %s", async baseUrl => {
+    enqueue(list, chat, tools);
+    const rows = await runModelDiagnostics({ ...input, baseUrl });
+    expect(rows.map(row => row.kind)).toEqual(["ok", "ok", "ok"]);
+    expect(request(0).path).toBe(baseUrl + "/models");
+    for (const [req] of external.mock.calls) expect(req).toHaveProperty("allowModelEndpoint", true);
+  });
+
   it("issues one list request then two bounded non-streaming requests without executing tools", async () => {
     enqueue(list, chat, tools);
     const onResult = vi.fn();
@@ -138,8 +149,8 @@ describe("model diagnostics · failures", () => {
   it.each([
     "https://alice:password@relay.test/v1", "https://alice@relay.test",
     "https://relay.test/v1?key=secret", "https://relay.test/v1?", "https://relay.test/#token",
-    "file:///bad", "malformed", "http://public.test/v1", "https://relay.test/v1/" + input.apiKey,
-    "http://127.example.test/v1", "https://relay.test/v1/sk-example-private-key-7654321",
+    "file:///bad", "malformed", "ftp://public.test/v1", "https://relay.test/v1/" + input.apiKey,
+    "http://relay.test/v1?key=secret", "https://relay.test/v1/sk-example-private-key-7654321",
   ])("rejects unsafe addresses before I/O (%#)", async baseUrl => {
     expect(await runModelDiagnostics({ ...input, baseUrl })).toEqual([{ stage: "models", kind: "invalidUrl" }]);
     expect(external).not.toHaveBeenCalled();
@@ -344,6 +355,13 @@ describe("model diagnostics · request IDs and cancellation", () => {
     });
     expect(await runModelDiagnostics(input, { isCurrent: () => active })).toEqual([]);
     expect(external).toHaveBeenCalledOnce();
+  });
+
+  it("retains the non-local HTTP restriction without the desktop bridge", async () => {
+    vi.stubGlobal("window", {});
+    const rows = await runModelDiagnostics({ ...input, baseUrl: "http://public.test/v1" });
+    expect(rows).toEqual([{ stage: "models", kind: "invalidUrl" }]);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("uses browser response headers on HTTP errors and excludes cookies, redirects and session auth", async () => {

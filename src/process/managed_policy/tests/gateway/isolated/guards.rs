@@ -299,6 +299,7 @@ async fn isolated_proxy_rejects_registry_and_selectors_before_auth() {
             ("GET", "/api/header", true),
         ] {
             let input = api_proxy::ApiRequestInput {
+                allow_model_endpoint: false,
                 method: Some(method.into()),
                 path: path.into(),
                 headers: path

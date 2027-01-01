@@ -38,6 +38,7 @@ import type {
   ReadWorkspaceFileInput,
   ExportDebugBundleInput,
   ExportDebugBundleResult,
+  ExternalRequestInput,
   ExternalTerminalResult,
   TerminalEventPayload,
   TerminalOpenExternalInput,
@@ -232,7 +233,7 @@ const tauriBridge = {
     return invokeCommand("api_request", { input });
   },
 
-  async externalRequest(input: ApiRequestInput): Promise<ApiRequestResult> {
+  async externalRequest(input: ExternalRequestInput): Promise<ApiRequestResult> {
     return invokeCommand("external_request", { input });
   },
 

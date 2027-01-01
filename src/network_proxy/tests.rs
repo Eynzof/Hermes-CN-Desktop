@@ -119,12 +119,10 @@ fn local_destinations_are_never_proxied() {
         "sub.test.org",
         "test.org",
     ] {
-        assert!(
-            routes
-                .select(&url::Url::parse(&format!("https://{host}:8231/")).unwrap())
-                .is_none(),
-            "{host}"
-        );
+        for scheme in ["http", "https"] {
+            let url = url::Url::parse(&format!("{scheme}://{host}:11434/v1/models")).unwrap();
+            assert!(routes.select(&url).is_none(), "{url}");
+        }
     }
     for host in [
         "notlocalhost.org",

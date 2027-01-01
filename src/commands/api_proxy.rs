@@ -8,7 +8,7 @@
 // to the hermes dashboard with auth header injection.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -91,6 +91,10 @@ pub struct ApiRequestInput {
     pub headers: Option<HashMap<String, String>>,
     #[serde(default)]
     pub body: Option<String>,
+    /// Allow HTTP and private addresses for user-configured model probes and
+    /// diagnostics only. Generic external requests must leave this false.
+    #[serde(default)]
+    pub allow_model_endpoint: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -403,29 +407,94 @@ fn validate_external_url_shape(raw: &str) -> Result<url::Url, AppError> {
     Ok(url)
 }
 
-async fn validate_external_url(raw: &str) -> Result<url::Url, AppError> {
-    let url = validate_external_url_shape(raw)?;
-
-    if let Some(url::Host::Domain(host)) = url.host() {
-        if is_allowed_local_external_domain(host) {
-            return Ok(url);
+fn validate_model_endpoint_ip(ip: IpAddr) -> Result<(), AppError> {
+    let blocked = match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            ip.is_link_local() || ip.is_broadcast() || (ip.octets()[0] == 0 && !ip.is_unspecified())
         }
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| AppError::InvalidRequest("请填写服务器端口".to_string()))?;
-        let resolved = tokio::net::lookup_host((host, port)).await.map_err(|e| {
-            AppError::InvalidRequest("无法解析服务器地址，请检查地址和网络连接".into()).with_raw(e)
-        })?;
-        for addr in resolved {
-            if is_blocked_external_ip(addr.ip()) {
-                return Err(AppError::InvalidRequest(
-                    "域名指向受限的内网或本地地址，无法访问".to_string(),
-                ));
-            }
+        IpAddr::V6(ip) => ip.is_unicast_link_local(),
+    };
+    if blocked {
+        return Err(AppError::InvalidRequest(
+            "不允许访问此链路本地或元数据地址".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_model_endpoint_url_shape(raw: &str) -> Result<url::Url, AppError> {
+    let url = url::Url::parse(raw)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(AppError::InvalidRequest(
+            "模型地址仅支持 HTTP 或 HTTPS".into(),
+        ));
+    }
+    match url.host() {
+        Some(url::Host::Domain(_)) => {}
+        Some(url::Host::Ipv4(ip)) => validate_model_endpoint_ip(ip.into())?,
+        Some(url::Host::Ipv6(ip)) => validate_model_endpoint_ip(ip.into())?,
+        None => return Err(AppError::InvalidRequest("请填写完整的服务器地址".into())),
+    }
+    Ok(url)
+}
+
+fn validate_resolved_addresses(
+    addresses: &[SocketAddr],
+    allow_model_endpoint: bool,
+) -> Result<(), AppError> {
+    for addr in addresses {
+        if allow_model_endpoint {
+            validate_model_endpoint_ip(addr.ip())?;
+        } else if is_blocked_external_ip(addr.ip()) {
+            return Err(AppError::InvalidRequest(
+                "域名指向受限的内网或本地地址，无法访问".into(),
+            ));
         }
     }
+    Ok(())
+}
 
+async fn resolve_external_host(url: &url::Url, host: &str) -> Result<Vec<SocketAddr>, AppError> {
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| AppError::InvalidRequest("请填写服务器端口".into()))?;
+    let resolved = tokio::net::lookup_host((host, port)).await.map_err(|e| {
+        AppError::InvalidRequest("无法解析服务器地址，请检查地址和网络连接".into()).with_raw(e)
+    })?;
+    Ok(resolved.collect())
+}
+
+async fn validate_external_url(raw: &str) -> Result<url::Url, AppError> {
+    let url = validate_external_url_shape(raw)?;
+    if let Some(host) = url.domain() {
+        if !is_allowed_local_external_domain(host) {
+            validate_resolved_addresses(&resolve_external_host(&url, host).await?, false)?;
+        }
+    }
     Ok(url)
+}
+
+async fn validate_model_endpoint_url(raw: &str) -> Result<(url::Url, Vec<SocketAddr>), AppError> {
+    let url = validate_model_endpoint_url_shape(raw)?;
+    let addresses = match url.domain() {
+        None => Vec::new(),
+        // Keep *.localhost local even on systems that don't resolve the suffix.
+        Some(host) if is_allowed_local_external_domain(host) => vec![
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+        ],
+        Some(host) => {
+            let addresses = resolve_external_host(&url, host).await?;
+            if addresses.is_empty() {
+                return Err(AppError::InvalidRequest(
+                    "无法解析服务器地址，请检查地址和网络连接".into(),
+                ));
+            }
+            validate_resolved_addresses(&addresses, true)?;
+            addresses
+        }
+    };
+    Ok((url, addresses))
 }
 
 #[cfg(test)]
@@ -559,6 +628,124 @@ mod tests {
         let url = validate_external_url_shape("https://api.example.com/v1/models").unwrap();
         assert_eq!(url.scheme(), "https");
         assert_eq!(url.host_str(), Some("api.example.com"));
+    }
+
+    #[test]
+    fn model_endpoint_policy_accepts_http_and_lan_only_for_models() {
+        for raw in [
+            "http://api.example.com/v1/chat/completions",
+            "http://203.0.113.2/v1",
+            "http://192.168.1.10:11434/v1/models",
+            "http://10.0.0.5:8000/v1",
+            "http://172.16.0.5:8000/v1",
+            "http://100.64.1.2:8000/v1",
+            "http://[fd00::1]:8000/v1",
+            "http://[::ffff:192.168.1.10]/v1",
+            "https://192.168.1.10/v1",
+            "https://10.0.0.1/v1",
+            "https://100.127.255.254/v1",
+            "https://[fc00::1]/v1",
+        ] {
+            assert!(validate_model_endpoint_url_shape(raw).is_ok(), "{raw}");
+            assert!(validate_external_url_shape(raw).is_err(), "{raw}");
+        }
+        for raw in [
+            "file:///etc/passwd",
+            "ftp://example.com",
+            "javascript:void(0)",
+        ] {
+            assert!(validate_model_endpoint_url_shape(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn model_endpoints_accept_loopback_and_keep_localhost_names_local() {
+        for raw in [
+            "http://localhost:1234/v1",
+            "http://model.localhost:1234/v1",
+            "http://127.3.2.1/v1",
+            "http://0.0.0.0/v1",
+            "http://[::1]/v1",
+            "http://[::ffff:0.0.0.0]/v1",
+        ] {
+            let (url, addresses) = validate_model_endpoint_url(raw).await.unwrap();
+            if url.domain().is_some() {
+                assert!(!addresses.is_empty());
+                assert!(addresses.iter().all(|addr| addr.ip().is_loopback()));
+            }
+        }
+    }
+
+    #[test]
+    fn model_endpoint_dns_allows_private_servers_but_generic_dns_rejects_them() {
+        let addresses = [
+            "203.0.113.1:443",
+            "192.168.1.10:443",
+            "100.64.1.2:443",
+            "[fd00::1]:443",
+        ]
+        .map(|addr| addr.parse().unwrap());
+        validate_resolved_addresses(&addresses, true).unwrap();
+        let err = validate_resolved_addresses(&addresses, false).unwrap_err();
+        assert!(err.to_string().contains("域名指向受限的内网或本地地址"));
+    }
+
+    #[test]
+    fn model_endpoints_reject_restricted_literals_and_any_restricted_dns_answer() {
+        for ip in [
+            "169.254.169.254",
+            "169.254.0.1",
+            "169.254.255.255",
+            "0.0.0.1",
+            "0.255.255.255",
+            "255.255.255.255",
+            "fe80::1",
+            "febf::1",
+            "::ffff:169.254.169.254",
+            "::ffff:0.1.2.3",
+            "::ffff:255.255.255.255",
+        ] {
+            let addr = SocketAddr::new(ip.parse().unwrap(), 443);
+            let raw = format!("https://{addr}/");
+            let answers = ["203.0.113.2:443".parse().unwrap(), addr];
+            let literal = validate_model_endpoint_url_shape(&raw).unwrap_err();
+            let dns = validate_resolved_addresses(&answers, true).unwrap_err();
+            for err in [literal, dns] {
+                assert!(
+                    err.to_string().contains("不允许访问此链路本地或元数据地址"),
+                    "{raw}: {err}"
+                );
+            }
+            assert!(validate_external_url_shape(&raw).is_err(), "{raw}");
+            assert!(
+                validate_resolved_addresses(&answers, false).is_err(),
+                "{raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn model_endpoint_opt_in_is_scoped_to_the_current_external_request() {
+        let path = "http://169.254.169.254/latest/meta-data";
+        let opted_in = serde_json::from_value(serde_json::json!({
+            "path": path, "allowModelEndpoint": true
+        }))
+        .unwrap();
+        let err = external_request(opted_in).await.unwrap_err();
+        assert!(
+            err.to_string().contains("不允许访问此链路本地或元数据地址"),
+            "{err}"
+        );
+
+        for request in [
+            serde_json::json!({ "path": path }),
+            serde_json::json!({ "path": path, "allowModelEndpoint": false }),
+        ] {
+            let err = external_request(serde_json::from_value(request).unwrap())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("仅支持 HTTPS"), "{err}");
+        }
     }
 
     #[test]
@@ -1313,7 +1500,17 @@ fn emit_auth_expired(
 /// Proxy an HTTP request to an arbitrary external URL (15s timeout).
 #[tauri::command]
 pub async fn external_request(input: ApiRequestInput) -> Result<ApiRequestResult, AppError> {
-    let target_url = validate_external_url(&input.path).await?;
+    let target_url = if input.allow_model_endpoint {
+        let (url, addresses) = validate_model_endpoint_url(&input.path).await?;
+        if let Some(host) = url.domain() {
+            let snapshot = crate::network_proxy::current().map_err(proxy_error)?;
+            let client = model_endpoint_client(&snapshot, host, &addresses)?;
+            return external_request_impl_with_client(input, url, &client).await;
+        }
+        url
+    } else {
+        validate_external_url(&input.path).await?
+    };
     external_request_impl(input, target_url).await
 }
 
@@ -1516,14 +1713,37 @@ pub async fn download_external_image_impl(
     ))
 }
 
-/// Download a public image URL for use as a composer attachment. URL validation
-/// intentionally mirrors `external_request` and every redirect is revalidated.
+/// Download a public image URL for use as a composer attachment. The generic
+/// policy applies to the initial URL and every redirect, without model opt-in.
 #[tauri::command]
 pub async fn download_external_image(
     input: DownloadExternalImageInput,
 ) -> Result<DownloadExternalImageResult, AppError> {
     let target_url = validate_external_url(&input.url).await?;
     download_external_image_impl(input, target_url).await
+}
+
+fn proxy_error(code: &'static str) -> AppError {
+    AppError::Internal(crate::network_proxy::describe_error(code).into())
+}
+
+fn model_endpoint_client(
+    snapshot: &crate::network_proxy::Snapshot,
+    host: &str,
+    addresses: &[SocketAddr],
+) -> Result<reqwest::Client, AppError> {
+    // The proxy selector already handles literal IPs and local suffixes. A
+    // normal domain can also resolve to a LAN service. Pin the checked answers
+    // for direct connections without changing the Host header or TLS name.
+    let builder = if addresses
+        .iter()
+        .any(|addr| is_blocked_external_ip(addr.ip()))
+    {
+        external_builder().no_proxy()
+    } else {
+        snapshot.external_builder().map_err(proxy_error)?
+    };
+    Ok(builder.resolve_to_addrs(host, addresses).build()?)
 }
 
 /// Core implementation of `external_request` with validation already handled by
@@ -1533,8 +1753,7 @@ pub async fn external_request_impl(
     input: ApiRequestInput,
     target_url: url::Url,
 ) -> Result<ApiRequestResult, AppError> {
-    let snapshot = crate::network_proxy::current()
-        .map_err(|code| AppError::Internal(crate::network_proxy::describe_error(code).into()))?;
+    let snapshot = crate::network_proxy::current().map_err(proxy_error)?;
     external_request_impl_with_client(input, target_url, &snapshot.clients.external).await
 }
 
@@ -1875,6 +2094,46 @@ mod external_request_tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
+    #[serial_test::serial]
+    async fn model_endpoint_pins_private_dns_answers_and_bypasses_manual_proxies() {
+        use crate::network_proxy::{Config, Store};
+
+        let root = tempfile::tempdir().unwrap();
+        let target = MockServer::start().await;
+        let proxy = MockServer::start().await;
+        Mock::given(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("direct"))
+            .expect(2)
+            .mount(&target)
+            .await;
+        let host = "model.example.invalid";
+        let url = url::Url::parse(&format!(
+            "http://{host}:{}/v1/models",
+            target.address().port()
+        ))
+        .unwrap();
+        for scheme in ["http", "socks5"] {
+            let config = Config::parse(serde_json::json!({
+                "schemaVersion": 1, "mode": "manual", "bypass": [],
+                "manual": { "scheme": scheme, "host": "127.0.0.1", "port": proxy.address().port(), "credentialRef": null },
+            })).unwrap();
+            let snapshot = Store::default()
+                .publish(root.path().join("prefs.json"), config, 2)
+                .unwrap();
+            let client = model_endpoint_client(&snapshot, host, &[*target.address()]).unwrap();
+            let request = serde_json::from_value(serde_json::json!({
+                "path": url.as_str(), "allowModelEndpoint": true
+            }))
+            .unwrap();
+            let response = external_request_impl_with_client(request, url.clone(), &client)
+                .await
+                .unwrap();
+            assert_eq!(response.body, "direct");
+        }
+        assert!(proxy.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn credentialed_post_is_not_replayed_without_the_proxy() {
         let target = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1911,6 +2170,7 @@ mod external_request_tests {
 
         let result = external_request_impl_with_client(
             ApiRequestInput {
+                allow_model_endpoint: false,
                 path: target_url.to_string(),
                 method: Some("POST".to_string()),
                 headers: Some(HashMap::from([(
@@ -1965,6 +2225,7 @@ mod auth_retry_tests {
 
     fn version() -> ApiRequestInput {
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/version".into(),
             method: None,
             body: None,
@@ -2245,6 +2506,7 @@ mod native_retry_tests {
             }
         });
         let input = ApiRequestInput {
+            allow_model_endpoint: false,
             path: format!("{}/api/version?view=brief", first.uri()),
             method: Some(verb.into()),
             headers: None,
@@ -2367,6 +2629,7 @@ mod native_retry_tests {
                 .mount_as_scoped(&server)
                 .await;
             let input = ApiRequestInput {
+                allow_model_endpoint: false,
                 path: "/api/profiles".into(),
                 method: Some("POST".into()),
                 headers: None,
@@ -2457,6 +2720,7 @@ mod native_retry_tests {
         let target = url::Url::parse(&format!("{}/bom.json", server.uri())).unwrap();
         let res = external_request_impl(
             ApiRequestInput {
+                allow_model_endpoint: false,
                 path: target.to_string(),
                 method: Some("GET".to_string()),
                 headers: None,
@@ -2579,6 +2843,7 @@ mod native_retry_tests {
             let response = api_request_from_state_for_caller(
                 app.handle(),
                 ApiRequestInput {
+                    allow_model_endpoint: false,
                     path: route.to_string(),
                     method: Some(verb.to_string()),
                     headers: Some(headers.clone()),

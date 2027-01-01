@@ -863,7 +863,7 @@ function ModelsSectionInner({ profile }: { profile: string }) {
   }, [hasPaygEnv, revealSavedKey]);
   const liveApiKey = providerForm.apiKey.trim() ||
     (usingSavedEndpoint && !codingPlan ? inlineProviderApiKey(selectedProviderEntry) : "");
-  const canListCodingModels = /^https:\/\//i.test(providerForm.baseUrl.trim()) &&
+  const canListCodingModels = isValidProviderBaseUrl(providerForm.baseUrl.trim()) &&
     Boolean(liveApiKey || (usingSavedEndpoint && selectedHasCredentials));
   const supportsModelListing = selectedProvider?.supportsModelListing !== false;
   const client = useQueryClient();

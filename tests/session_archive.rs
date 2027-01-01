@@ -35,6 +35,7 @@ async fn request(
     };
     api_request_impl_with_mode(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: route.into(),
             method: Some(verb.into()),
             headers: None,

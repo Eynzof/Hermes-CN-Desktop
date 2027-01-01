@@ -72,9 +72,9 @@ function diagnosticProtocol(input: ModelDiagnosticInput): ProbeProtocol | null {
   const url = parseModelUrl(baseUrl, apiKey);
   if (!url) return null;
   const { hostname, protocol, pathname } = url;
-  // Match the desktop external_request restriction, including in a browser.
+  // Browser-only diagnostics have no native model URL validation.
   const local = /^(?:(?:.*\.)?localhost\.?|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|\[::\])$/.test(hostname);
-  if (protocol === "http:" && !local) return null;
+  if (protocol === "http:" && !local && !window.hermesDesktop?.externalRequest) return null;
   if (apiMode === "chat_completions" && (providerId === "gemini" ||
     (hostname === "generativelanguage.googleapis.com" && !pathname.endsWith("/openai")))) return "gemini";
   return apiMode;
@@ -314,6 +314,7 @@ async function probeStage(
   let response: ProbeResponse;
   try {
     response = await fetchExternalProbe(generation?.url ?? base + "/models", {
+      allowModelEndpoint: true,
       method: generation ? "POST" : "GET",
       headers: {
         Accept: "application/json",

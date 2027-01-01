@@ -85,6 +85,11 @@ export interface ElectronApiRequestInput {
   body?: string | null;
 }
 
+export interface ExternalRequestInput extends ElectronApiRequestInput {
+  /** Only for probes and diagnostics of a configured model endpoint. */
+  allowModelEndpoint?: boolean;
+}
+
 export interface ElectronApiRequestResult {
   ok: boolean;
   status: number;
@@ -433,7 +438,7 @@ declare global {
       /** Fatal compatibility/error dialog + force-quit the app. */
       fatalErrorAndExit?(input: { title: string; message: string }): Promise<never>;
       request(input: ElectronApiRequestInput): Promise<ElectronApiRequestResult>;
-      externalRequest?(input: ElectronApiRequestInput): Promise<ElectronApiRequestResult>;
+      externalRequest?(input: ExternalRequestInput): Promise<ElectronApiRequestResult>;
       verifyRemoteConfigManifest?(input: VerifyRemoteConfigManifestInput): Promise<VerifyRemoteConfigManifestResult>;
       verifyRemoteConfigExtensionsManifest?(input: VerifyRemoteConfigManifestInput): Promise<VerifyRemoteConfigManifestResult>;
       uploadFile?(input: FileUploadInput): Promise<ElectronApiRequestResult>;

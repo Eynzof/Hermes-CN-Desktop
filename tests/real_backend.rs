@@ -634,6 +634,7 @@ async fn real_api_proxy_forwards_status() {
     let Some(b) = backend_or_skip() else { return };
     let result = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/status".to_string(),
             method: Some("GET".to_string()),
             headers: None,
@@ -663,6 +664,7 @@ async fn real_api_proxy_forwards_sessions() {
     let Some(b) = backend_or_skip() else { return };
     let result = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/sessions".to_string(),
             method: Some("GET".to_string()),
             headers: None,
@@ -691,6 +693,7 @@ async fn real_api_proxy_rejects_cross_origin() {
     let home = tempfile::TempDir::new().expect("temp home");
     let err = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "https://evil.example.com/api/data".to_string(),
             method: Some("GET".to_string()),
             headers: None,
