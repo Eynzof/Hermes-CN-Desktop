@@ -235,9 +235,12 @@
 }
 
 /* Non-macOS / Web desktop collapsed sidebar: reserve clearance for the top-left
-   floating expand button (left: 12px, width: 32px -> right: 44px). */
+   floating expand button (left: 12px, width: 32px -> right: 44px).
+   Scope [data-window-drag] to .topBannerStack:empty + .mainRoutePane so row-2 route
+   headers sit flush left whenever a top banner already occupies y=0..48. */
 .shell[data-sidebar-visible="false"]:not([data-mobile-viewport="true"])
-  .mainSlot
+  .topBannerStack:empty
+  + .mainRoutePane
   [data-window-drag] {
   padding-left: 52px;
   box-sizing: border-box;
@@ -268,7 +271,8 @@
 
 :global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
   .shell[data-sidebar-visible="false"]
-  .mainSlot
+  .topBannerStack:empty
+  + .mainRoutePane
   [data-window-drag] {
   padding-left: var(--h-window-control-safe-left);
   box-sizing: border-box;

@@ -458,14 +458,18 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
       /body\[data-hermes-host-os="macos"\]\[data-hermes-window-type="tauri"\][^}]*\.desktopSidebarExpandTrigger\s*\{\s*left:\s*80px;\s*\}/s,
     );
     expect(css).toMatch(
-      /\.shell\[data-sidebar-visible="false"\]:not\(\[data-mobile-viewport="true"\]\)\s+\.mainSlot\s+\[data-window-drag\]\s*\{[^}]*padding-left:\s*52px;/s,
+      /\.shell\[data-sidebar-visible="false"\]:not\(\[data-mobile-viewport="true"\]\)\s+\.topBannerStack:empty\s+\+\s+\.mainRoutePane\s+\[data-window-drag\]\s*\{[^}]*padding-left:\s*52px;/s,
     );
     expect(css).toMatch(
       /\.shell\[data-sidebar-visible="false"\]:not\(\[data-mobile-viewport="true"\]\)\s+\.topBannerStack\s*>\s*\*,[\s\S]*critical-announcement-banner[\s\S]*?\{\s*padding-left:\s*56px;/,
     );
     expect(css).toMatch(
+      /body\[data-hermes-host-os="macos"\]\[data-hermes-window-type="tauri"\]\s*\)\s+\.shell\[data-sidebar-visible="false"\]\s+\.topBannerStack:empty\s+\+\s+\.mainRoutePane\s+\[data-window-drag\]\s*\{[^}]*padding-left:\s*var\(--h-window-control-safe-left\);/s,
+    );
+    expect(css).toMatch(
       /body\[data-hermes-host-os="macos"\]\[data-hermes-window-type="tauri"\]\s*\)\s+\.shell\[data-sidebar-visible="false"\]\s+\.topBannerStack\s*>\s*\*,[\s\S]*critical-announcement-banner[\s\S]*?\{\s*padding-left:\s*var\(--h-window-control-safe-left\);/,
     );
+    expect(css).not.toMatch(/\.shell\[data-sidebar-visible="false"\][^\n]*\s+\.mainSlot\s+\[data-window-drag\]/);
     expect(css).toMatch(
       /\.shell\[data-sidebar-rail-only="true"\]\s+\.mainSlot\s*\{\s*border-left:\s*none;\s*\}/s,
     );
