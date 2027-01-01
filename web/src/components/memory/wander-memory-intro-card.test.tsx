@@ -29,11 +29,11 @@ describe("WanderMemoryIntroCard", () => {
     mocks.openExternalUrl.mockClear();
   });
 
-  it("renders plain Chinese description for 记忆星图（Wander Memory） and opens the official webpage", () => {
+  it("renders plain Chinese description for 记忆星图（WanderMemory） and opens the official webpage", () => {
     render(<WanderMemoryIntroCard />);
 
     expect(screen.getByTestId("wander-memory-intro-card")).toBeTruthy();
-    expect(screen.getByText("记忆星图（Wander Memory）")).toBeTruthy();
+    expect(screen.getByText("记忆星图（WanderMemory）")).toBeTruthy();
     expect(
       screen.getByText(/Hermes 中文社区自研的本地长期记忆引擎/),
     ).toBeTruthy();

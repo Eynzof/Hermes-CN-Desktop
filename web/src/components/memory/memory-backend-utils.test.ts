@@ -39,9 +39,9 @@ function status(overrides: Partial<MemoryProviderRuntimeStatusResponse> = {}): M
 }
 
 describe("memory backend UI state", () => {
-  it("exposes 个人记忆星图（Wander Memory） label for wander_memory_core", () => {
+  it("exposes 个人记忆星图（WanderMemory） label for wander_memory_core", () => {
     expect(getMemoryBackendMeta("wander_memory_core").label).toBe(
-      "个人记忆星图（Wander Memory）",
+      "个人记忆星图（WanderMemory）",
     );
   });
 

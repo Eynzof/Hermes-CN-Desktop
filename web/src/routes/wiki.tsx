@@ -75,8 +75,8 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
 
   return (
     <SectionShell
-      title="记忆星图（Wander Memory）"
-      sub="个人记忆星图（Wander Memory） · 星盘观测、演进脉络与待决定事项"
+      title="记忆星图（WanderMemory）"
+      sub="个人记忆星图（WanderMemory） · 星盘观测、演进脉络与待决定事项"
       topBarActions={
         standalone && wikiMemory.enabled ? (
           <Button
@@ -103,7 +103,7 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
             className={s.wikiHero}
             icon={<NavDocsIcon size={24} />}
             eyebrow="本地个人记忆星图"
-            title="记忆星图（Wander Memory）"
+            title="记忆星图（WanderMemory）"
             description="仅保存在本机的个人长期记忆观测台。对话中的关键事实与规则会自动沉淀为星图与演进脉络，规则冲突由你亲自拍板。"
             badge={
               <div className={s.heroActions}>
@@ -125,7 +125,7 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
           <Alert tone="info" size="sm" className={s.setupAlert}>
             <div className={s.setupNotice}>
               <span>
-                当前档案尚未启用个人记忆星图（Wander Memory）插件，内置记忆照常可用。
+                当前档案尚未启用个人记忆星图（WanderMemory）插件，内置记忆照常可用。
               </span>
               <Link to={providerConfigPath} className={s.setupLink}>
                 前往记忆插件配置
@@ -141,7 +141,7 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
             aria-label="个人记忆星图未启用引导"
           >
             <div className={s.standaloneBannerText}>
-              <strong>当前档案尚未启用个人记忆星图（Wander Memory）</strong>
+              <strong>当前档案尚未启用个人记忆星图（WanderMemory）</strong>
               <span>
                 Hermes 中文社区自研的本地长期记忆引擎，会自动沉淀对话里的关键事实和偏好，数据只留在你本机，原有内置记忆照常可用。
               </span>
@@ -168,7 +168,7 @@ export function WikiRoute({ standalone = false }: WikiRouteProps = {}) {
             key={profile}
             adapter={adapter}
             profileKey={profile}
-            title="个人记忆星图（Wander Memory）"
+            title="个人记忆星图（WanderMemory）"
             initialView="graph"
             initialPageUid={focusPageUid}
             privacyShortcutLabel={privacyShortcutLabel}

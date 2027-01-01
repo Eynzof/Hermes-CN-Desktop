@@ -16,12 +16,12 @@ export function WanderMemoryIntroCard({ className }: WanderMemoryIntroCardProps)
     <section
       className={cardClass}
       data-testid="wander-memory-intro-card"
-      aria-label="记忆星图（Wander Memory）简介"
+      aria-label="记忆星图（WanderMemory）简介"
     >
       <div className={s.content}>
-        <strong className={s.title}>记忆星图（Wander Memory）</strong>
+        <strong className={s.title}>记忆星图（WanderMemory）</strong>
         <p className={s.description}>
-          记忆星图（Wander Memory）是 Hermes 中文社区自研的本地长期记忆引擎，会自动把对话里的关键事实和偏好沉淀成可查看、可追溯的个人知识星图，数据只留在你本机，原有内置记忆完整保留。
+          记忆星图（WanderMemory）是 Hermes 中文社区自研的本地长期记忆引擎，会自动把对话里的关键事实和偏好沉淀成可查看、可追溯的个人知识星图，数据只留在你本机，原有内置记忆完整保留。
         </p>
       </div>
       <div className={s.actions}>

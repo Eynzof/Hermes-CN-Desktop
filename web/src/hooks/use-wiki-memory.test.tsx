@@ -279,7 +279,7 @@ describe("Graph memory atomic switch, durable rollback, authority lock & dynamic
       memoryProvidersForKernel("0.23.6", ["openviking", "hindsight", "wander_memory_core"]),
     ).toEqual(["openviking", "wander_memory_core"]);
     expect(getMemoryBackendMeta("wander_memory_core").label).toBe(
-      "个人记忆星图（Wander Memory）",
+      "个人记忆星图（WanderMemory）",
     );
   });
 

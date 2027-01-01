@@ -96,7 +96,7 @@ vi.mock("@/hooks/use-memory", () => ({
       ? undefined
       : {
           name: "wander_memory_core",
-          label: "个人记忆星图（Wander Memory）",
+          label: "个人记忆星图（WanderMemory）",
           fields: [],
           setup: { dependencies_installed: true },
         },
@@ -409,7 +409,7 @@ describe("MemoryBackendsPanel dynamic graph-memory provider", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getAllByText("个人记忆星图（Wander Memory）").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("个人记忆星图（WanderMemory）").length).toBeGreaterThanOrEqual(2);
     const summaryLabel = screen.getByText("总体状态").parentElement;
     expect(summaryLabel?.textContent).toContain("当前启用");
     expect(screen.getByTestId("memconfig-open-wiki-link").getAttribute("href")).toBe("/wiki");
@@ -436,7 +436,7 @@ describe("MemoryBackendsPanel dynamic graph-memory provider", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("个人记忆星图（Wander Memory）")).toBeTruthy();
+    expect(screen.getByText("个人记忆星图（WanderMemory）")).toBeTruthy();
     expect(screen.getByTestId("wander-memory-intro-card")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "查看功能与性能评测" }));
     expect(mocks.openExternalUrl).toHaveBeenCalledWith("https://hermesagent.org.cn/wander-memory");

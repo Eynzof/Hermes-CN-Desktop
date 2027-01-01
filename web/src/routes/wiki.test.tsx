@@ -91,7 +91,7 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
         "仅保存在本机的个人长期记忆观测台。对话中的关键事实与规则会自动沉淀为星图与演进脉络，规则冲突由你亲自拍板。",
       ),
     ).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 3, name: "记忆星图（Wander Memory）" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 3, name: "记忆星图（WanderMemory）" })).toBeTruthy();
     // Never stack a duplicate WanderMemoryIntroCard under SettingsHero in embedded /wiki.
     expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
     const ctaBtn = screen.getByRole("button", { name: "查看功能与性能评测" });
@@ -103,7 +103,7 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     expect(setupLink.className).toBeTruthy();
     const panel = screen.getByTestId("mock-wiki-workspace-panel");
     expect(panel.getAttribute("data-initial-view")).toBe("graph");
-    expect(panel.textContent).toBe("个人记忆星图（Wander Memory）");
+    expect(panel.textContent).toBe("个人记忆星图（WanderMemory）");
   });
 
   it("merges standalone /knowledge disabled notice and intro CTA into one compact banner without stacking two cards", () => {
@@ -118,7 +118,7 @@ describe("WikiRoute intro hero, standalone mode, and CSS layout guards", () => {
     expect(screen.queryByTestId("wander-memory-intro-card")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     const banner = screen.getByTestId("wiki-standalone-setup-banner");
-    expect(banner.textContent).toContain("个人记忆星图（Wander Memory）");
+    expect(banner.textContent).toContain("个人记忆星图（WanderMemory）");
     const setupLink = screen.getByRole("link", { name: "前往记忆插件配置" });
     expect(banner.contains(setupLink)).toBe(true);
     expect(setupLink.getAttribute("href")).toBe("/memory/providers/wander_memory_core");
