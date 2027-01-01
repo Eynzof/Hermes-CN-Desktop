@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveVoiceCallBarProps } from "@/components/voice/live-voice-call-bar";
+import { isDemoMode } from "@/demo/flag";
 import { runtime } from "@/lib/runtime";
 import {
   buildGatewayWebappSubprotocols,
@@ -23,6 +24,10 @@ import {
   type VoiceLiveCallMachineState,
   type VoiceLiveSessionResponse,
 } from "@/lib/voice-live-protocol";
+import {
+  VoiceLiveNativeCommandMissingError,
+  openTauriVoiceLiveSocket,
+} from "@/lib/voice-live-tauri-socket";
 
 export const VOICE_LIVE_NATIVE_UNAVAILABLE_NOTICE =
   "桌面原生端实时语音安全通道尚未接通，请等待对话页原生桥接上线或在 WebApp 端使用。";
@@ -64,13 +69,6 @@ const WS_OPEN = 1;
 const MIN_READY_TIMEOUT_MS = 5_000;
 const MAX_READY_TIMEOUT_MS = 30_000;
 
-class VoiceLiveNativeTransportError extends Error {
-  constructor() {
-    super(VOICE_LIVE_NATIVE_UNAVAILABLE_NOTICE);
-    this.name = "VoiceLiveNativeTransportError";
-  }
-}
-
 function isTauriNativeSurface(): boolean {
   return runtime.platform === "tauri" && !runtime.isGatewayWebapp();
 }
@@ -79,10 +77,12 @@ async function defaultOpenVoiceLiveSocket(
   session: VoiceLiveSessionResponse,
   profile?: string | null,
 ): Promise<VoiceLiveSocketLike> {
-  // P0 fail-closed: Tauri native gateway requires Origin-free interactive ticket WS bridge.
-  // Never emit an unauthenticated WebView WebSocket that Core would reject with 4401/4403.
+  if (isDemoMode()) {
+    const { openDemoVoiceLiveSocket } = await import("@/demo/voice-live-socket");
+    return openDemoVoiceLiveSocket(session);
+  }
   if (isTauriNativeSurface()) {
-    throw new VoiceLiveNativeTransportError();
+    return openTauriVoiceLiveSocket(session, profile);
   }
   const wsPath = buildVoiceLiveWsPath(session.transport.url, profile);
   if (runtime.isGatewayWebapp()) {
@@ -238,17 +238,6 @@ export function useVoiceLiveSession({
     setElapsedSeconds(0);
 
     const customOpenSocket = callbacksRef.current.openSocket;
-    // P0 fail-closed BEFORE minting a one-time session_id when Tauri native lacks a bridge.
-    if (!customOpenSocket && isTauriNativeSurface()) {
-      const next: VoiceLiveCallMachineState = {
-        ...INITIAL_VOICE_LIVE_CALL_STATE,
-        status: "error",
-        statusMessage: VOICE_LIVE_NATIVE_UNAVAILABLE_NOTICE,
-      };
-      stateRef.current = next;
-      setState(next);
-      return;
-    }
 
     const connectingState: VoiceLiveCallMachineState = {
       ...INITIAL_VOICE_LIVE_CALL_STATE,
@@ -385,7 +374,7 @@ export function useVoiceLiveSession({
       if (sessionEpochRef.current !== epoch) return;
       stopAllTimers();
       callbacksRef.current.onClearPlaybackQueue?.();
-      if (error instanceof VoiceLiveNativeTransportError) {
+      if (error instanceof VoiceLiveNativeCommandMissingError) {
         commitState({
           ...INITIAL_VOICE_LIVE_CALL_STATE,
           status: "error",
@@ -457,6 +446,15 @@ export function useVoiceLiveSession({
     commitState((prev) => ({ ...prev, status: "ended", muted: false }));
   }, [closeSocket, commitState, stopAllTimers]);
 
+  const dismiss = useCallback(() => {
+    sessionEpochRef.current += 1;
+    stopAllTimers();
+    closeSocket(true);
+    callbacksRef.current.onClearPlaybackQueue?.();
+    setElapsedSeconds(0);
+    commitState(INITIAL_VOICE_LIVE_CALL_STATE);
+  }, [closeSocket, commitState, stopAllTimers]);
+
   // Hang up and reset immediately if the active profile changes.
   useEffect(() => {
     if (prevProfileRef.current === profile) return;
@@ -523,6 +521,7 @@ export function useVoiceLiveSession({
     toggleMute,
     interrupt,
     hangup,
+    dismiss,
     sendPcmChunk,
     callBarProps,
   };

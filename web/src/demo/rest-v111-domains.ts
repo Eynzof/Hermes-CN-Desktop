@@ -43,8 +43,9 @@ function syncEnvKey(store: DemoStore, key: string, value: string | null, categor
 
 function hasDoubaoCredentials(store: DemoStore): boolean {
   return Boolean(
-    store.envVars.VOLCENGINE_VOICE_APP_ID?.is_set &&
-      store.envVars.VOLCENGINE_VOICE_ACCESS_TOKEN?.is_set,
+    store.envVars.VOLCENGINE_VOICE_API_KEY?.is_set ||
+      (store.envVars.VOLCENGINE_VOICE_APP_ID?.is_set &&
+        store.envVars.VOLCENGINE_VOICE_ACCESS_TOKEN?.is_set),
   );
 }
 
@@ -179,21 +180,60 @@ function handleVoiceRoutes(
       },
     };
   }
+  if (pathname === "/api/audio/voice-live/session" && method === "POST") {
+    const ready = hasDoubaoCredentials(store);
+    if (!ready) {
+      throw new Error("HTTP 400: missing_credentials");
+    }
+    const voiceCfg = (store.config.voice as Record<string, unknown> | undefined) ?? {};
+    const doubaoLive = (voiceCfg.doubao_live as Record<string, unknown> | undefined) ?? {};
+    return {
+      handled: true,
+      data: {
+        ok: true,
+        engine: String(body.engine || "doubao-live"),
+        session_id: store.nextId("demo-vl"),
+        expires_in: 60,
+        model: String(body.model || doubaoLive.model || "1.2.1.1"),
+        voice: String(body.voice || doubaoLive.speaker || "zh_female_vv_jupiter_bigtts"),
+        greeting: "你好，演示模式实时语音通道已接通。",
+        transport: {
+          type: "websocket",
+          url: "/api/audio/transcribe-stream?purpose=doubao-live",
+          format: "pcm_s16le",
+          input_sample_rate: 16000,
+          output_sample_rate: 24000,
+          channels: 1,
+        },
+      },
+    };
+  }
   if (pathname === "/api/audio/probe" && method === "POST") {
     const provider = String(body.provider || "doubao");
     const capability = String(body.capability || "live");
     const ready = provider !== "doubao" || hasDoubaoCredentials(store);
+    const revealedKey = (store.revealedEnvValues.get("VOLCENGINE_VOICE_API_KEY") ?? "").toLowerCase();
+    const resourceId = typeof body.resource_id === "string" ? body.resource_id : "volc.speech.dialog";
+    const speaker = typeof body.speaker === "string" ? body.speaker : "zh_female_vv_jupiter_bigtts";
+    const simulateUngranted =
+      ready &&
+      provider === "doubao" &&
+      (revealedKey.includes("ungranted") || resourceId.includes("ungranted"));
     return {
       handled: true,
       data: {
-        ok: ready,
+        ok: ready && !simulateUngranted,
         supported: true,
         provider,
         capability,
-        latency_ms: ready ? 86 : null,
-        detail: ready ? "ok" : "missing_credentials",
-        resource_id: typeof body.resource_id === "string" ? body.resource_id : "volc.speech.dialog",
-        speaker: typeof body.speaker === "string" ? body.speaker : "zh_female_vv_jupiter_bigtts",
+        latency_ms: ready ? (simulateUngranted ? 64 : 86) : null,
+        detail: !ready
+          ? "missing_credentials"
+          : simulateUngranted
+            ? "resource_not_granted"
+            : "ok",
+        resource_id: resourceId,
+        speaker,
       },
     };
   }

@@ -1,0 +1,11 @@
+.trigger {
+  width: var(--h-button-height-sm);
+  height: var(--h-button-height-sm);
+  flex: 0 0 auto;
+  color: var(--h-text-2);
+}
+
+.trigger[data-active="true"] {
+  color: var(--h-accent);
+  background: var(--h-fill-selected);
+}

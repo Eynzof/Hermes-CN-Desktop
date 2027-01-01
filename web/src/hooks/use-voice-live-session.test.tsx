@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as transport from "@/lib/transport";
+import * as tauriSocket from "@/lib/voice-live-tauri-socket";
 import { LiveVoiceCallBar } from "@/components/voice/live-voice-call-bar";
 import { useVoiceLiveSession, type VoiceLiveSocketLike } from "./use-voice-live-session";
 
@@ -178,7 +179,7 @@ describe("useVoiceLiveSession + LiveVoiceCallBar integration (H301)", () => {
     expect(notice.textContent).toContain("当前内核版本暂未开启豆包实时语音接口");
   });
 
-  it("P0: fails closed on Tauri native desktop without injected openSocket instead of opening unauthenticated WebSocket", async () => {
+  it("H340b: uses Tauri native IPC socket bridge on Tauri desktop instead of opening browser WebSocket", async () => {
     window.__HERMES_RUNTIME__ = {
       platform: "tauri",
       connectionMode: "managed",
@@ -188,7 +189,25 @@ describe("useVoiceLiveSession + LiveVoiceCallBar integration (H301)", () => {
     };
     const wsCtor = vi.fn();
     vi.stubGlobal("WebSocket", wsCtor);
-    const postSpy = vi.spyOn(transport, "postJSON");
+    vi.spyOn(transport, "postJSON").mockResolvedValueOnce({
+      ok: true,
+      engine: "doubao-live",
+      session_id: "sess-tauri-1",
+      expires_in: 60,
+      transport: {
+        type: "websocket",
+        url: "/api/audio/transcribe-stream?purpose=doubao-live",
+        format: "pcm_s16le",
+        input_sample_rate: 16000,
+        output_sample_rate: 24000,
+        channels: 1,
+      },
+    });
+    const fakeNativeSock = createFakeSocket();
+    fakeNativeSock.readyState = 1;
+    const openTauriSpy = vi
+      .spyOn(tauriSocket, "openTauriVoiceLiveSocket")
+      .mockResolvedValueOnce(fakeNativeSock);
 
     function Harness() {
       const live = useVoiceLiveSession({ profile: "default" });
@@ -205,10 +224,60 @@ describe("useVoiceLiveSession + LiveVoiceCallBar integration (H301)", () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
 
-    const errBanner = await screen.findByTestId("live-voice-call-error");
-    expect(errBanner.textContent).toContain("桌面原生端实时语音安全通道尚未接通");
+    await waitFor(() => expect(openTauriSpy).toHaveBeenCalledTimes(1));
     expect(wsCtor).not.toHaveBeenCalled();
-    expect(postSpy).not.toHaveBeenCalled();
+    expect(fakeNativeSock.sent[0]).toBe(JSON.stringify({ session_id: "sess-tauri-1" }));
+
+    act(() => {
+      fakeNativeSock.emitMessage(
+        JSON.stringify({ type: "ready", format: "pcm_s16le", input_sample_rate: 16000, output_sample_rate: 24000, channels: 1 }),
+      );
+    });
+    expect(screen.getByText("正在聆听")).toBeTruthy();
+  });
+
+  it("H340b: fails gracefully when older Tauri desktop binary lacks voice_live_open command", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      connectionMode: "managed",
+      backendReady: true,
+      nativeGateway: true,
+      currentProfile: "default",
+    };
+    vi.spyOn(transport, "postJSON").mockResolvedValueOnce({
+      ok: true,
+      engine: "doubao-live",
+      session_id: "sess-old-shell",
+      expires_in: 60,
+      transport: {
+        type: "websocket",
+        url: "/api/audio/transcribe-stream?purpose=doubao-live",
+        format: "pcm_s16le",
+        input_sample_rate: 16000,
+        output_sample_rate: 24000,
+        channels: 1,
+      },
+    });
+    vi.spyOn(tauriSocket, "openTauriVoiceLiveSocket").mockRejectedValueOnce(
+      new tauriSocket.VoiceLiveNativeCommandMissingError(),
+    );
+
+    function Harness() {
+      const live = useVoiceLiveSession({ profile: "default" });
+      return (
+        <div>
+          <button type="button" onClick={() => void live.startCall()}>
+            发起通话
+          </button>
+          <LiveVoiceCallBar {...live.callBarProps} staticWaveform />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
+    const errBanner = await screen.findByTestId("live-voice-call-error");
+    expect(errBanner.textContent).toContain("当前桌面端版本暂不支持原生实时语音通道");
   });
 
   it("P1-3: gates sendPcmChunk by ready/mute, avoids StrictMode double mute, keeps mute on interrupt, handles Uint8Array/Blob, abnormal close, timeout, redial, profile switch, and unmount cleanup", async () => {
@@ -366,5 +435,103 @@ describe("useVoiceLiveSession + LiveVoiceCallBar integration (H301)", () => {
     onClearPlaybackQueue.mockClear();
     unmount();
     expect(onClearPlaybackQueue).toHaveBeenCalled();
+  });
+
+  it("H340b R2: surfaces pre-close server error frames and classifies code:null Tauri drops as error instead of ended", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const listen = vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => {
+      handlers.set(event, handler);
+      return vi.fn();
+    }) as unknown as tauriSocket.VoiceLiveTauriListen;
+
+    vi.spyOn(transport, "postJSON").mockResolvedValue({
+      ok: true,
+      engine: "doubao-live",
+      session_id: "sess-r2",
+      expires_in: 60,
+      transport: {
+        type: "websocket",
+        url: "/api/audio/transcribe-stream?purpose=doubao-live",
+        format: "pcm_s16le",
+        input_sample_rate: 16000,
+        output_sample_rate: 24000,
+        channels: 1,
+      },
+    });
+
+    // Case A: Early server error frame followed immediately by code:null close before onmessage attaches
+    let attempt = 0;
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as { connectionId?: string } | undefined;
+      if (command === "voice_live_open" && input?.connectionId === "conn-r2-0") {
+        handlers.get("voice-live-text")!({
+          payload: {
+            connectionId: "conn-r2-0",
+            data: JSON.stringify({ type: "error", message: "火山引擎控制台尚未开通实时语音资源" }),
+          },
+        });
+        handlers.get("voice-live-closed")!({
+          payload: { connectionId: "conn-r2-0", code: null, reason: "语音连接异常中断" },
+        });
+      }
+      return undefined;
+    });
+
+    function Harness() {
+      const live = useVoiceLiveSession({
+        profile: "default",
+        openSocket: (session, prof) => {
+          const idx = attempt;
+          attempt += 1;
+          return tauriSocket.openTauriVoiceLiveSocket(session, prof, {
+            invoke,
+            listen,
+            createConnectionId: () => `conn-r2-${idx}`,
+          });
+        },
+      });
+      return (
+        <div>
+          <button type="button" onClick={() => void live.startCall()}>
+            发起通话
+          </button>
+          <span data-testid="live-status">{live.state.status}</span>
+          <LiveVoiceCallBar {...live.callBarProps} staticWaveform />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
+    const earlyErr = await screen.findByTestId("live-voice-call-error");
+    expect(earlyErr.textContent).toContain("火山引擎控制台尚未开通实时语音资源");
+    expect(screen.getByTestId("live-status").textContent).toBe("error");
+
+    // Case B: Mid-call transport crash (code: null) transitions to error, not ended
+    fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
+    await waitFor(() => expect(attempt).toBe(2));
+    act(() => {
+      handlers.get("voice-live-text")!({
+        payload: {
+          connectionId: "conn-r2-1",
+          data: JSON.stringify({
+            type: "ready",
+            format: "pcm_s16le",
+            input_sample_rate: 16000,
+            output_sample_rate: 24000,
+            channels: 1,
+          }),
+        },
+      });
+    });
+    expect(screen.getByTestId("live-status").textContent).toBe("active");
+
+    act(() => {
+      handlers.get("voice-live-closed")!({
+        payload: { connectionId: "conn-r2-1", code: null, reason: "语音连接异常中断" },
+      });
+    });
+    expect(screen.getByTestId("live-status").textContent).toBe("error");
+    expect(screen.getByTestId("live-voice-call-error").textContent).toContain("实时语音连接意外中断");
   });
 });

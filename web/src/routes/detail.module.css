@@ -94,6 +94,11 @@
   pointer-events: auto;
 }
 
+.liveCallSlot {
+  pointer-events: auto;
+  margin-bottom: 8px;
+}
+
 /* Live subagent count badge on the top-bar right-panel icon button. */
 .subagentBadge {
   display: inline-flex;

@@ -56,8 +56,9 @@ export interface SpeakTextOptions {
 
 const PROBE_DETAIL_MESSAGES: Record<string, string> = {
   ok: "连接正常",
-  missing_credentials: "尚未配置火山引擎 App ID 或 Access Token，请先填写并保存凭据后再测试。",
-  access_denied: "火山引擎鉴权未通过，请检查 App ID、Access Token 与所选资源 ID 权限。",
+  missing_credentials: "尚未配置火山引擎语音凭据，请先填写新版 API Key（或旧版 App ID + Access Token）并保存后再测试。",
+  resource_not_granted: "API Key 校验通过，但火山引擎控制台尚未向该 Key 开通对应语音模型资源；请在控制台同一项目下开通对应服务后重试。",
+  access_denied: "凭据鉴权未通过，请核对 API Key（或旧版 App ID + Access Token）是否填写正确。",
   timeout: "连接火山引擎超时，请检查本机网络或代理设置后重试。",
   invalid_proxy: "当前网络代理配置无效，请检查代理地址后重试。",
   connection_failed: "无法连接火山引擎语音服务，请检查网络连通性后重试。",
@@ -339,8 +340,10 @@ export function isVoiceSetupErrorMessage(message: string): boolean {
     "openai_api_key",
     "elevenlabs_api_key",
     "xai_api_key",
+    "volcengine_voice_api_key",
     "volcengine_voice_app_id",
     "volcengine_voice_access_token",
+    "resource_not_granted",
     "no xai credentials",
     "edge-tts",
     "faster-whisper",
@@ -362,12 +365,16 @@ export function voiceErrorMessage(error: unknown, fallback: string): string {
   if (lower.includes("no audio was received")) {
     return "语音服务没有返回音频。请确认音色支持当前文本语言（中文可用 zh-CN-XiaoxiaoNeural），然后重试。";
   }
+  if (lower.includes("resource_not_granted")) {
+    return PROBE_DETAIL_MESSAGES.resource_not_granted!;
+  }
   if (
+    lower.includes("volcengine_voice_api_key") ||
     lower.includes("volcengine_voice_app_id") ||
     lower.includes("volcengine_voice_access_token") ||
     lower.includes("missing_credentials")
   ) {
-    return "豆包语音需要同时配置 App ID 与 Access Token，请先在「语音」设置中完成填写并保存。";
+    return "豆包语音尚未配置凭据，请先在「语音」设置中填写新版 API Key（或旧版 App ID + Access Token）并保存。";
   }
   if (lower.includes("no stt provider available")) {
     return "语音识别还没有可用的服务商。请到“语音”设置选择本地识别，或填写豆包语音、Groq、OpenAI、xAI、ElevenLabs 的密钥。";

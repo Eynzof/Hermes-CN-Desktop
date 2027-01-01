@@ -35,7 +35,7 @@ import {
   detectVoiceKernelCapabilities,
   doubaoCredentialsConfigured,
   envConfigured,
-  envKeysConfigured,
+  hasVoiceCredentialConfigured,
   normalizeLiveProviderId,
   resolveDraftAutoTtsMode,
   voiceLiveProviderOptions,
@@ -156,8 +156,8 @@ export function VoiceSettingsView({
   const sttRequiredKeys = voiceProviderRequiredEnvKeys("stt", draft.sttProvider);
   const ttsRequiredKeys = voiceProviderRequiredEnvKeys("tts", draft.ttsProvider);
   const isClearing = Boolean(clearingEnvKey);
-  const sttConfigured = sttRequiredKeys.length > 0 && envKeysConfigured(envVars, sttRequiredKeys);
-  const ttsConfigured = ttsRequiredKeys.length > 0 && envKeysConfigured(envVars, ttsRequiredKeys);
+  const sttConfigured = sttRequiredKeys.length > 0 && hasVoiceCredentialConfigured(envVars, "stt", draft.sttProvider);
+  const ttsConfigured = ttsRequiredKeys.length > 0 && hasVoiceCredentialConfigured(envVars, "tts", draft.ttsProvider);
   const doubaoConfigured = doubaoCredentialsConfigured(envVars);
   const autoTtsMode = resolveDraftAutoTtsMode(draft);
 
@@ -186,7 +186,7 @@ export function VoiceSettingsView({
     onDraftChange?.({ ...draft, liveProvider: DOUBAO_LIVE_PROVIDER_ID });
     setDoubaoExpanded(true);
     jumpToSection("live");
-    focusInputById("voice-doubao-app-id");
+    focusInputById("voice-doubao-api-key");
   };
 
   const handleToggleDoubaoUnified = (enabled: boolean) => {
@@ -378,8 +378,8 @@ export function VoiceSettingsView({
             <div className={s.credentialLinkBar}>
               <span>
                 {doubaoConfigured
-                  ? "复用上方火山引擎 · 豆包语音凭据，无需重复填写 App ID 与 Access Token。"
-                  : "请先在上方「火山引擎 · 豆包语音」中填写 App ID 与 Access Token。"}
+                  ? "复用上方火山引擎 · 豆包语音凭据，无需重复填写 API Key。"
+                  : "请先在上方「火山引擎 · 豆包语音」中填写新版 API Key（或旧版凭据）。"}
               </span>
               <button type="button" className={s.button} onClick={openDoubaoConfig} disabled={isClearing}>
                 {doubaoConfigured ? "查看豆包配置" : "前往填写凭据"}
@@ -563,8 +563,8 @@ export function VoiceSettingsView({
             <div className={s.credentialLinkBar}>
               <span>
                 {doubaoConfigured
-                  ? "复用上方火山引擎 · 豆包语音凭据，无需重复填写 App ID 与 Access Token。"
-                  : "请先在上方「火山引擎 · 豆包语音」中填写 App ID 与 Access Token。"}
+                  ? "复用上方火山引擎 · 豆包语音凭据，无需重复填写 API Key。"
+                  : "请先在上方「火山引擎 · 豆包语音」中填写新版 API Key（或旧版凭据）。"}
               </span>
               <button type="button" className={s.button} onClick={openDoubaoConfig} disabled={isClearing}>
                 {doubaoConfigured ? "查看豆包配置" : "前往填写凭据"}

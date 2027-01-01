@@ -1,6 +1,7 @@
 export type VoiceConfigKind = "live" | "stt" | "tts";
 export type VoiceAutoTtsMode = "off" | "voice_only" | "all";
 
+export const VOLCENGINE_VOICE_API_KEY_ENV_KEY = "VOLCENGINE_VOICE_API_KEY";
 export const VOLCENGINE_VOICE_APP_ID_ENV_KEY = "VOLCENGINE_VOICE_APP_ID";
 export const VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY = "VOLCENGINE_VOICE_ACCESS_TOKEN";
 export const DOUBAO_LIVE_PROVIDER_ID = "doubao-live";
@@ -38,29 +39,39 @@ export interface VoiceProviderMeta {
 export const DOUBAO_LIVE_RESOURCE_OPTIONS: readonly VoiceChoiceOption[] = [
   {
     value: "volc.speech.dialog",
-    label: "volc.speech.dialog · 豆包端到端实时对话",
-    shortLabel: "豆包端到端实时对话",
+    label: "volc.speech.dialog · 端到端实时语音大模型",
+    shortLabel: "端到端实时语音大模型",
   },
 ];
 
 export const DOUBAO_STT_RESOURCE_OPTIONS: readonly VoiceChoiceOption[] = [
   {
+    value: "volc.seedasr.sauc.duration",
+    label: "volc.seedasr.sauc.duration · 流式语音识别 2.0 · 小时版",
+    shortLabel: "流式语音识别 2.0 · 小时版",
+  },
+  {
+    value: "volc.seedasr.sauc.concurrent",
+    label: "volc.seedasr.sauc.concurrent · 流式语音识别 2.0 · 并发版",
+    shortLabel: "流式语音识别 2.0 · 并发版",
+  },
+  {
     value: "volc.bigasr.sauc.duration",
-    label: "volc.bigasr.sauc.duration · 豆包流式识别",
-    shortLabel: "豆包流式识别",
+    label: "volc.bigasr.sauc.duration · 流式语音识别 1.0 · 兼容",
+    shortLabel: "流式语音识别 1.0 · 兼容",
   },
 ];
 
 export const DOUBAO_TTS_RESOURCE_OPTIONS: readonly VoiceChoiceOption[] = [
   {
-    value: "volc.service_type.10029",
-    label: "volc.service_type.10029 · 豆包语音合成 2.0",
-    shortLabel: "豆包语音合成 2.0",
+    value: "seed-tts-2.0",
+    label: "seed-tts-2.0 · 语音合成 2.0",
+    shortLabel: "语音合成 2.0",
   },
   {
-    value: "volc.seedtts.default",
-    label: "volc.seedtts.default · 豆包语音合成默认簇",
-    shortLabel: "豆包语音合成默认簇",
+    value: "volc.service_type.10029",
+    label: "volc.service_type.10029 · 语音合成 1.0 · 兼容",
+    shortLabel: "语音合成 1.0 · 兼容",
   },
 ];
 
@@ -137,8 +148,7 @@ export const VOICE_AUTO_TTS_MODE_LABELS: Record<VoiceAutoTtsMode, string> = {
 };
 
 const DOUBAO_REQUIRED_ENV_KEYS = [
-  VOLCENGINE_VOICE_APP_ID_ENV_KEY,
-  VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY,
 ] as const;
 
 export const LIVE_PROVIDER_META: Record<string, VoiceProviderMeta> = {
@@ -148,7 +158,7 @@ export const LIVE_PROVIDER_META: Record<string, VoiceProviderMeta> = {
     shortLabel: "豆包语音",
     description: "国内直连低延迟，支持端到端双向实时语音、中文自然打断与实时字幕。",
     badgeText: "推荐 · 国内低延迟",
-    envKey: VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+    envKey: VOLCENGINE_VOICE_API_KEY_ENV_KEY,
     requiredEnvKeys: DOUBAO_REQUIRED_ENV_KEYS,
     configKeys: [
       "voice.doubao_live.resource_id",
@@ -189,7 +199,7 @@ export const STT_PROVIDER_META: Record<string, VoiceProviderMeta> = {
     label: "火山引擎 · 豆包语音",
     shortLabel: "豆包语音",
     description: "中文流式识别，边说边出字幕，中英混说与专有名词准确率高。",
-    envKey: VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+    envKey: VOLCENGINE_VOICE_API_KEY_ENV_KEY,
     requiredEnvKeys: DOUBAO_REQUIRED_ENV_KEYS,
     configKeys: ["stt.doubao.resource_id"],
   },
@@ -246,7 +256,7 @@ export const TTS_PROVIDER_META: Record<string, VoiceProviderMeta> = {
     label: "火山引擎 · 豆包语音",
     shortLabel: "豆包语音",
     description: "大模型自然中文语音，支持逐句流式合成与丰富人声风格。",
-    envKey: VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+    envKey: VOLCENGINE_VOICE_API_KEY_ENV_KEY,
     requiredEnvKeys: DOUBAO_REQUIRED_ENV_KEYS,
     configKeys: ["tts.doubao.resource_id", "tts.doubao.speaker"],
   },

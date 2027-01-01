@@ -12,6 +12,7 @@ import {
   inferRemoteErrorSource,
 } from "@/components/remote-config/error-hints-card";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
+import { LiveVoiceCallBar, type LiveVoiceCallBarProps } from "@/components/voice/live-voice-call-bar";
 import type { useDetailSendQueue } from "./use-detail-send-queue";
 import s from "./detail.module.css";
 
@@ -26,6 +27,7 @@ export interface DetailComposerBannersProps {
   stopWaiting?: boolean;
   composerLocked: boolean;
   imSurfaceDock?: ReactNode;
+  liveVoiceCallBar?: LiveVoiceCallBarProps | null;
 }
 
 export function DetailComposerBanners({
@@ -39,6 +41,7 @@ export function DetailComposerBanners({
   stopWaiting,
   composerLocked,
   imSurfaceDock,
+  liveVoiceCallBar,
 }: DetailComposerBannersProps) {
   const visibleMismatchError =
     routeMismatchRecovery.mismatch && routeMismatchRecovery.error
@@ -124,6 +127,11 @@ export function DetailComposerBanners({
         onRetry={btw.ask}
         onFork={btw.forkItem}
       />
+      {liveVoiceCallBar ? (
+        <div className={s.liveCallSlot} data-testid="detail-live-voice-slot">
+          <LiveVoiceCallBar {...liveVoiceCallBar} />
+        </div>
+      ) : null}
       {imSurfaceDock}
     </>
   );

@@ -4,17 +4,23 @@ import type { ConfigSchemaResponse, EnvVarInfo } from "@hermes/protocol";
 import {
   DOUBAO_LIVE_DEFAULT_SPEAKER,
   DOUBAO_LIVE_PROVIDER_ID,
+  DOUBAO_STT_RESOURCE_OPTIONS,
   DOUBAO_TTS_DEFAULT_RESOURCE_ID,
   DOUBAO_TTS_DEFAULT_SPEAKER,
+  DOUBAO_TTS_RESOURCE_OPTIONS,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY,
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
   buildVoiceEnvUpdates,
   buildVoiceSaveConfig,
   buildVoiceSavePatch,
   detectVoiceKernelCapabilities,
+  doubaoApiKeyConfigured,
   doubaoCredentialsConfigured,
+  doubaoLegacyCredentialsConfigured,
   envConfigured,
   formatRedactedVoicePreview,
+  hasVoiceCredentialConfigured,
   isRedactedVoiceSecret,
   voiceLiveProviderOptions,
   voiceProviderEnvKey,
@@ -66,7 +72,9 @@ describe("voice provider helpers", () => {
     expect(voiceProviderEnvKey("stt", "openai")).toBe("VOICE_TOOLS_OPENAI_KEY");
     expect(voiceProviderEnvKey("tts", "elevenlabs")).toBe("ELEVENLABS_API_KEY");
     expect(voiceProviderEnvKey("tts", "edge")).toBeUndefined();
-    expect(voiceProviderEnvKey("live", DOUBAO_LIVE_PROVIDER_ID)).toBe(VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY);
+    expect(voiceProviderEnvKey("live", DOUBAO_LIVE_PROVIDER_ID)).toBe(VOLCENGINE_VOICE_API_KEY_ENV_KEY);
+    expect(voiceProviderEnvKey("stt", "doubao")).toBe(VOLCENGINE_VOICE_API_KEY_ENV_KEY);
+    expect(voiceProviderEnvKey("tts", "doubao")).toBe(VOLCENGINE_VOICE_API_KEY_ENV_KEY);
   });
 
   it("surfaces all schema-declared STT providers (no desktop allowlist)", () => {
@@ -441,5 +449,60 @@ describe("H301 Doubao live voice contract & redacted secret guards", () => {
     });
     expect((healedPatch.voice as Record<string, unknown>).auto_tts).toBe(false);
     expect((healedPatch.voice as Record<string, unknown>).auto_tts_mode).toBe("all");
+  });
+
+  it("H340b: supports single VOLCENGINE_VOICE_API_KEY (mask/save/precedence) and exposes ASR/TTS 2.0 options without clobbering existing 1.0/custom values", () => {
+    const apiKeyOnlyEnv: Record<string, EnvVarInfo> = {
+      [VOLCENGINE_VOICE_API_KEY_ENV_KEY]: {
+        is_set: true,
+        redacted_value: "«redacted:volc...key9»",
+        description: "",
+        url: null,
+        category: "voice",
+        is_password: true,
+        tools: [],
+        advanced: false,
+      },
+    };
+    expect(doubaoApiKeyConfigured(apiKeyOnlyEnv)).toBe(true);
+    expect(doubaoLegacyCredentialsConfigured(apiKeyOnlyEnv)).toBe(false);
+    expect(doubaoCredentialsConfigured(apiKeyOnlyEnv)).toBe(true);
+    expect(hasVoiceCredentialConfigured(apiKeyOnlyEnv, "live", "doubao-live")).toBe(true);
+    expect(hasVoiceCredentialConfigured(apiKeyOnlyEnv, "stt", "doubao")).toBe(true);
+    expect(hasVoiceCredentialConfigured(apiKeyOnlyEnv, "tts", "doubao")).toBe(true);
+
+    // Masked API Key is rejected; real API Key persists to VOLCENGINE_VOICE_API_KEY without touching config.yaml
+    expect(
+      buildVoiceEnvUpdates(draft({ liveProvider: "doubao-live", doubaoApiKey: "«redacted:volc...key9»" })),
+    ).toEqual([]);
+    expect(
+      buildVoiceEnvUpdates(draft({ liveProvider: "doubao-live", doubaoApiKey: "  volc-single-key-2027  " })),
+    ).toEqual([{ key: VOLCENGINE_VOICE_API_KEY_ENV_KEY, value: "volc-single-key-2027" }]);
+
+    const savedCfg = buildVoiceSavePatch(
+      { stt: { provider: "doubao", doubao: { resource_id: "volc.custom.billing" } }, tts: { provider: "doubao", doubao: { resource_id: "volc.service_type.10029" } }, voice: {} },
+      draft({
+        liveProvider: "doubao-live",
+        sttProvider: "doubao",
+        ttsProvider: "doubao",
+        doubaoApiKey: "volc-single-key-2027",
+        doubaoSttResourceId: "volc.custom.billing",
+        doubaoTtsResourceId: "volc.service_type.10029",
+      }),
+    );
+    expect(JSON.stringify(savedCfg)).not.toContain("volc-single-key-2027");
+    expect((savedCfg.stt as Record<string, unknown>).doubao).toEqual({ resource_id: "volc.custom.billing" });
+    expect((savedCfg.tts as Record<string, unknown>).doubao).toMatchObject({ resource_id: "volc.service_type.10029" });
+
+    // ASR 2.0 & TTS 2.0 resource options
+    expect(DOUBAO_STT_RESOURCE_OPTIONS.map((item) => item.value)).toEqual([
+      "volc.seedasr.sauc.duration",
+      "volc.seedasr.sauc.concurrent",
+      "volc.bigasr.sauc.duration",
+    ]);
+    expect(DOUBAO_TTS_RESOURCE_OPTIONS.map((item) => item.value)).toEqual([
+      "seed-tts-2.0",
+      "volc.service_type.10029",
+    ]);
   });
 });

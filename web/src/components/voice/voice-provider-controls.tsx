@@ -16,6 +16,10 @@ import {
   VOICE_FIELD_LABELS,
   VOICE_FIELD_PLACEHOLDERS,
   VOICE_SELECT_OPTIONS,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY,
+  doubaoApiKeyConfigured,
+  doubaoCredentialsConfigured,
+  doubaoLegacyCredentialsConfigured,
   envConfigured,
   envKeysConfigured,
   type VoiceConfigKind,
@@ -38,6 +42,13 @@ function fieldOptions(
     return elevenLabsVoices.voices.map((voice) => voice.voice_id);
   }
   const schemaOptions = schema.fields[key]?.options;
+  if (key === "stt.doubao.resource_id" || key === "tts.doubao.resource_id") {
+    const catalogOptions = VOICE_SELECT_OPTIONS[key] ?? [];
+    if (schemaOptions && schemaOptions.length > 0) {
+      return Array.from(new Set([...catalogOptions, ...schemaOptions]));
+    }
+    return catalogOptions;
+  }
   if (schemaOptions && schemaOptions.length > 0) return schemaOptions;
   return VOICE_SELECT_OPTIONS[key];
 }
@@ -78,7 +89,12 @@ export function VoiceEnvBadge({
     : envKey
       ? [envKey]
       : [];
-  const configured = keys.length > 0 ? envKeysConfigured(envVars, keys) : true;
+  const isDoubaoKeys = keys.includes(VOLCENGINE_VOICE_API_KEY_ENV_KEY);
+  const configured = isDoubaoKeys
+    ? doubaoCredentialsConfigured(envVars)
+    : keys.length > 0
+      ? envKeysConfigured(envVars, keys)
+      : true;
 
   if (kernelUnsupported) {
     return (
@@ -94,7 +110,15 @@ export function VoiceEnvBadge({
       </span>
     );
   }
-  const fullLabel = configured ? `${keys.join(" / ")} 已配置` : `需要 ${keys.join("、")}`;
+  const fullLabel = isDoubaoKeys
+    ? doubaoApiKeyConfigured(envVars)
+      ? `${VOLCENGINE_VOICE_API_KEY_ENV_KEY} 已配置`
+      : doubaoLegacyCredentialsConfigured(envVars)
+        ? "旧版 App ID / Access Token 已配置"
+        : "需要配置新版 API Key（或旧版 App ID + Access Token）"
+    : configured
+      ? `${keys.join(" / ")} 已配置`
+      : `需要 ${keys.join("、")}`;
   const label = compact ? (configured ? "已配置" : "需密钥") : configured ? "密钥已配置" : "需要配置密钥";
   return (
     <span className={s.badge} data-tone={configured ? "ok" : "warn"} title={fullLabel}>

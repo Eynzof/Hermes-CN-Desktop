@@ -90,6 +90,79 @@
   line-height: var(--h-line-height-normal);
 }
 
+.credentialBlock {
+  display: grid;
+  gap: 8px;
+}
+
+.priorityNote {
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-2);
+  line-height: var(--h-line-height-normal);
+  padding: 4px 8px;
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-info-border);
+  background: var(--h-info-soft);
+}
+
+.legacyDisclosure {
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-pane);
+  overflow: hidden;
+}
+
+.legacyToggle {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 8px 12px;
+  gap: 8px;
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-2);
+}
+
+.legacyToggle:hover:not(:disabled) {
+  color: var(--h-text);
+  background: var(--h-fill-subtle);
+}
+
+.legacyChevron {
+  flex-shrink: 0;
+  color: var(--h-text-3);
+  transition: transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.legacyChevron[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+.legacyTag {
+  margin-left: auto;
+  padding: 0 8px;
+  height: 20px;
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-chip);
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-xs);
+  display: inline-flex;
+  align-items: center;
+}
+
+.legacyTag[data-configured="true"] {
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.legacyBody {
+  padding: 12px;
+  border-top: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+}
+
+.clearBtn {
+  flex-shrink: 0;
+}
+
 .formGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -396,6 +469,11 @@
   background: var(--h-info-soft);
 }
 
+.receiptCard[data-state="warning"] {
+  border-color: var(--h-warn-border);
+  background: var(--h-warn-soft);
+}
+
 .receiptCard[data-state="error"] {
   border-color: var(--h-err-border);
   background: var(--h-err-soft);
@@ -425,8 +503,31 @@
   color: var(--h-info);
 }
 
+.receiptCard[data-state="warning"] .receiptTitle {
+  color: var(--h-warn);
+}
+
 .receiptCard[data-state="error"] .receiptTitle {
   color: var(--h-err);
+}
+
+.receiptDetail {
+  margin: 0;
+  font-size: var(--h-font-size-sm);
+  color: var(--h-text);
+  line-height: var(--h-line-height-normal);
+}
+
+.receiptMetaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--h-warn-border);
+  font-family: var(--h-font-mono);
+  font-size: var(--h-font-size-xs);
+  color: var(--h-text-2);
 }
 
 .receiptTime {

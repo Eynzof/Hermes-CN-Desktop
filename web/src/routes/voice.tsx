@@ -17,6 +17,7 @@ import {
   DOUBAO_LIVE_PROVIDER_ID,
   DOUBAO_PROVIDER_ID,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY,
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
   buildVoiceEnvUpdates,
   detectVoiceKernelCapabilities,
@@ -43,6 +44,7 @@ function isVoiceDraftDirty(draft: VoiceSettingsDraft, baseline: VoiceSettingsDra
     sanitizeSecretInput(draft.sttApiKey) !== "" ||
     sanitizeSecretInput(draft.ttsApiKey) !== "" ||
     sanitizeSecretInput(draft.liveApiKey) !== "" ||
+    sanitizeSecretInput(draft.doubaoApiKey) !== "" ||
     sanitizeSecretInput(draft.doubaoAppId) !== "" ||
     sanitizeSecretInput(draft.doubaoAccessToken) !== ""
   ) {
@@ -275,21 +277,42 @@ function VoiceRouteInner({
 
   // P1-6 & R3: invalidate probe on external env removal/rotation (never self-cancelling
   // this probe's own pre-save env refresh while sharedProbingRef is active).
+  const apiKeySet = Boolean(envVars?.[VOLCENGINE_VOICE_API_KEY_ENV_KEY]?.is_set);
+  const apiKeyRedacted = envVars?.[VOLCENGINE_VOICE_API_KEY_ENV_KEY]?.redacted_value ?? "";
   const appIdSet = Boolean(envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.is_set);
   const appIdRedacted = envVars?.[VOLCENGINE_VOICE_APP_ID_ENV_KEY]?.redacted_value ?? "";
   const tokenSet = Boolean(envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.is_set);
   const tokenRedacted = envVars?.[VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY]?.redacted_value ?? "";
-  const prevEnvSnapshotRef = useRef({ appIdSet, appIdRedacted, tokenSet, tokenRedacted });
+  const prevEnvSnapshotRef = useRef({
+    apiKeySet,
+    apiKeyRedacted,
+    appIdSet,
+    appIdRedacted,
+    tokenSet,
+    tokenRedacted,
+  });
   useEffect(() => {
     const prev = prevEnvSnapshotRef.current;
-    prevEnvSnapshotRef.current = { appIdSet, appIdRedacted, tokenSet, tokenRedacted };
-    const externallyRemoved = (prev.appIdSet && !appIdSet) || (prev.tokenSet && !tokenSet);
+    prevEnvSnapshotRef.current = {
+      apiKeySet,
+      apiKeyRedacted,
+      appIdSet,
+      appIdRedacted,
+      tokenSet,
+      tokenRedacted,
+    };
+    const externallyRemoved =
+      (prev.apiKeySet && !apiKeySet) ||
+      (prev.appIdSet && !appIdSet) ||
+      (prev.tokenSet && !tokenSet);
     if (externallyRemoved) {
       ownProbeEnvRefreshRef.current = false;
       resetProbe();
       return;
     }
     const envChanged =
+      prev.apiKeySet !== apiKeySet ||
+      prev.apiKeyRedacted !== apiKeyRedacted ||
       prev.appIdSet !== appIdSet ||
       prev.tokenSet !== tokenSet ||
       prev.appIdRedacted !== appIdRedacted ||
@@ -300,7 +323,7 @@ function VoiceRouteInner({
       return;
     }
     resetProbe();
-  }, [appIdRedacted, appIdSet, resetProbe, tokenRedacted, tokenSet]);
+  }, [apiKeyRedacted, apiKeySet, appIdRedacted, appIdSet, resetProbe, tokenRedacted, tokenSet]);
 
   // P1-7: clear revealed plaintext secrets when drawer collapses or live provider switches away from Doubao.
   const handleDoubaoExpandedChange = useCallback(
@@ -328,6 +351,7 @@ function VoiceRouteInner({
           normalizeLiveProviderId(next.liveProvider ?? DOUBAO_LIVE_PROVIDER_ID) ||
           (prev.doubaoLiveResourceId ?? "") !== (next.doubaoLiveResourceId ?? "") ||
           (prev.doubaoLiveSpeaker ?? "") !== (next.doubaoLiveSpeaker ?? "") ||
+          (prev.doubaoApiKey ?? "") !== (next.doubaoApiKey ?? "") ||
           (prev.doubaoAppId ?? "") !== (next.doubaoAppId ?? "") ||
           (prev.doubaoAccessToken ?? "") !== (next.doubaoAccessToken ?? ""))
       ) {

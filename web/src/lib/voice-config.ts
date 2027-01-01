@@ -2,7 +2,6 @@ import type { ConfigSchemaResponse, EnvVarInfo } from "@hermes/protocol";
 import { buildNestedConfigUpdate, mergeConfigUpdate } from "@/lib/config-update";
 import type { VoiceLiveStatusResponse } from "@/lib/voice-live-protocol";
 import {
-  DOUBAO_LIVE_DEFAULT_MODEL,
   DOUBAO_LIVE_DEFAULT_RESOURCE_ID,
   DOUBAO_LIVE_DEFAULT_SPEAKER,
   DOUBAO_LIVE_PROVIDER_ID,
@@ -18,47 +17,25 @@ import {
   LIVE_PROVIDER_META,
   STT_PROVIDER_META,
   TTS_PROVIDER_META,
-  VOICE_AUTO_TTS_MODE_LABELS,
-  VOICE_FIELD_LABELS,
-  VOICE_FIELD_PLACEHOLDERS,
-  VOICE_SELECT_OPTIONS,
-  VOICE_STT_LANGUAGE_OPTIONS,
-  VOICE_TTS_SPEED_OPTIONS,
   VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY,
   VOLCENGINE_VOICE_APP_ID_ENV_KEY,
   type VoiceAutoTtsMode,
-  type VoiceChoiceOption,
   type VoiceConfigKind,
   type VoiceProviderMeta,
 } from "./voice-catalog";
 
 export {
-  DOUBAO_LIVE_DEFAULT_MODEL,
-  DOUBAO_LIVE_DEFAULT_RESOURCE_ID,
-  DOUBAO_LIVE_DEFAULT_SPEAKER,
-  DOUBAO_LIVE_PROVIDER_ID,
-  DOUBAO_LIVE_RESOURCE_OPTIONS,
-  DOUBAO_LIVE_SPEAKER_OPTIONS,
-  DOUBAO_PROVIDER_ID,
-  DOUBAO_STT_DEFAULT_RESOURCE_ID,
-  DOUBAO_STT_RESOURCE_OPTIONS,
-  DOUBAO_TTS_DEFAULT_RESOURCE_ID,
-  DOUBAO_TTS_DEFAULT_SPEAKER,
-  DOUBAO_TTS_RESOURCE_OPTIONS,
-  DOUBAO_TTS_SPEAKER_OPTIONS,
-  VOICE_AUTO_TTS_MODE_LABELS,
-  VOICE_FIELD_LABELS,
-  VOICE_FIELD_PLACEHOLDERS,
-  VOICE_SELECT_OPTIONS,
-  VOICE_STT_LANGUAGE_OPTIONS,
-  VOICE_TTS_SPEED_OPTIONS,
-  VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
-  VOLCENGINE_VOICE_APP_ID_ENV_KEY,
-  type VoiceAutoTtsMode,
-  type VoiceChoiceOption,
-  type VoiceConfigKind,
-  type VoiceProviderMeta,
-};
+  DOUBAO_LIVE_DEFAULT_MODEL, DOUBAO_LIVE_DEFAULT_RESOURCE_ID, DOUBAO_LIVE_DEFAULT_SPEAKER,
+  DOUBAO_LIVE_PROVIDER_ID, DOUBAO_LIVE_RESOURCE_OPTIONS, DOUBAO_LIVE_SPEAKER_OPTIONS,
+  DOUBAO_PROVIDER_ID, DOUBAO_STT_DEFAULT_RESOURCE_ID, DOUBAO_STT_RESOURCE_OPTIONS,
+  DOUBAO_TTS_DEFAULT_RESOURCE_ID, DOUBAO_TTS_DEFAULT_SPEAKER, DOUBAO_TTS_RESOURCE_OPTIONS,
+  DOUBAO_TTS_SPEAKER_OPTIONS, VOICE_AUTO_TTS_MODE_LABELS, VOICE_FIELD_LABELS,
+  VOICE_FIELD_PLACEHOLDERS, VOICE_SELECT_OPTIONS, VOICE_STT_LANGUAGE_OPTIONS,
+  VOICE_TTS_SPEED_OPTIONS, VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY,
+  VOLCENGINE_VOICE_API_KEY_ENV_KEY, VOLCENGINE_VOICE_APP_ID_ENV_KEY,
+  type VoiceAutoTtsMode, type VoiceChoiceOption, type VoiceConfigKind, type VoiceProviderMeta,
+} from "./voice-catalog";
 
 const REDACTED_SENTINEL_WRAP_RE = /^«redacted:(.*)»$/;
 // Matches backend secret redaction masks (***, ••••, a***z, volc...89ab, volc…89ab).
@@ -89,6 +66,8 @@ export interface VoiceSettingsDraft {
   /** Canonical voice.voice_chat_mode ("doubao-live" | "openai" | "elevenlabs" | "chained"); undefined if untouched & absent in config. */
   liveProvider?: string;
   liveApiKey?: string;
+  /** Unsaved VOLCENGINE_VOICE_API_KEY draft (new console single API Key); never prefilled with masks. */
+  doubaoApiKey?: string;
   /** Unsaved VOLCENGINE_VOICE_APP_ID draft; never prefilled with redacted masks. */
   doubaoAppId?: string;
   /** Unsaved VOLCENGINE_VOICE_ACCESS_TOKEN draft; never prefilled with redacted masks. */
@@ -537,7 +516,8 @@ export function voiceSettingsDraftFromConfig(
     ttsApiKey: "",
     liveProvider,
     liveApiKey: "",
-    // Both App ID and Access Token are .env credentials; never prefill from config or masks.
+    // Volcengine .env credentials are never prefilled from config or redacted masks.
+    doubaoApiKey: "",
     doubaoAppId: "",
     doubaoAccessToken: "",
     doubaoLiveResourceId,
@@ -736,19 +716,38 @@ export function buildVoiceEnvUpdates(draft: VoiceSettingsDraft): VoiceEnvUpdate[
   const sttEnv = voiceProviderEnvKey("stt", draft.sttProvider);
   const ttsEnv = voiceProviderEnvKey("tts", draft.ttsProvider);
 
-  // Contract Section 2: VOLCENGINE_VOICE_APP_ID & VOLCENGINE_VOICE_ACCESS_TOKEN
+  // Volcengine credentials: single VOLCENGINE_VOICE_API_KEY (recommended) + legacy App ID / Access Token.
+  const doubaoApiKey = sanitizeSecretInput(draft.doubaoApiKey);
   const doubaoAppId = sanitizeSecretInput(draft.doubaoAppId);
   const doubaoToken = sanitizeSecretInput(draft.doubaoAccessToken);
   const liveKey = sanitizeSecretInput(draft.liveApiKey);
   const sttKey = sanitizeSecretInput(draft.sttApiKey);
   const ttsKey = sanitizeSecretInput(draft.ttsApiKey);
 
+  if (doubaoApiKey) updates.set(VOLCENGINE_VOICE_API_KEY_ENV_KEY, doubaoApiKey);
   if (doubaoAppId) updates.set(VOLCENGINE_VOICE_APP_ID_ENV_KEY, doubaoAppId);
   if (doubaoToken) updates.set(VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY, doubaoToken);
-  if (liveEnv && liveKey && liveEnv !== VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY) updates.set(liveEnv, liveKey);
-  if (sttEnv && sttKey) updates.set(sttEnv, sttKey);
-  if (ttsEnv && ttsKey) updates.set(ttsEnv, ttsKey);
+  if (
+    liveEnv &&
+    liveKey &&
+    liveEnv !== VOLCENGINE_VOICE_API_KEY_ENV_KEY &&
+    liveEnv !== VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY
+  ) {
+    updates.set(liveEnv, liveKey);
+  }
+  if (sttEnv && sttKey && sttEnv !== VOLCENGINE_VOICE_API_KEY_ENV_KEY) updates.set(sttEnv, sttKey);
+  if (ttsEnv && ttsKey && ttsEnv !== VOLCENGINE_VOICE_API_KEY_ENV_KEY) updates.set(ttsEnv, ttsKey);
   return Array.from(updates, ([key, value]) => ({ key, value }));
+}
+
+export function isDoubaoProviderId(provider: string | undefined | null): boolean {
+  const normalized = provider?.trim().toLowerCase() ?? "";
+  return (
+    normalized === DOUBAO_PROVIDER_ID ||
+    normalized === DOUBAO_LIVE_PROVIDER_ID ||
+    normalized === "volcengine" ||
+    normalized === "volcengine-live"
+  );
 }
 
 export function envConfigured(envVars: Record<string, EnvVarInfo> | undefined, key: string | undefined): boolean {
@@ -764,9 +763,33 @@ export function envKeysConfigured(
   return keys.every((key) => Boolean(envVars?.[key]?.is_set));
 }
 
-export function doubaoCredentialsConfigured(envVars: Record<string, EnvVarInfo> | undefined): boolean {
+export function doubaoApiKeyConfigured(envVars: Record<string, EnvVarInfo> | undefined): boolean {
+  return envConfigured(envVars, VOLCENGINE_VOICE_API_KEY_ENV_KEY);
+}
+
+export function doubaoLegacyCredentialsConfigured(envVars: Record<string, EnvVarInfo> | undefined): boolean {
   return (
     envConfigured(envVars, VOLCENGINE_VOICE_APP_ID_ENV_KEY) &&
     envConfigured(envVars, VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY)
   );
+}
+
+export function doubaoAnyLegacyCredentialConfigured(envVars: Record<string, EnvVarInfo> | undefined): boolean {
+  return (
+    envConfigured(envVars, VOLCENGINE_VOICE_APP_ID_ENV_KEY) ||
+    envConfigured(envVars, VOLCENGINE_VOICE_ACCESS_TOKEN_ENV_KEY)
+  );
+}
+
+export function doubaoCredentialsConfigured(envVars: Record<string, EnvVarInfo> | undefined): boolean {
+  return doubaoApiKeyConfigured(envVars) || doubaoLegacyCredentialsConfigured(envVars);
+}
+
+export function hasVoiceCredentialConfigured(
+  envVars: Record<string, EnvVarInfo> | undefined,
+  kind: VoiceConfigKind,
+  provider: string,
+): boolean {
+  if (isDoubaoProviderId(provider)) return doubaoCredentialsConfigured(envVars);
+  return envKeysConfigured(envVars, voiceProviderRequiredEnvKeys(kind, provider));
 }
