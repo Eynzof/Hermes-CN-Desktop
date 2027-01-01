@@ -41,6 +41,7 @@ import {
 import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { launchProfile, sessionRoute } from "@/lib/session-profile";
 import { formatChangedFilesSummary, formatRollbackRestoreSummary } from "@/lib/rollback-slash";
+import { composeEditedMessageWithMarkers } from "@/lib/user-attachments";
 import {
   buildEditConfirmSpec,
   buildRegenerateConfirmSpec,
@@ -210,6 +211,7 @@ export function useMessageActions({
       };
       const profile = ownerProfile ?? launchProfile();
       const submissionId = makeActionSubmissionId("edit");
+      const wireText = composeEditedMessageWithMarkers(cleanText, message.preservedAttachmentMarkers);
       try {
         frozen = await resolveActionRouteForWrite({
           confirmRouteForWrite,
@@ -226,7 +228,7 @@ export function useMessageActions({
         }
         const editParams = {
           rowId: message.rowId,
-          text: cleanText,
+          text: wireText,
           keepOriginal,
           originalText: message.text,
           userOrdinal: plan.userOrdinal,
@@ -240,7 +242,7 @@ export function useMessageActions({
           expectedProvider: frozen.provider,
           expectedToken: frozen.expectedRoute,
           rewindCompleted: true,
-          submittedText: cleanText,
+          submittedText: wireText,
           editParams,
           createdAt: Date.now(),
         });
@@ -288,10 +290,10 @@ export function useMessageActions({
           expectedToken: frozen.expectedRoute,
           actionKind: "edit",
           submissionId,
-          submittedText: cleanText,
+          submittedText: wireText,
           editParams: {
             rowId: message.rowId,
-            text: cleanText,
+            text: wireText,
             keepOriginal,
             originalText: message.text,
             userOrdinal: plan.userOrdinal,

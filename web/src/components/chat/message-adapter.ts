@@ -21,6 +21,12 @@ import type { AssistantTurnBlock } from "@/stores/chat";
 import { foldTurns, sanitizeSteerMessages, turnIdOf } from "./turn-merge";
 import type { AssistantMessageStats, ChatImageItem, ChatMessage, ChatNoticeAction, ChatToolItem } from "./chat-types";
 import {
+  extractUserMessageAttachments,
+  readMetadataStringList,
+  readMetadataUserAttachments,
+  resolveDisplayedUserAttachments,
+} from "@/lib/user-attachments";
+import {
   assistantTextFromParts,
   imagePartToEntry,
   imagesFromParts,
@@ -30,6 +36,7 @@ import {
   normalizeAssistantText,
   normalizeContent,
   noticeTextFromParts,
+  rawTextFromParts,
   reasoningFromParts,
   splitSteerInjections,
   textFromParts,
@@ -346,6 +353,7 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   }
 
   const rawContent = textAndImagesFromStructuredContent(msg.content);
+  const userParsed = msg.role === "user" ? extractUserMessageAttachments(rawContent.text) : null;
   const content = msg.role === "assistant"
     ? {
         text: extractAssistantLegacyStructuredText(msg.content, rawContent.text),
@@ -354,7 +362,9 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
     : rawContent;
   const rawNormalizedText = msg.role === "assistant"
     ? normalizeAssistantText(content.text)
-    : normalizeContent(content.text);
+    : userParsed
+      ? (userParsed.text || undefined)
+      : normalizeContent(content.text);
   const isInterruptPlaceholder = isInterruptPlaceholderText(rawNormalizedText);
   const text = isInterruptPlaceholder
     ? undefined
@@ -408,7 +418,12 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
   parts.push(...images);
   tools.forEach((tool) => parts.push(tool));
 
-  if (!parts.length) return null;
+  const hasUserAttachments = Boolean(userParsed && (userParsed.attachments.length > 0 || userParsed.imageLabels.length > 0));
+  if (!parts.length && !hasUserAttachments) return null;
+  const baseMeta = legacyMetadata(msg);
+  const metadata = hasUserAttachments
+    ? { ...(baseMeta ?? {}), ...(userParsed!.attachments.length ? { clientAttachments: userParsed!.attachments } : {}), ...(userParsed!.imageLabels.length ? { clientImageLabels: userParsed!.imageLabels } : {}), ...(userParsed!.preservedMarkers.length ? { clientAttachmentMarkers: userParsed!.preservedMarkers } : {}) }
+    : baseMeta;
 
   // role was narrowed by RENDERABLE_LEGACY_ROLES + the "tool" early-return
   // above; the remaining values are exactly user/assistant/system.
@@ -419,7 +434,7 @@ export function legacySessionMessageToHermesUIMessage(msg: SessionMessage): Herm
     createdAt,
     status: msg.finish_reason === "error" ? "error" : "complete",
     parts: notificationText ? [{ type: "notice", level: "system", text: notificationText }] : parts,
-    metadata: legacyMetadata(msg),
+    metadata,
   };
 }
 
@@ -751,11 +766,14 @@ export function hermesUIMessageToChatMessage(
     return null;
   }
   const includeProgress = msg.status === "streaming" && !isInterruptedActiveAssistant(msg, options);
+  const userParsed = msg.role === "user"
+    ? extractUserMessageAttachments(rawTextFromParts(msg.parts))
+    : null;
   const rawText = msg.role === "system"
     ? noticeTextFromParts(msg.parts) ?? textFromParts(msg.parts)
     : msg.role === "assistant"
       ? assistantTextFromParts(msg.parts)
-      : textFromParts(msg.parts);
+      : (userParsed?.text || undefined);
   const cleanedRawText =
     rawText && !isInterruptPlaceholderText(rawText)
       ? localizeReplyInlineSuffix(rawText)
@@ -803,7 +821,15 @@ export function hermesUIMessageToChatMessage(
         options,
       );
 
-  if (!text && !reasoning && !images?.length && !tools?.length && !blocks?.length && !msg.metadata?.moa) {
+  const metaRecord = msg.metadata as Record<string, unknown> | undefined;
+  const userAttachments = displayRole === "user"
+    ? resolveDisplayedUserAttachments({ extracted: userParsed?.attachments ?? [], clientAttachments: readMetadataUserAttachments(metaRecord), imageLabels: [...readMetadataStringList(metaRecord, "clientImageLabels"), ...(userParsed?.imageLabels ?? [])], hasRenderedImages: Boolean(images?.length) })
+    : [];
+  const preservedAttachmentMarkers = displayRole === "user"
+    ? [...new Set([...readMetadataStringList(metaRecord, "clientAttachmentMarkers"), ...(userParsed?.preservedMarkers ?? [])])]
+    : [];
+
+  if (!text && !reasoning && !images?.length && !userAttachments.length && !tools?.length && !blocks?.length && !msg.metadata?.moa) {
     if (msg.status !== "streaming") settledChatMessageCache.set(msg, null);
     return null;
   }
@@ -839,6 +865,8 @@ export function hermesUIMessageToChatMessage(
     text,
     reasoning: boundaryNotice ? undefined : reasoning,
     images: boundaryNotice ? undefined : images,
+    ...(userAttachments.length ? { attachments: userAttachments } : {}),
+    ...(preservedAttachmentMarkers.length ? { preservedAttachmentMarkers } : {}),
     tools: !boundaryNotice && tools?.length ? tools : undefined,
     blocks,
     status: boundaryNotice ? (boundaryNotice.error ? "error" : "complete") : msg.status,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { prepareComposerPrompt, stripHermesUiWorkspaceContext } from "./composer-prompt";
+import { extractUserMessageAttachments } from "./user-attachments";
 
 // Minimal FileReader for the node test env (no DOM): turns a File-like into a
 // data URL so the image-bytes path can be exercised.
@@ -101,7 +102,10 @@ describe("composer prompt preparation", () => {
     expect(uploadFile).not.toHaveBeenCalled();
     expect(attachImage).not.toHaveBeenCalled();
     expect(result.promptText).toContain("[Hermes UI Image]");
-    expect(result.displayText).toBe("看看这张图\n\n附件：pasted.png");
+    expect(result.displayText).toBe("看看这张图");
+    expect(result.displayImages).toEqual([
+      expect.objectContaining({ name: "pasted.png" }),
+    ]);
   });
 
   it("keeps the browser image's original display name when Core renames the stored file", async () => {
@@ -314,7 +318,10 @@ describe("composer prompt preparation", () => {
     expect(uploadFile).not.toHaveBeenCalled();
     expect(detectDroppedPath).not.toHaveBeenCalled();
     expect(result.promptText).toBe("@file:.hermes/desktop-attachments/report.pdf\n\n读一下 PDF");
-    expect(result.displayText).toBe("读一下 PDF\n\n附件：report.pdf");
+    expect(result.displayText).toBe("读一下 PDF");
+    expect(result.displayAttachments).toEqual([
+      expect.objectContaining({ kind: "file", name: "report.pdf", path: "/workspace/.hermes/desktop-attachments/report.pdf" }),
+    ]);
   });
 
   it("sends only native-approved attachment bytes to remote file.attach", async () => {
@@ -398,8 +405,11 @@ describe("composer prompt preparation", () => {
     expect(result.promptText).toContain("[Hermes UI Image]");
     expect(result.promptText).toContain("图中是一张任务管理看板。");
     expect(result.promptText.endsWith("这张图说明了什么？")).toBe(true);
-    expect(result.displayText).toBe("这张图说明了什么？\n\n附件：screenshot.png");
+    expect(result.displayText).toBe("这张图说明了什么？");
     expect(stripHermesUiWorkspaceContext(result.promptText)).toBe(result.displayText);
+    expect(extractUserMessageAttachments(result.promptText).imageLabels).toEqual([
+      "screenshot.png",
+    ]);
   });
 
   it("hides legacy image analysis prompt blocks from rendered stored user messages", () => {
@@ -413,7 +423,8 @@ describe("composer prompt preparation", () => {
       "阅读这张图片的内容",
     ].join("\n");
 
-    expect(stripHermesUiWorkspaceContext(legacyPrompt)).toBe("阅读这张图片的内容\n\n附件：ga.png");
+    expect(stripHermesUiWorkspaceContext(legacyPrompt)).toBe("阅读这张图片的内容");
+    expect(extractUserMessageAttachments(legacyPrompt).imageLabels).toEqual(["ga.png"]);
   });
 
   it("hides image fallback preamble plus internal image/workspace blocks from stored prompts", () => {
@@ -435,10 +446,11 @@ describe("composer prompt preparation", () => {
       "看一下这张图里面是什么内容",
     ].join("\n");
 
-    expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe("看一下这张图里面是什么内容\n\n附件：ga.png");
+    expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe("看一下这张图里面是什么内容");
+    expect(extractUserMessageAttachments(storedPrompt).imageLabels).toEqual(["ga.png"]);
   });
 
-  it("hides Core attached context while preserving the staged file label", () => {
+  it("hides Core attached context while preserving the staged file metadata", () => {
     const storedPrompt = [
       "@file:.hermes/desktop-attachments/report.pdf",
       "",
@@ -449,12 +461,24 @@ describe("composer prompt preparation", () => {
       "📎 @file:.hermes/desktop-attachments/report.pdf (application/pdf, 29 B) — binary file, not inlined as text.",
     ].join("\n");
 
-    expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe("总结这个 PDF\n\n附件：report.pdf");
+    expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe("总结这个 PDF");
+    expect(extractUserMessageAttachments(storedPrompt).attachments).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        name: "report.pdf",
+        path: ".hermes/desktop-attachments/report.pdf",
+        mimeType: "application/pdf",
+        sizeText: "29 B",
+      }),
+    ]);
   });
 
-  it("renders workspace-staged files with the same label as their original draft", () => {
-    expect(stripHermesUiWorkspaceContext("@file:.hermes/attachments/report.txt\n\n请读 @file:src/main.ts"))
-      .toBe("请读 @file:src/main.ts\n\n附件：report.txt");
+  it("renders workspace-staged files as structured attachments without leaking markers into prose", () => {
+    const extracted = extractUserMessageAttachments("@file:.hermes/attachments/report.txt\n\n请读 @file:src/main.ts");
+    expect(extracted.text).toBe("请读 @file:src/main.ts");
+    expect(extracted.attachments).toEqual([
+      expect.objectContaining({ kind: "file", name: "report.txt", path: ".hermes/attachments/report.txt" }),
+    ]);
   });
 
   it("matches a staged attachment when the workspace contains the runtime home", () => {
@@ -469,9 +493,11 @@ describe("composer prompt preparation", () => {
       "📄 @file:runtime/hermes-home/attachments/report.txt (6 tokens)",
       "📄 @file:docs/attachments/handout.txt (4 tokens)",
     ].join("\n");
-    expect(stripHermesUiWorkspaceContext(prompt)).toBe(
-      "请检查附件\n@file:docs/attachments/handout.txt\n\n附件：report.txt",
-    );
+    const extracted = extractUserMessageAttachments(prompt);
+    expect(extracted.text).toBe("请检查附件\n@file:docs/attachments/handout.txt");
+    expect(extracted.attachments).toEqual([
+      expect.objectContaining({ kind: "file", name: "report.txt", path: "runtime/hermes-home/attachments/report.txt" }),
+    ]);
   });
 
   it("recognizes Core profile-home attachments without hiding inline workspace refs", () => {
@@ -491,9 +517,17 @@ describe("composer prompt preparation", () => {
       "```",
     ].join("\n");
 
-    expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe(
-      "同时检查 @file:src/main.ts\n\n附件：report.pdf",
-    );
+    const extracted = extractUserMessageAttachments(storedPrompt);
+    expect(extracted.text).toBe("同时检查 @file:src/main.ts");
+    expect(extracted.attachments).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        name: "report.pdf",
+        path: "/opt/hermes/profiles/default/attachments/report.pdf",
+        mimeType: "application/pdf",
+        sizeText: "29 B",
+      }),
+    ]);
   });
 
   it("normalizes a persisted profile attachment ref even without attached context", () => {
@@ -503,12 +537,18 @@ describe("composer prompt preparation", () => {
       "总结这个 PDF",
     ].join("\n");
 
-    expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe(
-      "总结这个 PDF\n\n附件：report.pdf",
-    );
+    const extracted = extractUserMessageAttachments(storedPrompt);
+    expect(extracted.text).toBe("总结这个 PDF");
+    expect(extracted.attachments).toEqual([
+      expect.objectContaining({
+        kind: "file",
+        name: "report.pdf",
+        path: "/home/runner/e2e/.runtime/hermes-home/attachments/report.pdf",
+      }),
+    ]);
   });
 
-  it("hides Core native image directives and keeps the original image label", () => {
+  it("hides Core native image directives and keeps the original image metadata", () => {
     const storedPrompt = [
       "[Hermes UI Image]",
       "name=shot.png",
@@ -521,9 +561,9 @@ describe("composer prompt preparation", () => {
       "[screenshot]",
     ].join("\n");
 
-    expect(stripHermesUiWorkspaceContext(storedPrompt)).toBe(
-      "图里是什么？\n\n附件：shot.png",
-    );
+    const extracted = extractUserMessageAttachments(storedPrompt);
+    expect(extracted.text).toBe("图里是什么？");
+    expect(extracted.imageLabels).toEqual(["shot.png"]);
   });
 
   it("keeps user-authored workspace refs while hiding their injected context", () => {
@@ -946,8 +986,16 @@ describe("directory attachment delivery & display stripping (H354)", () => {
     expect(result.promptText).toBe(
       "[User attached directory: D:\\rdsh\\logs]\n\n[User attached directory: /Users/enzo/screenshots.png]\n\n帮我看看报错日志",
     );
-    expect(result.displayText).toBe("帮我看看报错日志\n\n附件：logs、screenshots.png");
+    expect(result.displayText).toBe("帮我看看报错日志");
+    expect(result.displayAttachments).toEqual([
+      expect.objectContaining({ kind: "directory", name: "logs", path: "D:\\rdsh\\logs" }),
+      expect.objectContaining({ kind: "directory", name: "screenshots.png", path: "/Users/enzo/screenshots.png" }),
+    ]);
     expect(stripHermesUiWorkspaceContext(result.promptText)).toBe(result.displayText);
+    expect(extractUserMessageAttachments(result.promptText).attachments).toEqual([
+      expect.objectContaining({ kind: "directory", name: "logs", path: "D:\\rdsh\\logs" }),
+      expect.objectContaining({ kind: "directory", name: "screenshots.png", path: "/Users/enzo/screenshots.png" }),
+    ]);
     expect(onAttachmentUpdate).toHaveBeenCalledWith("dir-1", { status: "done", progress: 100 });
   });
 
@@ -985,10 +1033,15 @@ describe("directory attachment delivery & display stripping (H354)", () => {
   });
 
   it("strips standalone [User attached directory: ...] markers without touching inline prose", () => {
-    expect(stripHermesUiWorkspaceContext("[User attached directory: D:\\rdsh\\logs]")).toBe("附件：logs");
+    const dirOnly = extractUserMessageAttachments("[User attached directory: D:\\rdsh\\logs]");
+    expect(dirOnly.text).toBe("");
+    expect(dirOnly.attachments).toEqual([
+      expect.objectContaining({ kind: "directory", name: "logs", path: "D:\\rdsh\\logs" }),
+    ]);
+    expect(stripHermesUiWorkspaceContext("[User attached directory: D:\\rdsh\\logs]")).toBe("");
     expect(
       stripHermesUiWorkspaceContext("[User attached directory: /Users/enzo/logs/]\n\n排查错误"),
-    ).toBe("排查错误\n\n附件：logs");
+    ).toBe("排查错误");
     expect(
       stripHermesUiWorkspaceContext("请不要输出 [User attached directory: foo] 这样的标记"),
     ).toBe("请不要输出 [User attached directory: foo] 这样的标记");
@@ -1059,6 +1112,9 @@ describe("directory attachment delivery & display stripping (H354)", () => {
       },
     );
     expect(clean.promptText).toBe("[User attached directory: /tmp/logs[v1]]\n\n核对");
-    expect(stripHermesUiWorkspaceContext(clean.promptText)).toBe("核对\n\n附件：logs[v1]");
+    expect(stripHermesUiWorkspaceContext(clean.promptText)).toBe("核对");
+    expect(extractUserMessageAttachments(clean.promptText).attachments).toEqual([
+      expect.objectContaining({ kind: "directory", name: "logs[v1]", path: "/tmp/logs[v1]" }),
+    ]);
   });
 });

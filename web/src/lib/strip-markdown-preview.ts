@@ -1,6 +1,8 @@
 // 单行预览摘要 Markdown 清洗工具：把标题、粗斜体、删除线、行内代码、链接、
 // 图片、引用、列表和多余换行（含后端截断导致的未闭合标记）洗成干净自然的单行文本。
 
+import { sanitizeAttachmentMarkersForPreview } from "./user-attachments";
+
 const FENCE_LINE_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})[^\n]*$/;
 const HR_LINE_RE = /^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const TABLE_SEPARATOR_RE = /^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$/;
@@ -398,7 +400,11 @@ export function stripMarkdownPreview(
   maxLength?: number,
 ): string {
   if (!raw) return "";
-  const normalized = stripHermesUiProtocolBlocks(raw.replace(/\r\n?/g, "\n"));
+  const lf = raw.includes("\r") ? raw.replace(/\r\n?/g, "\n") : raw;
+  const afterProtocol = stripHermesUiProtocolBlocks(lf);
+  if (!afterProtocol) return "";
+  const normalized = sanitizeAttachmentMarkersForPreview(afterProtocol).text;
+  if (!normalized) return "";
   const lines = normalized
     .split("\n")
     .map(cleanMarkdownLine)

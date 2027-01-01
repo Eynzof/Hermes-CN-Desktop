@@ -204,7 +204,7 @@ export function MessageTimeline({
   const effectiveFindActiveIndex = findExternal ? findExternal.activeIndex : findActiveIndex;
   const { controls: speechControls, play: playSpeech } = useSpeechPlayback(ownerProfile);
   const visibleMessages = useMemo(
-    () => messages.filter((m) => m.text || m.reasoning || m.images?.length || m.tools?.length || m.blocks?.length || m.moa),
+    () => messages.filter((m) => m.text || m.reasoning || m.images?.length || m.attachments?.length || m.tools?.length || m.blocks?.length || m.moa),
     [messages],
   );
 

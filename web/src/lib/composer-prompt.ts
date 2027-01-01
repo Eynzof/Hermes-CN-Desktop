@@ -11,25 +11,17 @@ import {
   isHeicPath,
   transcodeBrowserHeicFile,
 } from "./heic-image";
+import {
+  extractUserMessageAttachments,
+  normalizeAttachmentRefPath,
+  type UserMessageAttachment,
+} from "./user-attachments";
 
 const WORKSPACE_BLOCK_START = "[Hermes UI Workspace]";
 const WORKSPACE_BLOCK_END = "[/Hermes UI Workspace]";
-const WORKSPACE_BLOCK_RE = /\n?\[Hermes UI Workspace\]\nworkspace=[^\n]*\ninstruction=[\s\S]*?\n\[\/Hermes UI Workspace\]\n?/g;
 const IMAGE_BLOCK_START = "[Hermes UI Image]";
 const IMAGE_BLOCK_END = "[/Hermes UI Image]";
-const IMAGE_BLOCK_RE = /\n?\[Hermes UI Image\]\nname=([^\n]*)\ndescription:\n[\s\S]*?\n\[\/Hermes UI Image\]\n?/g;
-const IMAGE_ATTACHED_AT_RE = /\n?\[Image attached at: [^\]\n]+\]\n?(?:\[[^\]\n]*\])?\n?/g;
-const IMAGE_FALLBACK_PREAMBLE_RE = /\n?\[The user attached an image(?: but analysis failed)?\.\]\n\[You can examine it with vision_analyze using image_url: [^\]\n]+\]\n?/g;
-const IMAGE_FULL_PREAMBLE_RE = /\n?\[The user attached an image[\s\S]*?\]\n?\[(?:If you need a closer look,? use|You can examine it with) vision_analyze (?:with |using )?image_url: [^\]\n]+\]\n?/g;
-const LEGACY_IMAGE_BLOCK_RE = /^\s*\[User attached image: ([^\]\n]+)\]\n[\s\S]*$/;
-const ATTACHED_CONTEXT_MARKER_RE = /(?:^|\n)--- Attached Context ---\s*\n/;
-const CONTEXT_WARNINGS_MARKER_RE = /(?:^|\n)--- Context Warnings ---[\s\S]*$/;
-const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)/g;
-const FILE_DIRECTIVE_LINE_RE = /^@file:(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)\s*$/;
 const IMAGE_DIRECTIVE_LINE_RE = /^@image:(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+)\s*$/gm;
-const USER_ATTACHED_DIRECTORY_LINE_RE = /^\[User attached directory:\s*([^\n]+)\]\s*$/gm;
-const SCREENSHOT_PLACEHOLDER_LINE_RE = /^\[screenshot\]\s*$/gm;
-const DESKTOP_ATTACHMENT_DIR = ".hermes/desktop-attachments/";
 
 const IMAGE_EXTENSIONS = new Set([
   ".apng",
@@ -58,51 +50,14 @@ export function fileNameFromPath(path: string): string {
   return normalized.split("/").pop() || path;
 }
 
-function attachmentSuffix(labels: string[]): string {
-  return `附件：${labels.join("、")}`;
-}
-
 function sanitizeContextValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
-function stripLegacyImageContext(value: string, labels: string[]): string {
-  const match = value.match(LEGACY_IMAGE_BLOCK_RE);
-  if (!match) return value;
-
-  const label = match[1]?.trim();
-  if (label) labels.push(label);
-
-  const body = value.replace(/^\s*\[User attached image: [^\]\n]+\]\n/, "");
-  const lastSeparator = body.lastIndexOf("\n\n");
-  return lastSeparator >= 0 ? body.slice(lastSeparator + 2) : "";
-}
-
-function contextRefPath(ref: string): string {
-  const separator = ref.indexOf(":");
-  let path = separator >= 0 ? ref.slice(separator + 1) : ref;
-  const quote = path[0];
-  if ((quote === "\"" || quote === "'" || quote === "`") && path.endsWith(quote)) {
-    path = path.slice(1, -1);
-  }
-  return path.replace(/\\/g, "/");
-}
-
 export function extractHermesImageDirectivePaths(value: string | null | undefined): string[] {
   return [...(value ?? "").matchAll(IMAGE_DIRECTIVE_LINE_RE)]
-    .map((match) => contextRefPath(`@image:${match[1] ?? ""}`))
+    .map((match) => normalizeAttachmentRefPath(`@image:${match[1] ?? ""}`))
     .filter(Boolean);
-}
-
-function stripHermesImageDirectives(value: string, labels: string[]): string {
-  const paths = extractHermesImageDirectivePaths(value);
-  if (paths.length === 0) return value;
-  paths.forEach((path) => labels.push(fileNameFromPath(path)));
-  return value
-    .replace(IMAGE_DIRECTIVE_LINE_RE, "")
-    .replace(SCREENSHOT_PLACEHOLDER_LINE_RE, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 function inferImageMimeFromPath(path: string | undefined): string | undefined {
@@ -115,115 +70,8 @@ function inferImageMimeFromPath(path: string | undefined): string | undefined {
   return undefined;
 }
 
-function isAbsoluteProfileAttachment(path: string): boolean {
-  if (!/^(?:\/|[A-Za-z]:\/|\/\/)/.test(path)) return false;
-  const parts = path.split("/").filter(Boolean);
-  return parts.length >= 2 && parts[parts.length - 2] === "attachments";
-}
-
-function desktopAttachmentLabel(ref: string): string | null {
-  if (!ref.startsWith("@file:")) return null;
-  const path = contextRefPath(ref);
-  if (
-    !path.startsWith(DESKTOP_ATTACHMENT_DIR) &&
-    !path.startsWith(".hermes/attachments/") &&
-    // Core returns a relative ref when the workspace contains the managed profile.
-    !/(?:^|\/)(?:hermes-home|profiles\/[^/]+)\/attachments\/[^/]+$/.test(path) &&
-    !path.includes(`/${DESKTOP_ATTACHMENT_DIR}`) &&
-    !isAbsoluteProfileAttachment(path)
-  ) {
-    return null;
-  }
-  return fileNameFromPath(path);
-}
-
-function removeStandaloneRefLine(value: string, ref: string): string | null {
-  const lines = value.split("\n");
-  const next = lines.filter((line) => line.trim() !== ref);
-  return next.length === lines.length ? null : next.join("\n");
-}
-
-function stripDesktopFileDirectiveLines(value: string, labels: string[]): string {
-  return value
-    .split("\n")
-    .filter((line) => {
-      const ref = line.trim();
-      if (!FILE_DIRECTIVE_LINE_RE.test(ref)) return true;
-      const label = desktopAttachmentLabel(ref);
-      if (!label) return true;
-      labels.push(label);
-      return false;
-    })
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function stripAttachedContext(value: string, labels: string[]): string {
-  const marker = value.match(ATTACHED_CONTEXT_MARKER_RE);
-  if (!marker || marker.index === undefined) {
-    return value.replace(CONTEXT_WARNINGS_MARKER_RE, "");
-  }
-
-  const context = value.slice(marker.index + marker[0].length);
-  let visible = value.slice(0, marker.index).replace(CONTEXT_WARNINGS_MARKER_RE, "");
-  const refs = [...new Set(context.match(CONTEXT_REF_RE) ?? [])];
-
-  for (const ref of refs) {
-    const label = desktopAttachmentLabel(ref);
-    if (!label) continue;
-    const nextVisible = removeStandaloneRefLine(visible, ref);
-    if (nextVisible === null) continue;
-    labels.push(label);
-    visible = nextVisible;
-  }
-
-  return visible.replace(/\n{3,}/g, "\n\n").trim();
-}
-
-function stripAttachedDirectoryMarkers(value: string, labels: string[]): string {
-  let matched = false;
-  const stripped = value.replace(USER_ATTACHED_DIRECTORY_LINE_RE, (_line, rawPath: string) => {
-    matched = true;
-    const trimmed = rawPath.trim();
-    if (trimmed) labels.push(fileNameFromPath(trimmed));
-    return "";
-  });
-  return matched ? stripped.replace(/\n{3,}/g, "\n\n").trim() : value;
-}
-
 export function stripHermesUiWorkspaceContext(text: string | null | undefined): string {
-  let value = (text ?? "")
-    .replace(IMAGE_ATTACHED_AT_RE, "")
-    .replace(IMAGE_FALLBACK_PREAMBLE_RE, "")
-    .replace(IMAGE_FULL_PREAMBLE_RE, "")
-    .replace(WORKSPACE_BLOCK_RE, "");
-  const contextAttachmentLabels: string[] = [];
-  const imageBlockLabels: string[] = [];
-  const nativeImageLabels: string[] = [];
-
-  value = stripAttachedContext(value, contextAttachmentLabels);
-  value = stripDesktopFileDirectiveLines(value, contextAttachmentLabels);
-  value = stripAttachedDirectoryMarkers(value, contextAttachmentLabels);
-
-  value = value.replace(IMAGE_BLOCK_RE, (_block, label: string) => {
-    const name = label.trim();
-    if (name) imageBlockLabels.push(name);
-    return "\n";
-  });
-  value = stripHermesImageDirectives(value, nativeImageLabels);
-  value = stripLegacyImageContext(value, imageBlockLabels).trim();
-
-  const attachmentLabels = [
-    ...contextAttachmentLabels,
-    ...imageBlockLabels,
-    ...(imageBlockLabels.length === 0 ? nativeImageLabels : []),
-  ];
-  const labels = [...new Set(attachmentLabels)];
-  if (labels.length === 0) return value.trimEnd();
-
-  const suffix = attachmentSuffix(labels);
-  return value ? `${value}\n\n${suffix}` : suffix;
+  return extractUserMessageAttachments(text).text;
 }
 
 function buildWorkspaceContext(workspacePath?: string): string {
@@ -272,11 +120,27 @@ async function imageDisplayUrl(
 }
 
 export function buildComposerDisplayText(payload: ComposerSubmitPayload): string {
-  const text = payload.text.trim();
-  const attachments = payload.attachments.map(attachmentDisplayName);
-  if (attachments.length === 0) return text;
-  const suffix = `附件：${attachments.join("、")}`;
-  return text ? `${text}\n\n${suffix}` : suffix;
+  return payload.text.trim();
+}
+
+export function buildComposerDisplayAttachments(
+  payload: ComposerSubmitPayload,
+): UserMessageAttachment[] {
+  const result: UserMessageAttachment[] = [];
+  for (const attachment of payload.attachments) {
+    if (attachment.kind === "image") continue;
+    const name = attachmentDisplayName(attachment);
+    if (!name) continue;
+    const path = attachment.path || attachment.uploadedPath || undefined;
+    result.push({
+      kind: attachment.kind === "directory" ? "directory" : "file",
+      name,
+      ...(path ? { path } : {}),
+      ...(typeof attachment.size === "number" ? { size: attachment.size } : {}),
+      ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
+    });
+  }
+  return result;
 }
 
 export async function prepareComposerPrompt(
@@ -338,6 +202,7 @@ export async function prepareComposerPrompt(
     name?: string;
     mimeType?: string;
   }>;
+  displayAttachments: UserMessageAttachment[];
   attachments: Array<{
     path: string;
     mime: string;
@@ -351,6 +216,7 @@ export async function prepareComposerPrompt(
     name?: string;
     mimeType?: string;
   }> = [];
+  const displayAttachments: UserMessageAttachment[] = [];
   const attachments: Array<{
     path: string;
     mime: string;
@@ -548,6 +414,11 @@ export async function prepareComposerPrompt(
         }
         helpers.onAttachmentUpdate?.(attachment.id, { status: "processing" });
         parts.push(`[User attached directory: ${safePath}]`);
+        displayAttachments.push({
+          kind: "directory",
+          name: attachment.name || fileNameFromPath(safePath),
+          path: safePath,
+        });
         helpers.onAttachmentUpdate?.(attachment.id, { status: "done", progress: 100 });
         continue;
       }
@@ -595,6 +466,13 @@ export async function prepareComposerPrompt(
         } else {
           parts.push(`[User attached file: ${path || name}]`);
         }
+        displayAttachments.push({
+          kind: "file",
+          name: attached.name || uploadedName || name,
+          ...(path || attached.path ? { path: path || attached.path } : {}),
+          ...(typeof attachment.size === "number" ? { size: attachment.size } : {}),
+          ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
+        });
         helpers.onAttachmentUpdate?.(attachment.id, {
           source: "uploaded",
           uploadedPath: attached.path,
@@ -648,6 +526,13 @@ export async function prepareComposerPrompt(
       } else {
         parts.push(`[User attached file: ${path}]`);
       }
+      displayAttachments.push({
+        kind: "file",
+        name: uploadedName || attachment.name || fileNameFromPath(path),
+        path,
+        ...(typeof attachment.size === "number" ? { size: attachment.size } : {}),
+        ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
+      });
       helpers.onAttachmentUpdate?.(attachment.id, {
         status: "done",
         progress: 100,
@@ -669,6 +554,7 @@ export async function prepareComposerPrompt(
     promptText,
     displayText: buildComposerDisplayText(payload),
     displayImages,
+    displayAttachments,
     attachments,
   };
 }

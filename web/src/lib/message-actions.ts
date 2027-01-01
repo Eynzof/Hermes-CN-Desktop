@@ -330,7 +330,7 @@ export interface RewindImpactSummary {
 function summarizePromptLine(message: ChatMessage): string {
   const clean = (message.text ?? "").replace(/\s+/g, " ").trim();
   if (clean) return clean;
-  if (message.images?.length) return "（含图片/附件的提问）";
+  if (message.images?.length || message.attachments?.length) return "（含图片/附件的提问）";
   return "（空提问）";
 }
 

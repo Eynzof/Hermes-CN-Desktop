@@ -1,0 +1,490 @@
+/* Monoid-inspired Composer attachment tray & unified 56px card family.
+   Strict 4px grid & discrete small-radius system (HDT-06 / HDT-07 / HDT-10). */
+
+.tray[data-part="composer-attachment-tray"] {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding-top: 8px;
+  padding-right: 8px;
+  padding-bottom: 4px;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+/* 56x56 Image Tile */
+.imageTile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  background: var(--h-bg-soft);
+  color: var(--h-text-2);
+}
+
+:global([data-theme="dark-modern"]) .imageTile {
+  background: var(--h-bg-elevated);
+}
+
+.imageFrame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: var(--h-bg-chip);
+  box-sizing: border-box;
+}
+
+.imageTile[data-status="error"] .imageFrame {
+  border-color: var(--h-err);
+}
+
+.imageTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.imageTrigger:focus-visible {
+  box-shadow: var(--h-focus-shadow);
+}
+
+.imageThumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.imageTrigger:hover .imageThumb {
+  transform: scale(1.04);
+}
+
+.imageFallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--h-text-3);
+}
+
+.imageVeil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px;
+  background: color-mix(in srgb, var(--h-bg-overlay, #0f172a) 62%, transparent);
+  color: var(--h-color-fg-on-accent);
+  pointer-events: none;
+}
+
+.imageVeilInteractive {
+  pointer-events: auto;
+}
+
+.tileRetryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--h-bg-overlay, #0f172a) 40%, transparent);
+  color: var(--h-color-fg-on-accent);
+  cursor: pointer;
+  transition: background-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.tileRetryButton:hover {
+  background: color-mix(in srgb, var(--h-bg-overlay, #0f172a) 68%, transparent);
+}
+
+.tileProgressTrack {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  left: 4px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--h-radius-pill);
+  background: color-mix(in srgb, var(--h-color-fg-on-accent) 28%, transparent);
+}
+
+.tileProgressFill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-color-fg-on-accent);
+  transform-origin: left center;
+  transition: transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 56px File / Directory / Long-Paste Cards */
+.card {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 8px;
+  min-width: 148px;
+  max-width: min(240px, 100%);
+  height: 56px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+:global([data-theme="dark-modern"]) .card {
+  background: var(--h-bg-elevated);
+}
+
+.card[data-kind="pasted-text"] {
+  min-width: 180px;
+  max-width: min(280px, 100%);
+}
+
+.card[data-interactive="true"]:hover {
+  background: var(--h-bg-chip);
+  border-color: var(--h-line-strong);
+}
+
+.card[data-status="processing"],
+.card[data-status="uploading"] {
+  border-color: var(--h-line-strong);
+}
+
+.card[data-status="error"] {
+  border-color: var(--h-err-border, var(--h-err));
+  background: color-mix(in srgb, var(--h-err) 6%, var(--h-bg-soft));
+}
+
+:global([data-theme="dark-modern"]) .card[data-status="error"] {
+  background: color-mix(in srgb, var(--h-err) 10%, var(--h-bg-elevated));
+}
+
+.cardBodyButton,
+.cardBodyStatic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.cardBodyButton {
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.cardBodyButton:focus-visible {
+  box-shadow: var(--h-focus-shadow);
+}
+
+.iconWell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+}
+
+:global([data-theme="dark-modern"]) .iconWell {
+  background: var(--h-bg-thumb);
+}
+
+.iconWell[data-tone="folder"] {
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+}
+
+.iconWell[data-tone="pdf"] {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.iconWell[data-tone="code"],
+.iconWell[data-tone="markdown"] {
+  background: var(--h-info-soft);
+  color: var(--h-info);
+}
+
+.iconWell[data-tone="media"] {
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.iconWell[data-tone="paste"] {
+  background: var(--h-accent-soft);
+  color: var(--h-accent);
+}
+
+.iconWell[data-error="true"] {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.meta {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 0;
+}
+
+.name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.subtitle {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.subtitle[data-error="true"] {
+  color: var(--h-err);
+}
+
+.progressTrack {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line-soft);
+}
+
+.progressFill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-accent);
+  transform-origin: left center;
+  transition: transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.indeterminateBar {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-line-soft);
+}
+
+.indeterminateBar > span {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: var(--h-radius-pill);
+  background: var(--h-accent);
+  animation: composerIndeterminateSlide 1.2s var(--h-ease-standard) infinite;
+}
+
+@keyframes composerIndeterminateSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.inlineAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 4px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-xs);
+  background: var(--h-bg-pane);
+  color: var(--h-text-2);
+  font-family: var(--h-font-cn);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.inlineAction:hover:not(:disabled) {
+  background: var(--h-bg-chip);
+  border-color: var(--h-line-strong);
+  color: var(--h-text);
+}
+
+.inlineActionError {
+  border-color: var(--h-err-border, color-mix(in srgb, var(--h-err) 35%, var(--h-line)));
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.inlineActionError:hover:not(:disabled) {
+  border-color: var(--h-err);
+  background: color-mix(in srgb, var(--h-err) 18%, transparent);
+  color: var(--h-err);
+}
+
+/* Monoid corner-hung 20x20 remove button (top-right, zero layout shift). */
+.cornerRemove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: 1px solid var(--h-bg-input);
+  border-radius: 50%;
+  background: var(--h-text);
+  color: var(--h-bg-pane);
+  cursor: pointer;
+  opacity: 0.92;
+  transition:
+    opacity var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    transform var(--h-duration-fast) var(--h-ease-standard);
+}
+
+:global([data-theme="dark-modern"]) .cornerRemove {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-chip);
+  color: var(--h-text);
+}
+
+.imageTile:hover .cornerRemove,
+.imageTile:focus-within .cornerRemove,
+.card:hover .cornerRemove,
+.card:focus-within .cornerRemove {
+  opacity: 1;
+}
+
+.cornerRemove:hover:not(:disabled) {
+  opacity: 1;
+  transform: scale(1.06);
+}
+
+.cornerRemove:focus-visible {
+  opacity: 1;
+  box-shadow: var(--h-focus-shadow);
+}
+
+.cornerRemove:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .imageThumb,
+  .tileRetryButton,
+  .tileProgressFill,
+  .card,
+  .progressFill,
+  .inlineAction,
+  .cornerRemove {
+    transition: none;
+  }
+
+  .indeterminateBar > span {
+    animation: none;
+    width: 100%;
+    opacity: 0.45;
+  }
+}

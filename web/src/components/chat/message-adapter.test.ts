@@ -229,7 +229,10 @@ describe("message adapter", () => {
       }],
     }));
 
-    expect(message?.text).toBe("阅读这张图片的内容\n\n附件：ga.png");
+    expect(message?.text).toBe("阅读这张图片的内容");
+    expect(message?.attachments).toEqual([
+      expect.objectContaining({ kind: "image", name: "ga.png" }),
+    ]);
   });
 
   it("extracts stored image attached-at paths without rendering the transport line", () => {
@@ -252,8 +255,9 @@ describe("message adapter", () => {
       ].join("\n"),
     }));
 
-    expect(message?.text).toBe("图里是什么？\n\n附件：upload.png");
+    expect(message?.text).toBe("图里是什么？");
     expect(message?.images?.[0]?.url).toBe(path);
+    expect(message?.attachments).toBeUndefined();
   });
 
   it("extracts Core native image refs with their original composer label", () => {
@@ -275,9 +279,45 @@ describe("message adapter", () => {
       ].join("\n"),
     }));
 
-    expect(message?.text).toBe("图里是什么？\n\n附件：shot.png");
+    expect(message?.text).toBe("图里是什么？");
     expect(message?.images).toEqual([
       expect.objectContaining({ url: path, name: "shot.png", alt: "shot.png" }),
+    ]);
+    expect(message?.attachments).toBeUndefined();
+  });
+
+  it("extracts structured file and directory cards for stored user turns without leaking raw markers (H367)", () => {
+    const withProse = storedMessageToChatMessage(sessionMessage({
+      id: 12,
+      session_id: "s1",
+      role: "user",
+      content: [
+        "[User attached file: /Users/enzo/docs/report.pdf]",
+        "[User attached directory: /Users/enzo/work/logs]",
+        "",
+        "帮我对比报告和日志",
+      ].join("\n"),
+    }));
+    expect(withProse?.text).toBe("帮我对比报告和日志");
+    expect(withProse?.attachments).toEqual([
+      expect.objectContaining({ kind: "file", name: "report.pdf", path: "/Users/enzo/docs/report.pdf" }),
+      expect.objectContaining({ kind: "directory", name: "logs", path: "/Users/enzo/work/logs" }),
+    ]);
+    expect(withProse?.preservedAttachmentMarkers).toEqual([
+      "[User attached file: /Users/enzo/docs/report.pdf]",
+      "[User attached directory: /Users/enzo/work/logs]",
+    ]);
+
+    const attachmentOnly = storedMessageToChatMessage(sessionMessage({
+      id: 13,
+      session_id: "s1",
+      role: "user",
+      content: "[User attached directory: /Users/enzo/work/logs]",
+    }));
+    expect(attachmentOnly).not.toBeNull();
+    expect(attachmentOnly?.text).toBeUndefined();
+    expect(attachmentOnly?.attachments).toEqual([
+      expect.objectContaining({ kind: "directory", name: "logs", path: "/Users/enzo/work/logs" }),
     ]);
   });
 

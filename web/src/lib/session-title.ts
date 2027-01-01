@@ -1,4 +1,8 @@
 import { stripMarkdownPreview } from "./strip-markdown-preview";
+import {
+  formatAttachmentFallbackSummary,
+  sanitizeAttachmentMarkersForPreview,
+} from "./user-attachments";
 
 /** Visual width budget for auto-generated titles (CJK=2, ASCII=1).
  *  Fits cleanly on 1 line in the 288px sidebar column without wrapping or ellipsis
@@ -382,42 +386,50 @@ interface AnalyzedPreviewText {
   text: string;
   hadImageBlock: boolean;
   firstImageName: string;
+  attachmentFallback: string;
 }
 
 function analyzePreviewText(value: string | null | undefined): AnalyzedPreviewText {
   if (!value) {
-    return { text: "", hadImageBlock: false, firstImageName: "" };
+    return { text: "", hadImageBlock: false, firstImageName: "", attachmentFallback: "" };
   }
   const workspaceSanitized = stripLeadingHermesUiWorkspaceBlocks(value);
   if (workspaceSanitized.hadWorkspaceBlock && !workspaceSanitized.text) {
-    return { text: "", hadImageBlock: false, firstImageName: "" };
+    return { text: "", hadImageBlock: false, firstImageName: "", attachmentFallback: "" };
   }
 
   const imageSanitized = sanitizeHermesUiImageText(workspaceSanitized.text);
-  if (imageSanitized.hadImageBlock) {
-    if (!isEllipsisOnly(imageSanitized.text)) {
-      const afterImageWorkspace = stripLeadingHermesUiWorkspaceBlocks(imageSanitized.text);
-      const bounded = afterImageWorkspace.text.slice(0, PREVIEW_MARKDOWN_WINDOW);
+  const attachSanitized = sanitizeAttachmentMarkersForPreview(imageSanitized.text);
+  const attachmentFallback = attachSanitized.hasAttachments
+    ? formatAttachmentFallbackSummary(attachSanitized.attachments)
+    : "";
+
+  if (imageSanitized.hadImageBlock || attachSanitized.hasAttachments) {
+    if (attachSanitized.text && !isEllipsisOnly(attachSanitized.text)) {
+      const afterWorkspace = stripLeadingHermesUiWorkspaceBlocks(attachSanitized.text);
+      const bounded = afterWorkspace.text.slice(0, PREVIEW_MARKDOWN_WINDOW);
       const visible = stripMarkdownPreview(bounded);
       if (visible && !isEllipsisOnly(visible)) {
         return {
           text: visible,
-          hadImageBlock: true,
+          hadImageBlock: imageSanitized.hadImageBlock,
           firstImageName: imageSanitized.firstImageName,
+          attachmentFallback,
         };
       }
     }
     return {
       text: "",
-      hadImageBlock: true,
+      hadImageBlock: imageSanitized.hadImageBlock,
       firstImageName: imageSanitized.firstImageName,
+      attachmentFallback,
     };
   }
 
   const bounded = workspaceSanitized.text.slice(0, PREVIEW_MARKDOWN_WINDOW);
   const cleaned = stripMarkdownPreview(bounded);
   const text = cleaned || compactText(bounded);
-  return { text, hadImageBlock: false, firstImageName: "" };
+  return { text, hadImageBlock: false, firstImageName: "", attachmentFallback: "" };
 }
 
 function previewText(value: string | null | undefined): string {
@@ -426,6 +438,7 @@ function previewText(value: string | null | undefined): string {
   if (analyzed.hadImageBlock) {
     return analyzed.firstImageName ? `图片：${analyzed.firstImageName}` : "图片对话";
   }
+  if (analyzed.attachmentFallback) return analyzed.attachmentFallback;
   return "";
 }
 
@@ -564,6 +577,8 @@ export function sessionDisplayTitle(session: {
     preview.text ||
     (title.firstImageName ? `图片：${title.firstImageName}` : "") ||
     (preview.firstImageName ? `图片：${preview.firstImageName}` : "") ||
+    title.attachmentFallback ||
+    preview.attachmentFallback ||
     (title.hadImageBlock || preview.hadImageBlock ? "图片对话" : "") ||
     session.id;
   return truncateText(resolved, DISPLAY_TITLE_MAX);

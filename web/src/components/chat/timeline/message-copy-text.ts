@@ -13,9 +13,17 @@ export function getCopyableText(message: ChatMessage): string | undefined {
       .filter(hasVisibleCopyText);
     return parts.length > 0 ? parts.join("\n\n") : undefined;
   }
-  if (!message.text) return undefined;
-  const cleaned = trimOuterBlankLines(message.text);
-  return hasVisibleCopyText(cleaned) ? cleaned : undefined;
+  if (message.text) {
+    const cleaned = trimOuterBlankLines(message.text);
+    if (hasVisibleCopyText(cleaned)) return cleaned;
+  }
+  if (message.role === "user" && message.attachments?.length) {
+    const lines = message.attachments
+      .map((item) => item.path?.trim() || item.name.trim())
+      .filter(Boolean);
+    return lines.length > 0 ? lines.join("\n") : undefined;
+  }
+  return undefined;
 }
 
 export function getReadableText(message: ChatMessage): string | undefined {

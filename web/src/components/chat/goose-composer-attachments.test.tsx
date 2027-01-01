@@ -693,4 +693,60 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
     expect(screen.queryByText("stale-dir")).toBeNull();
     expect(onSend).toHaveBeenCalledTimes(1);
   });
+
+  it("H367: previews folded long-paste and browser text file cards in UnifiedPreviewModal", async () => {
+    const longPaste = {
+      id: "paste-h367",
+      text: "第一行日志\n第二行详细堆栈信息",
+      preview: "第一行日志",
+      lineCount: 42,
+      charCount: 3120,
+    };
+    const jsonFile = new File(['{"status":"ok","latencyMs":128}'], "trace.json", {
+      type: "application/json",
+    });
+    Object.defineProperty(jsonFile, "text", {
+      value: async () => '{"status":"ok","latencyMs":128}',
+    });
+    const textAttachment = createFileAttachment(jsonFile, 0);
+    const onExpand = vi.fn();
+    const onRemovePaste = vi.fn();
+
+    render(
+      <>
+        <AttachmentTray
+          attachments={[textAttachment]}
+          onRemove={vi.fn()}
+          pastedTexts={[longPaste]}
+          onExpandPastedText={onExpand}
+          onRemovePastedText={onRemovePaste}
+        />
+        <UnifiedPreviewModal />
+      </>,
+    );
+
+    // Clicking folded long-paste card opens inline-text preview in UnifiedPreviewModal.
+    fireEvent.click(screen.getByRole("button", { name: /预览粘贴文本/ }));
+    const pasteModal = await screen.findByTestId("unified-preview-modal");
+    expect(within(pasteModal).getByTestId("unified-preview-inline-text").textContent).toBe(
+      "第一行日志\n第二行详细堆栈信息",
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
+
+    // Clicking browser JSON file card opens inline-text preview in UnifiedPreviewModal.
+    fireEvent.click(screen.getByRole("button", { name: "预览文件 trace.json" }));
+    const fileModal = await screen.findByTestId("unified-preview-modal");
+    expect(within(fileModal).getByTestId("unified-preview-inline-text").textContent).toBe(
+      '{"status":"ok","latencyMs":128}',
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
+
+    // Expand and remove controls still work independently.
+    fireEvent.click(screen.getByRole("button", { name: "展开为正文" }));
+    expect(onExpand).toHaveBeenCalledWith("paste-h367");
+    fireEvent.click(screen.getByRole("button", { name: "移除粘贴文本" }));
+    expect(onRemovePaste).toHaveBeenCalledWith("paste-h367");
+  });
 });

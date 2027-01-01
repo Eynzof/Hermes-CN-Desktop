@@ -407,4 +407,53 @@ describe("useMessageActions", () => {
       expect.objectContaining({ throughRowId: 401, profile: "work" }),
     );
   });
+
+  it("H367: editAndResend preserves attached file/directory wire markers when editing prose", async () => {
+    confirmMock.mockResolvedValueOnce(true);
+    const editSessionMessage = vi.fn().mockResolvedValue({ edited: true });
+    const withAttachments: ChatMessage[] = [
+      {
+        id: "u-att",
+        rowId: 501,
+        role: "user",
+        createdAt: 1000,
+        text: "帮我检查日志",
+        attachments: [
+          { kind: "file", name: "report.pdf", path: "/Users/enzo/docs/report.pdf" },
+          { kind: "directory", name: "logs", path: "/Users/enzo/work/logs" },
+        ],
+        preservedAttachmentMarkers: [
+          "[User attached file: /Users/enzo/docs/report.pdf]",
+          "[User attached directory: /Users/enzo/work/logs]",
+        ],
+      },
+      { id: "a-att", rowId: 502, role: "assistant", createdAt: 2000, status: "complete", text: "好的" },
+    ];
+
+    const { result } = renderHook(
+      () =>
+        useMessageActions({
+          taskId: "sess-att",
+          restSessionId: "sess-att",
+          messages: withAttachments,
+          gateway: { editSessionMessage } as never,
+          ensureGatewaySession: vi.fn().mockResolvedValue("gw-att"),
+        }),
+      { wrapper },
+    );
+
+    const plans = planTimelineMessageActions(withAttachments, DEFAULT_MESSAGE_ACTION_CAPABILITIES);
+    await act(async () => {
+      const ok = await result.current.editAndResend(withAttachments[0]!, "重点看 502 报错", plans.get("u-att")!);
+      expect(ok).toBe(true);
+    });
+
+    expect(editSessionMessage).toHaveBeenCalledWith(
+      "gw-att",
+      expect.objectContaining({
+        rowId: 501,
+        text: "[User attached file: /Users/enzo/docs/report.pdf]\n\n[User attached directory: /Users/enzo/work/logs]\n\n重点看 502 报错",
+      }),
+    );
+  });
 });

@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import type { CSSProperties, FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { CtrlArrowDownIcon, CtrlCloseIcon, DocListIcon } from "@hermes/icons";
 import { isImeComposingKeyboardEvent, registerEscapeHandler, registerGlobalShortcut } from "@/lib/shortcut-registry";
+import { formatAttachmentFallbackSummary } from "@/lib/user-attachments";
 import type { ChatMessage } from "./chat-types";
 import s from "./turn-navigator.module.css";
 
@@ -124,6 +125,8 @@ function getCachedMessageNavFields(message: ChatMessage): CachedMessageNavFields
       const cleaned = normalizeSummaryText(fullText, MAX_SUMMARY_LENGTH);
       if (cleaned) {
         entry.userSummary = cleaned;
+      } else if (message.attachments?.length) {
+        entry.userSummary = formatAttachmentFallbackSummary(message.attachments) || "（文件）";
       } else if (message.images?.length) {
         entry.userSummary = message.images.some((img) => img.mimeType && !img.mimeType.startsWith("image/"))
           ? "（文件）"

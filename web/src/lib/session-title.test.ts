@@ -453,4 +453,58 @@ describe("session title helpers", () => {
       expect(elapsed).toBeLessThan(50);
     }
   });
+
+  it("strips [User attached file/directory: ...] and @file/@folder markers from sidebar titles with clean fallbacks (H367)", () => {
+    expect(
+      sessionDisplayTitle({
+        id: "s-file-prose",
+        title: null,
+        preview: "[User attached file: /Users/enzo/docs/report.pdf]\n\n帮我总结要点",
+      }),
+    ).toBe("帮我总结要点");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-dir-prose",
+        title: null,
+        preview: "[User attached directory: /Users/enzo/work/logs] 排查超时原因",
+      }),
+    ).toBe("排查超时原因");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-file-only",
+        title: null,
+        preview: "[User attached file: /Users/enzo/docs/q4-report.pdf]",
+      }),
+    ).toBe("文件：q4-report.pdf");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-dir-only",
+        title: null,
+        preview: "[User attached directory: D:\\rdsh\\logs]",
+      }),
+    ).toBe("文件夹：logs");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-atfile-only",
+        title: null,
+        preview: "@file:.hermes/desktop-attachments/spec.md",
+      }),
+    ).toBe("文件：spec.md");
+
+    expect(
+      sessionDisplayTitle({
+        id: "s-truncated-file",
+        title: null,
+        preview: "[User attached file: /Users/enzo/very/long/path/report.p...",
+      }),
+    ).toBe("文件对话");
+
+    expect(
+      titleFromPrompt("[User attached directory: /tmp/logs]\n\n检查错误堆栈"),
+    ).toBe("检查错误堆栈");
+  });
 });

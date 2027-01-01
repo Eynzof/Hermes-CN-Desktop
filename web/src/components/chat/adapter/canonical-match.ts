@@ -3,11 +3,17 @@ import type {
   HermesUIMessage,
 } from "@hermes/protocol";
 import {
+  extractUserMessageAttachments,
+  readMetadataStringList,
+  readMetadataUserAttachments,
+} from "@/lib/user-attachments";
+import {
   imagesFromParts,
   mergeMessageMetadata,
   mergeParts,
   normalizeContent,
   noticeTextFromParts,
+  rawTextFromParts,
   reasoningFromParts,
   textFromParts,
   type HermesToolPart,
@@ -48,6 +54,25 @@ export function canonicalImages(message: HermesUIMessage): string {
       ?.map((image) => [image.url, image.name, image.alt].filter(Boolean).join(" "))
       .join("\n"),
   );
+}
+
+function userAttachmentSignature(message: HermesUIMessage): string {
+  if (message.role !== "user") return "";
+  const meta = message.metadata as Record<string, unknown> | undefined;
+  const parsed = extractUserMessageAttachments(rawTextFromParts(message.parts));
+  const names = [
+    ...readMetadataUserAttachments(meta).map((item) => item.name),
+    ...parsed.attachments.map((item) => item.name),
+    ...readMetadataStringList(meta, "clientImageLabels"),
+    ...parsed.imageLabels,
+  ]
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean);
+  return [...new Set(names)].sort().join("|");
+}
+
+function stripLegacyAttachmentLine(value: string | undefined): string {
+  return (value ?? "").replace(/(?:^|\n)附件：[^\n]*$/, "").trim();
 }
 
 export function canonicalToolIdentityComparable(message: HermesUIMessage): string {
@@ -287,24 +312,33 @@ export function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMe
   }
 
   if (storedText === liveText && storedReasoning === liveReasoning && storedImages === liveImages) {
+    if (stored.role === "user") {
+      const storedAtt = userAttachmentSignature(stored);
+      const liveAtt = userAttachmentSignature(live);
+      if (storedAtt && liveAtt && storedAtt !== liveAtt) return false;
+    }
     return true;
   }
 
-  // Core persists attached images as authoritative `@image:<gateway path>`
-  // refs, while the optimistic desktop row holds the in-hand data URL and the
-  // original filename. They represent the same current user turn even though
-  // their image URLs differ. Match only near-simultaneous image turns with the
-  // same visible caption; mergeMatchedMessage then keeps the richer live row.
-  if (stored.role === "user" && storedImages && liveImages) {
-    const promptBody = (message: HermesUIMessage) => comparableText(
-      (normalizeContent(textFromParts(message.parts)) ?? "")
-        .replace(/(?:^|\n)附件：[^\n]*$/, ""),
-    );
-    if (
-      Math.abs(stored.createdAt - live.createdAt) <= 5_000 &&
-      promptBody(stored) === promptBody(live)
-    ) {
-      return true;
+  // Reconcile stored user turns with optimistic live user turns whose display
+  // text may be pure prose (H367) or carry a legacy `附件：…` suffix while
+  // stored rows carry wire markers / `@image:` refs.
+  if (stored.role === "user") {
+    const storedBody = comparableText(stripLegacyAttachmentLine(normalizeContent(textFromParts(stored.parts))));
+    const liveBody = comparableText(stripLegacyAttachmentLine(normalizeContent(textFromParts(live.parts))));
+    if (storedBody === liveBody) {
+      const storedAtt = userAttachmentSignature(stored);
+      const liveAtt = userAttachmentSignature(live);
+      if (storedAtt && liveAtt && storedAtt === liveAtt) return true;
+      if (storedImages && liveImages && Math.abs(stored.createdAt - live.createdAt) <= 5_000) return true;
+      if (
+        !liveAtt &&
+        storedAtt &&
+        (liveText.includes("附件：") || (storedImages && liveImages)) &&
+        Math.abs(stored.createdAt - live.createdAt) <= 5_000
+      ) {
+        return true;
+      }
     }
   }
 

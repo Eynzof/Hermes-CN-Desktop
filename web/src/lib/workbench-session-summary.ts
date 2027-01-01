@@ -2,6 +2,10 @@ import type { SessionSummary } from "@hermes/protocol";
 import type { ChatSessionSummary, SessionVisualState } from "@/lib/session-activity";
 import { sessionDisplayTitle } from "@/lib/session-title";
 import { stripMarkdownPreview } from "@/lib/strip-markdown-preview";
+import {
+  formatAttachmentFallbackSummary,
+  sanitizeAttachmentMarkersForPreview,
+} from "@/lib/user-attachments";
 
 export type WorkbenchSemanticStatus =
   | "running"
@@ -193,6 +197,17 @@ export function resolveWorkbenchRowSummary(
       const cleanedPreview = cleanSummaryCandidate(session.preview);
       if (cleanedPreview && isDistinctFromTitle(cleanedPreview, title)) {
         return cleanedPreview;
+      }
+
+      // 3b. Attachment-only file/folder preview when distinct from formal title
+      if (!cleanedPreview && session.preview) {
+        const parsedPreview = sanitizeAttachmentMarkersForPreview(session.preview);
+        if (parsedPreview.attachments.some((item) => item.name && item.kind !== "image")) {
+          const summary = formatAttachmentFallbackSummary(parsedPreview.attachments);
+          if (summary && isDistinctFromTitle(summary, title)) {
+            return summary;
+          }
+        }
       }
 
       // 4. Concise non-empty fallback

@@ -2,6 +2,7 @@ import { stoppingTurnsAtom } from "./stopping-turn";
 import { atom, type Atom } from "jotai";
 import { sessionStorageKey } from "@/lib/connection-scope";
 import type { ChatNoticeAction } from "@/components/chat/chat-types";
+import type { UserMessageAttachment } from "@/lib/user-attachments";
 import {
   type GatewayEvent,
   type HermesMessagePart,
@@ -456,7 +457,7 @@ export const startPromptAtom = atom(
   null,
   (get, set, params: {
     sessionId: string; text: string; ownerProfile?: string; retry?: boolean; images?: ImageEntry[];
-    now?: number; historyBoundaryId?: string | null; clientMessageId?: string;
+    attachments?: UserMessageAttachment[]; now?: number; historyBoundaryId?: string | null; clientMessageId?: string;
   }) => {
     const owner = get(chatRuntimeBySessionAtom)[params.sessionId]?.ownerProfile;
     if (params.ownerProfile && owner && owner !== params.ownerProfile) throw new Error("当前对话已切换");
@@ -469,6 +470,10 @@ export const startPromptAtom = atom(
       const part = imagePartFromSource(image);
       if (part) userParts.push(part);
     }
+    const hasAttachments = Boolean(params.attachments?.length);
+    const userMeta = (params.historyBoundaryId !== undefined || params.clientMessageId || hasAttachments)
+      ? { ...(params.historyBoundaryId !== undefined ? { historyBoundaryId: params.historyBoundaryId } : {}), ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}), ...(hasAttachments ? { clientAttachments: params.attachments } : {}) }
+      : undefined;
     set(gwSessionIdAtom, params.sessionId);
     set(chatRuntimeBySessionAtom, (state) =>
       updateSessionRuntime(state, params.sessionId, (runtime) => ({
@@ -489,13 +494,8 @@ export const startPromptAtom = atom(
             role: "user",
             createdAt: now,
             status: "complete",
-            parts: userParts.length ? userParts : [{ type: "text", text: params.text }],
-            ...(params.historyBoundaryId !== undefined || params.clientMessageId ? {
-              metadata: {
-                ...(params.historyBoundaryId !== undefined ? { historyBoundaryId: params.historyBoundaryId } : {}),
-                ...(params.clientMessageId ? { clientMessageId: params.clientMessageId } : {}),
-              },
-            } : {}),
+            parts: userParts.length || hasAttachments ? userParts : [{ type: "text", text: params.text }],
+            ...(userMeta ? { metadata: userMeta } : {}),
           },
           {
             id: assistantId,
