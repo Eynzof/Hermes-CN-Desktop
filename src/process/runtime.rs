@@ -1166,7 +1166,38 @@ pub(crate) fn current_runtime_with_cli() -> Option<(RuntimeInstallRecord, Result
     Some((record, cli))
 }
 
+mod checkpoint;
+
+// A publication can include a multi-second SQLite checkpoint. Keep the
+// entire swap off the async worker, including rollback and staging cleanup.
+pub(crate) async fn publish_blocking(
+    publish: impl FnOnce() -> RuntimeInstallUpdateResult + Send + 'static,
+) -> RuntimeInstallUpdateResult {
+    tokio::task::spawn_blocking(publish)
+        .await
+        .unwrap_or_else(|err| {
+            RuntimeInstallUpdateResult::failed(logged_error("无法切换内核，请重试", err))
+        })
+}
+
 fn publish_current_record(record: &RuntimeInstallRecord) -> Result<(), String> {
+    publish_current_record_with(record, checkpoint::before_switch)
+}
+
+fn publish_current_record_with(
+    record: &RuntimeInstallRecord,
+    before_switch: impl FnOnce(&Path, Option<&RuntimeInstallRecord>, &RuntimeInstallRecord),
+) -> Result<(), String> {
+    // Serialize writers across the checkpoint. CLI readers only take
+    // CLI_REFRESH, so they can still use the previous record during the copy.
+    static PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writer = PUBLICATION.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = {
+        let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+        // The previous executable may already have been moved.
+        read_json_file::<RuntimeInstallRecord>(&current_record_path())
+    };
+    before_switch(&runtime_root(), previous.as_ref(), record);
     let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
     write_json_file(&current_record_path(), record)?;
     let _ = refresh_managed_cli(record);
@@ -2721,7 +2752,7 @@ impl StagedRuntime {
         if let Err(err) = self.validate_gateway().await {
             return RuntimeInstallUpdateResult::failed(err.to_string());
         }
-        self.publish()
+        publish_blocking(move || self.publish()).await
     }
 
     pub fn executable(&self) -> PathBuf {
@@ -4293,6 +4324,84 @@ mod tests {
             artifact_sha256: None,
             previous_runtime_version: None,
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[serial]
+    async fn checkpoint_runs_off_worker_and_allows_cli_reads_of_previous_record() {
+        let root = TempDir::new().unwrap();
+        let _env = crate::update_config::UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let mut old = fixture_install_record("0.21.0", 18);
+        let executable = root.path().join("hermes");
+        fs::write(&executable, "fixture").unwrap();
+        old.executable_path = executable.to_string_lossy().into_owned();
+        publish_current_record(&old).unwrap();
+        let worker = std::thread::current().id();
+        let result = publish_blocking(move || {
+            let mut next = fixture_install_record("0.21.0", 19);
+            next.executable_path.clone_from(&old.executable_path);
+            publish_current_record_with(&next, |root, previous, record| {
+                assert_ne!(worker, std::thread::current().id());
+                assert!(
+                    CLI_REFRESH.try_lock().is_ok(),
+                    "CLI locked during checkpoint"
+                );
+                assert_eq!(current_runtime_with_cli().unwrap().0.runtime_revision, 18);
+                checkpoint::before_switch(root, previous, record);
+            })
+            .unwrap();
+            RuntimeInstallUpdateResult {
+                ok: true,
+                installed: Some(next),
+                previous: Some(old),
+                error: None,
+            }
+        })
+        .await;
+        assert!(result.ok, "{:?}", result.error);
+        assert_eq!(current_runtime_with_cli().unwrap().0.runtime_revision, 19);
+    }
+
+    #[test]
+    #[serial]
+    fn checkpoint_precedes_changed_runtime_only_and_never_blocks_publication() {
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+        let base = root.path().join("hermes-home");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("SOUL.md"), "before").unwrap();
+        let checkpoint_dir = root.path().join("pre-upgrade-checkpoints");
+        let old = fixture_install_record("0.21.0", 18);
+        publish_current_record(&old).unwrap();
+        publish_current_record(&old).unwrap();
+        assert!(!checkpoint_dir.exists());
+        let mut next = fixture_install_record("0.21.0", 19);
+        publish_current_record(&next).unwrap();
+        let first = fs::read_dir(&checkpoint_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(first
+            .to_string_lossy()
+            .ends_with("-0.21.0-cn.18-to-0.21.0-cn.19"));
+        assert_eq!(fs::read(first.join("SOUL.md")).unwrap(), b"before");
+        next.kernel_version = "0.22.0".into();
+        publish_current_record(&next).unwrap();
+        assert_eq!(fs::read_dir(&checkpoint_dir).unwrap().count(), 2);
+        fs::remove_dir_all(&checkpoint_dir).unwrap();
+        fs::write(&checkpoint_dir, "unwritable").unwrap();
+        let result = publish_current_record(&old);
+        let current = read_json_file::<RuntimeInstallRecord>(&current_record_path()).unwrap();
+        if let Some(value) = previous {
+            std::env::set_var(RUNTIME_ROOT_ENV, value);
+        } else {
+            std::env::remove_var(RUNTIME_ROOT_ENV);
+        }
+        assert!(result.is_ok());
+        assert_eq!(current.runtime_version, old.runtime_version);
     }
 
     #[test]

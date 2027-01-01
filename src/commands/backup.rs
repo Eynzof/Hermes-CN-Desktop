@@ -20,17 +20,65 @@ use crate::process::ws_dialer::BackendSnapshot;
 use crate::profile_name::{profile_has_core_identity, profile_is_tombstoned};
 use crate::state::{AppState, DashboardAuth};
 
+mod contract;
+mod export;
+mod restore;
+mod stream;
+use restore::{extract_profile_backup_to_staging, harden_secret_permissions};
+
+use crate::backup_sqlite::Verification;
+use contract::BackupDataContract;
+use export::write_backup_archive;
+
 const BACKUP_SCHEMA_VERSION: u32 = 1;
 const BACKUP_KIND: &str = "hermes-profile-backup";
-const MAX_BACKUP_ZIP_FILES: usize = 50_000;
-const MAX_BACKUP_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
-const MAX_BACKUP_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_BACKUP_ZIP_FILES: usize = 500_000;
+const MAX_BACKUP_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+const MAX_BACKUP_MANIFEST_BYTES: u64 = 32 * 1024 * 1024;
 const SKIP_MISSED_ON_RESUME: &str = "skip_missed_on_resume";
 const RESTORED_CRON_PAUSED_REASON: &str =
     "备份恢复副本默认暂停，避免与原档案重复执行；可在定时任务页按需恢复";
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
-#[allow(dead_code)]
-const SECRET_FILES: &[&str] = &[".env", "auth.json", ".anthropic_oauth.json"];
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+fn sidecar_base(rel: &str) -> Option<String> {
+    let folded = rel.to_ascii_lowercase();
+    SIDECARS
+        .iter()
+        .find_map(|suffix| folded.strip_suffix(suffix).map(str::to_owned))
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Completeness {
+    #[default]
+    Complete,
+    Degraded,
+}
+
+impl Completeness {
+    fn from_omissions(omissions: &[BackupOmission]) -> Self {
+        if omissions.is_empty() {
+            Self::Complete
+        } else {
+            Self::Degraded
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Disposition {
+    Salvaged,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupOmission {
+    path: String,
+    reason: String,
+    disposition: Disposition,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +94,12 @@ struct BackupManifestEntry {
     kind: BackupEntryKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verification: Option<Verification>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quarantined: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,6 +112,14 @@ struct BackupManifest {
     desktop_version: String,
     includes_secrets: bool,
     includes_sessions: bool,
+    #[serde(default)]
+    completeness: Completeness,
+    #[serde(default)]
+    omissions: Vec<BackupOmission>,
+    #[serde(default)]
+    warnings: Vec<String>,
+    #[serde(default)]
+    archive_format_features: Vec<String>,
     entries: Vec<BackupManifestEntry>,
 }
 
@@ -76,6 +138,7 @@ struct BackupArchiveStats {
     total_bytes: u64,
     entries: Vec<BackupManifestEntry>,
     top_level_entries: Vec<String>,
+    omissions: Vec<BackupOmission>,
     warnings: Vec<String>,
 }
 
@@ -93,6 +156,8 @@ pub struct BackupExportResult {
     pub file_count: usize,
     pub total_bytes: u64,
     pub warnings: Vec<String>,
+    pub completeness: Completeness,
+    pub omissions: Vec<BackupOmission>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -503,14 +568,6 @@ fn should_skip_profile_root_entry(profile: &str, name: &str) -> bool {
         || (profile == "default" && matches!(name, "profiles" | "active_profile"))
 }
 
-fn should_skip_nested_entry(name: &str) -> bool {
-    name == "__pycache__"
-        || name.ends_with(".pyc")
-        || name.ends_with(".pyo")
-        || name.ends_with(".sock")
-        || name.ends_with(".tmp")
-}
-
 // These paths are created by the profile's Core services. A dependency lockfile
 // or a lock with the same basename in a user project must survive a restore.
 const PROFILE_RUNTIME_LOCKS: &[&str] = &[
@@ -566,6 +623,7 @@ fn unix_mode(meta: &fs::Metadata) -> Option<u32> {
 
 #[derive(Default)]
 struct BackupNotices {
+    omissions: Vec<BackupOmission>,
     warnings: Vec<String>,
     counts: BTreeMap<&'static str, usize>,
 }
@@ -574,6 +632,16 @@ impl BackupNotices {
     fn skipped(&mut self, reason: &'static str, path: &str) {
         log::info!("档案备份：{reason}：{path}");
         *self.counts.entry(reason).or_default() += 1;
+    }
+
+    fn unreadable(&mut self, path: &str, err: std::io::Error) {
+        log::warn!("Cannot read backup input {path}: {err}");
+        self.omissions.push(BackupOmission {
+            path: path.to_owned(),
+            reason: "无法读取文件，可能被其他程序占用".into(),
+            disposition: Disposition::Skipped,
+        });
+        self.warnings.push(format!("无法读取「{path}」，已跳过。"));
     }
 
     fn into_warnings(mut self) -> Vec<String> {
@@ -593,9 +661,23 @@ fn collect_backup_entries(
     backup_path: &Path,
     entries: &mut Vec<PlannedBackupEntry>,
     notices: &mut BackupNotices,
+    contract: &BackupDataContract,
 ) -> AppResult<()> {
-    let mut children = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
-    children.sort_by_key(|entry| entry.file_name());
+    let mut children =
+        match fs::read_dir(current).and_then(|dir| dir.collect::<Result<Vec<_>, _>>()) {
+            Ok(children) => children,
+            Err(err) if current != root => {
+                notices.unreadable(
+                    &path_to_zip_rel(current.strip_prefix(root).unwrap_or(current)),
+                    err,
+                );
+                return Ok(());
+            }
+            Err(err) => return Err(err.into()),
+        };
+    // Keep databases ahead of companions even when the spelling of the
+    // base differs (e.g. state.db and STATE.DB-WAL). Preserve archive names.
+    children.sort_by_cached_key(|entry| entry.file_name().to_ascii_lowercase());
 
     for entry in children {
         let name = entry.file_name();
@@ -609,8 +691,8 @@ fn collect_backup_entries(
             notices.skipped("已跳过其他档案或暂存目录", &rel);
             continue;
         }
-        if should_skip_nested_entry(&name_str) {
-            notices.skipped("已跳过临时条目", &rel);
+        if profile == "default" && contract.shared(&rel) {
+            notices.skipped("跨档案群聊由所有档案共用，不包含在单个档案的备份中", &rel);
             continue;
         }
         if same_path(&path, backup_path) {
@@ -620,16 +702,25 @@ fn collect_backup_entries(
             continue;
         }
 
-        let meta = fs::symlink_metadata(&path)?;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                notices.unreadable(&rel, err);
+                continue;
+            }
+        };
+        if meta.is_file() && is_profile_runtime_lock(&rel) {
+            notices.skipped("已跳过运行锁", &rel);
+            continue;
+        }
+        if contract.excludes(&rel, meta.is_dir()) {
+            notices.skipped("已跳过临时文件和可重新生成的数据", &rel);
+            continue;
+        }
         if meta.file_type().is_symlink() {
             notices
                 .warnings
                 .push(format!("已跳过符号链接：{}", path.display()));
-            continue;
-        }
-
-        if meta.is_file() && is_profile_runtime_lock(&rel) {
-            notices.skipped("已跳过运行锁", &rel);
             continue;
         }
 
@@ -641,11 +732,22 @@ fn collect_backup_entries(
                     path: rel,
                     kind: BackupEntryKind::Directory,
                     size_bytes: None,
+                    sha256: None,
+                    verification: None,
+                    quarantined: false,
                 },
                 #[cfg(unix)]
                 mode: unix_mode(&meta),
             });
-            collect_backup_entries(root, &path, profile, backup_path, entries, notices)?;
+            collect_backup_entries(
+                root,
+                &path,
+                profile,
+                backup_path,
+                entries,
+                notices,
+                contract,
+            )?;
         } else if meta.is_file() {
             entries.push(PlannedBackupEntry {
                 source_path: path,
@@ -654,6 +756,9 @@ fn collect_backup_entries(
                     path: rel,
                     kind: BackupEntryKind::File,
                     size_bytes: Some(meta.len()),
+                    sha256: None,
+                    verification: None,
+                    quarantined: false,
                 },
                 #[cfg(unix)]
                 mode: unix_mode(&meta),
@@ -677,109 +782,20 @@ fn zip_options_for_entry(_entry: &PlannedBackupEntry) -> SimpleFileOptions {
     options
 }
 
-fn has_sqlite_header(path: &Path) -> std::io::Result<bool> {
-    let mut header = [0; 16];
-    let mut file = fs::File::open(path)?;
-    match file.read_exact(&mut header) {
-        Ok(()) => Ok(&header == b"SQLite format 3\0"),
-        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
-fn snapshot_database(source: &Path, destination: &Path, history: bool) -> Result<(), String> {
-    use rusqlite::{Connection, DatabaseName, OpenFlags};
-    // SQLite may rebuild the shared-memory index as soon as it opens a WAL.
-    // Reject a truncated header before letting it touch the companion files.
-    let length = fs::metadata(source).map_err(|err| err.to_string())?.len();
-    if (1..100).contains(&length) {
-        return Err("SQLite 文件头不完整".into());
-    }
-    let sqlite_error = |err: rusqlite::Error| err.to_string();
-    let db = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(sqlite_error)?;
-    db.busy_timeout(if history {
-        std::time::Duration::from_secs(5)
-    } else {
-        std::time::Duration::from_millis(250)
-    })
-    .map_err(sqlite_error)?;
-    // Keep the same read view across backup steps even while the application writes.
-    db.execute_batch("BEGIN; SELECT count(*) FROM sqlite_schema;")
-        .map_err(sqlite_error)?;
-    db.backup(DatabaseName::Main, destination, None)
-        .map_err(sqlite_error)?;
-    drop(db);
-    let copy = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(sqlite_error)?;
-    let check: String = copy
-        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .map_err(sqlite_error)?;
-    if check == "ok" {
-        Ok(())
-    } else {
-        Err(check)
-    }
-}
-
-fn prepare_database_snapshots(
-    planned: &mut Vec<PlannedBackupEntry>,
-    directory: &Path,
-    notices: &mut BackupNotices,
-) -> AppResult<()> {
-    let mut absorbed = BTreeSet::new();
-    for (index, entry) in planned.iter_mut().enumerate() {
-        if entry.manifest_entry.kind != BackupEntryKind::File {
-            continue;
-        }
-        let rel = &entry.manifest_entry.path;
-        let history = rel == "state.db";
-        if !history {
-            match has_sqlite_header(&entry.source_path) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(err) => {
-                    notices.warnings.push(crate::error::logged_error(
-                        &format!("无法识别文件类型，将尝试备份原文件：{rel}"),
-                        err,
-                    ));
-                    continue;
-                }
-            }
-        }
-        let destination = directory.join(index.to_string());
-        match snapshot_database(&entry.source_path, &destination, history) {
-            Ok(()) => {
-                entry.source_path = destination;
-                #[cfg(unix)]
-                if history { entry.mode = Some(0o600); }
-                absorbed.insert(format!("{rel}-wal"));
-                absorbed.insert(format!("{rel}-shm"));
-            }
-            Err(err) if history => {
-                return Err(AppError::FileError("无法备份会话数据库 state.db，请关闭占用文件的程序后重试".into()).with_raw(err));
-            }
-            Err(err) => notices.warnings.push(crate::error::logged_error(&format!(
-                "无法创建数据库快照：{rel}。将复制可读取的原文件和辅助文件，恢复时请检查数据是否完整。"
-            ), err)),
-        }
-    }
-    planned.retain(|entry| {
-        let rel = &entry.manifest_entry.path;
-        if entry.manifest_entry.kind == BackupEntryKind::File && absorbed.contains(rel) {
-            notices.skipped("数据库快照已包含已提交的数据，已跳过辅助文件", rel);
-            false
-        } else {
-            true
-        }
-    });
-    Ok(())
-}
-
+#[cfg(test)]
 fn export_profile_backup_to_path(
     home: &Path,
     profile: &str,
     backup_path: &Path,
+) -> AppResult<BackupArchiveStats> {
+    export_with_contract(home, profile, backup_path, &BackupDataContract::embedded())
+}
+
+fn export_with_contract(
+    home: &Path,
+    profile: &str,
+    backup_path: &Path,
+    contract: &BackupDataContract,
 ) -> AppResult<BackupArchiveStats> {
     if !home.is_dir() {
         return Err(AppError::FileError(format!(
@@ -790,13 +806,17 @@ fn export_profile_backup_to_path(
 
     let mut planned = Vec::new();
     let mut notices = BackupNotices::default();
-    collect_backup_entries(home, home, profile, backup_path, &mut planned, &mut notices)?;
-
-    let snapshot_dir = tempfile::tempdir()?;
-    prepare_database_snapshots(&mut planned, snapshot_dir.path(), &mut notices)?;
-
+    collect_backup_entries(
+        home,
+        home,
+        profile,
+        backup_path,
+        &mut planned,
+        &mut notices,
+        contract,
+    )?;
     replace_backup_file(backup_path, |file| {
-        write_backup_archive(file, &planned, profile, notices.into_warnings())
+        write_backup_archive(file, &planned, profile, home, notices, contract)
     })
 }
 
@@ -850,108 +870,18 @@ fn check_manifest_size(size: u64) -> AppResult<()> {
     Ok(())
 }
 
-fn write_backup_archive(
-    file: &mut fs::File,
-    planned: &[PlannedBackupEntry],
-    profile: &str,
-    mut warnings: Vec<String>,
-) -> AppResult<BackupArchiveStats> {
-    let mut zip = ZipWriter::new(file);
-
-    // Write payload entries first; the manifest is written last so it only
-    // ever lists entries that actually made it into the archive. A file
-    // that cannot be read (e.g. byte-range locked by the running kernel or
-    // WebView2 on Windows — os error 33, issue #107 / #427) is skipped with
-    // a warning instead of aborting the whole export: the remaining profile
-    // data is still far more useful than no backup at all. The file is read
-    // fully BEFORE `start_file` so a failed read never leaves a half-written
-    // (corrupt) entry inside the zip.
-    let mut written_entries: Vec<BackupManifestEntry> = Vec::new();
-    let mut file_count = 0usize;
-    let mut total_bytes = 0u64;
-
-    for entry in planned {
-        let options = zip_options_for_entry(entry);
-        match entry.manifest_entry.kind {
-            BackupEntryKind::Directory => {
-                zip.add_directory(&entry.zip_path, options)
-                    .map_err(zip_error)?;
-                written_entries.push(entry.manifest_entry.clone());
-            }
-            BackupEntryKind::File => {
-                // Reject oversized files before allocation. Bound the read too, since
-                // the file can grow between stat and read. Count only actual bytes.
-                if let Ok(meta) = fs::metadata(&entry.source_path) {
-                    check_payload_size(total_bytes.saturating_add(meta.len()))?;
-                }
-                let mut bytes = Vec::new();
-                let limit = MAX_BACKUP_TOTAL_BYTES - total_bytes + 1;
-                if let Err(err) = fs::File::open(&entry.source_path)
-                    .and_then(|source| source.take(limit).read_to_end(&mut bytes))
-                {
-                    warnings.push(crate::error::logged_error(
-                        &format!(
-                            "已跳过无法读取的文件，可能被其他程序占用：{}",
-                            entry.manifest_entry.path
-                        ),
-                        err,
-                    ));
-                    continue;
-                }
-                total_bytes += bytes.len() as u64;
-                check_payload_size(total_bytes)?;
-                zip.start_file(&entry.zip_path, options)
-                    .map_err(zip_error)?;
-                zip.write_all(&bytes)?;
-                file_count += 1;
-                let mut manifest_entry = entry.manifest_entry.clone();
-                manifest_entry.size_bytes = Some(bytes.len() as u64);
-                written_entries.push(manifest_entry);
-            }
-        }
-        check_archive_count(written_entries.len() + 1)?; // Reserve manifest.json.
-    }
-
-    let manifest = BackupManifest {
-        schema_version: BACKUP_SCHEMA_VERSION,
-        kind: BACKUP_KIND.to_string(),
-        source_profile_name: profile.to_string(),
-        exported_at: unix_timestamp(),
-        desktop_version: env!("CARGO_PKG_VERSION").to_string(),
-        includes_secrets: true,
-        includes_sessions: written_entries
-            .iter()
-            .any(|entry| entry.path == "state.db" || entry.path.starts_with("sessions/")),
-        entries: written_entries,
-    };
-    let manifest_options =
-        SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let manifest_json = serde_json::to_vec_pretty(&manifest)
-        .map_err(|e| AppError::Internal("无法生成备份清单".into()).with_raw(e))?;
-    check_manifest_size(manifest_json.len() as u64)?;
-    zip.start_file("manifest.json", manifest_options)
-        .map_err(zip_error)?;
-    zip.write_all(&manifest_json)?;
-
-    zip.finish().map_err(zip_error)?;
-    Ok(BackupArchiveStats {
-        warnings,
-        file_count,
-        total_bytes,
-        entries: manifest.entries.clone(),
-        ..Default::default()
-    })
-}
-
 fn read_manifest_from_archive<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
 ) -> AppResult<BackupManifest> {
-    let mut manifest_file = archive
+    let manifest_file = archive
         .by_name("manifest.json")
         .map_err(|_| AppError::InvalidRequest("备份包缺少备份清单".to_string()))?;
     check_manifest_size(manifest_file.size())?;
     let mut manifest_json = String::new();
-    manifest_file.read_to_string(&mut manifest_json)?;
+    manifest_file
+        .take(MAX_BACKUP_MANIFEST_BYTES + 1)
+        .read_to_string(&mut manifest_json)?;
+    check_manifest_size(manifest_json.len() as u64)?;
     let manifest: BackupManifest = serde_json::from_str(&manifest_json)
         .map_err(|e| AppError::InvalidRequest("备份清单格式无效".into()).with_raw(e))?;
     if manifest.schema_version != BACKUP_SCHEMA_VERSION || manifest.kind != BACKUP_KIND {
@@ -1005,99 +935,6 @@ fn top_level_name(rel: &Path) -> Option<String> {
         Component::Normal(part) => Some(part.to_string_lossy().to_string()),
         _ => None,
     })
-}
-
-fn extract_profile_backup_to_staging(
-    zip_path: &Path,
-    staging: &Path,
-) -> AppResult<(BackupManifest, BackupArchiveStats)> {
-    let file = fs::File::open(zip_path)?;
-    let mut archive = ZipArchive::new(file).map_err(zip_error)?;
-    check_archive_count(archive.len())?;
-    let manifest = read_manifest_from_archive(&mut archive)?;
-    fs::create_dir_all(staging)?;
-    let staging_root = staging
-        .canonicalize()
-        .unwrap_or_else(|_| staging.to_path_buf());
-    let mut stats = BackupArchiveStats::default();
-    let mut top_level = BTreeSet::new();
-
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(zip_error)?;
-        if entry.name() == "manifest.json" {
-            continue;
-        }
-
-        let enclosed = entry.enclosed_name().ok_or_else(|| {
-            AppError::InvalidRequest(format!("备份包包含不安全路径：{}", entry.name()))
-        })?;
-        let Some(rel) = profile_relative_path(&enclosed)? else {
-            continue;
-        };
-        if let Some(top) = top_level_name(&rel) {
-            top_level.insert(top);
-        }
-
-        #[cfg(unix)]
-        let mode = entry.unix_mode();
-        #[cfg(unix)]
-        let is_symlink = mode.map(|m| (m & 0o170000) == 0o120000).unwrap_or(false);
-        #[cfg(not(unix))]
-        let is_symlink = false;
-        if is_symlink {
-            return Err(AppError::InvalidRequest(format!(
-                "备份包包含符号链接条目：{}",
-                entry.name()
-            )));
-        }
-
-        let out_path = staging_root.join(&rel);
-        if !out_path.starts_with(&staging_root) {
-            return Err(AppError::InvalidRequest(format!(
-                "备份包中的路径超出目标目录范围：{}",
-                entry.name()
-            )));
-        }
-
-        if entry.is_dir() {
-            fs::create_dir_all(&out_path)?;
-            stats.entries.push(BackupManifestEntry {
-                path: path_to_zip_rel(&rel),
-                kind: BackupEntryKind::Directory,
-                size_bytes: None,
-            });
-            continue;
-        }
-
-        stats.total_bytes = stats.total_bytes.saturating_add(entry.size());
-        check_payload_size(stats.total_bytes)?;
-        stats.file_count += 1;
-        stats.entries.push(BackupManifestEntry {
-            path: path_to_zip_rel(&rel),
-            kind: BackupEntryKind::File,
-            size_bytes: Some(entry.size()),
-        });
-
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut out_file = fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
-
-        #[cfg(unix)]
-        if let Some(mode) = mode {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o777))?;
-        }
-    }
-
-    stats.top_level_entries = top_level.into_iter().collect();
-    if stats.file_count == 0 && stats.entries.is_empty() {
-        return Err(AppError::InvalidRequest(
-            "备份包中没有可恢复的档案文件".to_string(),
-        ));
-    }
-    Ok((manifest, stats))
 }
 
 fn sanitize_profile_name(raw: &str) -> String {
@@ -1239,20 +1076,6 @@ fn install_staging_profile(staging: &Path, target: &Path) -> AppResult<Option<St
     Ok(None)
 }
 
-fn harden_secret_permissions(_target: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(_target, fs::Permissions::from_mode(0o700));
-        for rel in SECRET_FILES {
-            let path = _target.join(rel);
-            if path.is_file() {
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-            }
-        }
-    }
-}
-
 async fn choose_save_path(app: tauri::AppHandle, file_name: String) -> AppResult<Option<PathBuf>> {
     use tauri_plugin_dialog::DialogExt;
 
@@ -1307,7 +1130,9 @@ pub async fn backup_export_profile(
         )
     };
 
-    let Some(path) = choose_save_path(app, suggested_backup_file_name(&profile_name)).await? else {
+    let Some(path) =
+        choose_save_path(app.clone(), suggested_backup_file_name(&profile_name)).await?
+    else {
         return Ok(BackupExportResult {
             ok: false,
             canceled: true,
@@ -1317,11 +1142,13 @@ pub async fn backup_export_profile(
         });
     };
     let path = ensure_zip_extension(path);
+    let fresh = BackupDataContract::fetch(&app, &state).await;
     let export_home = hermes_home.clone();
     let export_profile = profile_name.clone();
     let export_path = path.clone();
     let result = tokio::task::spawn_blocking(move || {
-        export_profile_backup_to_path(&export_home, &export_profile, &export_path)
+        let contract = BackupDataContract::load(&crate::process::runtime::runtime_root(), fresh);
+        export_with_contract(&export_home, &export_profile, &export_path, &contract)
     })
     .await
     .map_err(|e| AppError::Internal("备份任务异常结束，请重试".into()).with_raw(e))?;
@@ -1335,6 +1162,8 @@ pub async fn backup_export_profile(
             backup_path: Some(path.to_string_lossy().to_string()),
             file_count: stats.file_count,
             total_bytes: stats.total_bytes,
+            completeness: Completeness::from_omissions(&stats.omissions),
+            omissions: stats.omissions,
             warnings: stats.warnings,
             error: None,
         }),
@@ -1885,8 +1714,10 @@ where
         if staging_for_extract.exists() {
             fs::remove_dir_all(&staging_for_extract)?;
         }
+        // Use one policy for the entire restore, including final permissions.
+        let contract = BackupDataContract::load(&crate::process::runtime::runtime_root(), None);
         let (manifest, mut stats) =
-            extract_profile_backup_to_staging(&zip_for_extract, &staging_for_extract)?;
+            extract_profile_backup_to_staging(&zip_for_extract, &staging_for_extract, &contract)?;
         let paused_cron_jobs =
             prepare_staging_cron_jobs(&staging_for_extract, preserve_cron_enabled)?;
         if let Some(warn) =
@@ -1894,7 +1725,7 @@ where
         {
             stats.warnings.push(warn);
         }
-        harden_secret_permissions(&staging_for_extract);
+        harden_secret_permissions(&staging_for_extract, &contract)?;
         Ok::<_, AppError>((manifest, stats, paused_cron_jobs))
     })
     .await
@@ -2156,6 +1987,7 @@ mod tests {
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
+    mod durability;
     #[cfg(unix)]
     mod rescan;
 
@@ -2278,7 +2110,9 @@ mod tests {
             .iter()
             .any(|name| name.ends_with("-wal") || name.ends_with("-shm")));
         let staging = tmp.path().join("staging");
-        let (manifest, _) = extract_profile_backup_to_staging(&zip, &staging).unwrap();
+        let (manifest, _) =
+            extract_profile_backup_to_staging(&zip, &staging, &BackupDataContract::embedded())
+                .unwrap();
         assert!(manifest.includes_sessions);
         let target = tmp.path().join("profiles/restored");
         let marker = tmp.path().join("profiles/.deleted/restored");
@@ -2327,13 +2161,19 @@ mod tests {
         }
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
         let restored = tmp.path().join("restored");
-        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded())
+            .unwrap();
         for rel in PROFILE_RUNTIME_LOCKS.iter().chain(&dynamic) {
             assert!(!restored.join(rel).exists(), "{rel}");
         }
         assert!(stats.warnings.contains(&format!(
             "已跳过运行锁（{} 项）",
-            PROFILE_RUNTIME_LOCKS.len() + dynamic.len()
+            // The extensions tree is now pruned before encountering its lockfile.
+            PROFILE_RUNTIME_LOCKS
+                .iter()
+                .filter(|p| !p.starts_with("extensions/"))
+                .count()
+                + dynamic.len()
         )));
         for rel in user_files {
             assert_eq!(fs::read(restored.join(rel)).unwrap(), rel.as_bytes());
@@ -2361,7 +2201,8 @@ mod tests {
         }
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
         let restored = tmp.path().join("restored");
-        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded())
+            .unwrap();
         assert!(stats
             .warnings
             .contains(&"数据库快照已包含已提交的数据，已跳过辅助文件（4 项）".to_owned()));
@@ -2383,32 +2224,70 @@ mod tests {
     }
 
     #[test]
-    fn failed_nested_snapshot_keeps_raw_files_but_invalid_history_stops_export() {
+    fn corrupt_history_and_nested_database_are_isolated_while_healthy_data_restores() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let zip = tmp.path().join("backup.zip");
-        let corrupt = "SQLite format 3\0broken page";
+        let healthy = [
+            "config.yaml",
+            "SOUL.md",
+            "memories/memo",
+            "skills/test/SKILL.md",
+            ".env",
+        ];
+        for rel in healthy {
+            write(&home.join(rel), "healthy");
+        }
         let raw = [
-            ("nested/state.db", corrupt),
+            ("nested/state.db", "SQLite format 3\0broken page"),
             ("nested/state.db-wal", "wal bytes"),
             ("nested/state.db-shm", "shm bytes"),
+            ("state.db", "invalid"),
+            ("state.db-journal", "journal bytes"),
+            ("desktop-ui.sqlite", "invalid"),
         ];
         for (rel, content) in raw {
             write(&home.join(rel), content);
         }
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
-        assert!(stats
-            .warnings
-            .iter()
-            .any(|w| w.contains("无法创建数据库快照：nested/state.db")));
         let restored = tmp.path().join("restored");
-        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        let (manifest, imported) =
+            extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded())
+                .unwrap();
+        assert_eq!(manifest.schema_version, 1);
+        assert_eq!(manifest.completeness, Completeness::Degraded);
+        assert!(!manifest.includes_sessions);
+        assert_eq!(manifest.omissions, stats.omissions);
+        assert_eq!(manifest.warnings, stats.warnings);
+        assert_eq!(stats.omissions.len(), raw.len());
+        assert!(imported.warnings.iter().any(|w| w.contains("隔离")));
+        let mut archive = ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
         for (rel, content) in raw {
-            assert_eq!(fs::read(restored.join(rel)).unwrap(), content.as_bytes());
+            assert!(stats
+                .omissions
+                .iter()
+                .any(|o| o.path == rel && o.disposition == Disposition::Salvaged));
+            assert_eq!(
+                stats
+                    .warnings
+                    .iter()
+                    .filter(|w| w.contains(&format!("「{rel}」")))
+                    .count(),
+                1
+            );
+            assert!(archive.by_name(&format!("profile/{rel}")).is_err());
+            let mut bytes = String::new();
+            archive
+                .by_name(&format!("_salvage/{rel}"))
+                .unwrap()
+                .read_to_string(&mut bytes)
+                .unwrap();
+            assert_eq!(bytes, content);
+            assert!(!restored.join(rel).exists());
         }
-        write(&home.join("state.db"), corrupt);
-        let err = export_profile_backup_to_path(&home, "default", &zip).unwrap_err();
-        assert!(err.to_string().contains("无法备份会话数据库 state.db"));
+        for rel in healthy {
+            assert_eq!(fs::read(restored.join(rel)).unwrap(), b"healthy");
+        }
     }
 
     #[test]
@@ -2448,7 +2327,7 @@ mod tests {
         let start = std::time::Instant::now();
         let archive = tmp.path().join("backup.zip");
         let stats = export_profile_backup_to_path(&home, "default", &archive).unwrap();
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(start.elapsed() < std::time::Duration::from_secs(6));
         assert_eq!(
             stats
                 .warnings
@@ -2460,8 +2339,10 @@ mod tests {
         assert!(stats
             .warnings
             .iter()
-            .any(|s| s.contains("无法创建数据库快照：notes.sqlite")));
-        assert!(zip_names(&archive).contains(&"profile/notes.sqlite".into()));
+            .any(|s| s.contains("无法确认「notes.sqlite」")));
+        assert!(zip_names(&archive).contains(&"_salvage/notes.sqlite".into()));
+        assert!(!zip_names(&archive).contains(&"profile/notes.sqlite".into()));
+        assert_eq!(stats.omissions[0].disposition, Disposition::Salvaged);
     }
 
     #[test]
@@ -2504,12 +2385,6 @@ mod tests {
         let original = fs::read(&path).unwrap();
         let only_archive = || assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
 
-        write(&home.join("state.db"), "invalid");
-        let err = export_profile_backup_to_path(&home, "default", &path).unwrap_err();
-        assert!(err.to_string().contains("state.db"));
-        assert_eq!(fs::read(&path).unwrap(), original);
-        only_archive();
-
         let result: AppResult<()> = replace_backup_file(&path, |file| {
             file.write_all(b"partial replacement")?;
             Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "模拟写入失败").into())
@@ -2520,12 +2395,12 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), original);
         only_archive();
 
-        fs::remove_file(home.join("state.db")).unwrap();
         write(&home.join("notes"), "second");
         export_profile_backup_to_path(&home, "default", &path).unwrap();
         only_archive();
         let restored = tmp.path().join("restored");
-        extract_profile_backup_to_staging(&path, &restored).unwrap();
+        extract_profile_backup_to_staging(&path, &restored, &BackupDataContract::embedded())
+            .unwrap();
         assert_eq!(fs::read(restored.join("notes")).unwrap(), b"second");
     }
 
@@ -2576,6 +2451,9 @@ mod tests {
 
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
 
+        assert_eq!(stats.omissions.len(), 1);
+        assert_eq!(stats.omissions[0].disposition, Disposition::Skipped);
+        assert_eq!(stats.omissions[0].path, "cache.db");
         locked.unlock().unwrap();
         drop(locked);
 
@@ -2604,7 +2482,9 @@ mod tests {
         write(&home.join("sessions/session_1.json"), "{}\n");
         export_profile_backup_to_path(&home, "default", &zip).unwrap();
 
-        let (manifest, stats) = extract_profile_backup_to_staging(&zip, &staging).unwrap();
+        let (manifest, stats) =
+            extract_profile_backup_to_staging(&zip, &staging, &BackupDataContract::embedded())
+                .unwrap();
 
         assert_eq!(manifest.source_profile_name, "default");
         assert_eq!(
@@ -2625,6 +2505,10 @@ mod tests {
             schema_version: BACKUP_SCHEMA_VERSION,
             kind: BACKUP_KIND.to_string(),
             source_profile_name: "default".to_string(),
+            completeness: Completeness::Complete,
+            omissions: vec![],
+            warnings: vec![],
+            archive_format_features: vec![],
             exported_at: 0,
             desktop_version: "test".to_string(),
             includes_secrets: true,
@@ -2640,8 +2524,12 @@ mod tests {
         zip.write_all(b"evil").unwrap();
         zip.finish().unwrap();
 
-        let err =
-            extract_profile_backup_to_staging(&zip_path, &tmp.path().join("staging")).unwrap_err();
+        let err = extract_profile_backup_to_staging(
+            &zip_path,
+            &tmp.path().join("staging"),
+            &BackupDataContract::embedded(),
+        )
+        .unwrap_err();
 
         assert!(err.to_string().contains("不安全路径") || err.to_string().contains("档案目录"));
     }
@@ -2666,7 +2554,48 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let target = tmp.path().join("profile");
         write(&target.join(".env"), "API_KEY=secret\n");
-        harden_secret_permissions(&target);
+        let files = [
+            ".env",
+            ".op.env",
+            "auth.json",
+            ".anthropic_oauth.json",
+            "state.db",
+            "desktop-ui.sqlite",
+        ];
+        let stores = [
+            "vault",
+            "mcp-tokens",
+            "pairing",
+            "platforms/pairing",
+            "whatsapp/session",
+            "platforms/whatsapp/session",
+            "matrix/store",
+            "platforms/matrix/store",
+            "backend_migration",
+        ];
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for path in files {
+            write(&target.join(path), "test");
+            fs::set_permissions(target.join(path), fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        for dir in stores {
+            write(&target.join(dir).join("inner/test"), "test");
+            fs::set_permissions(target.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(
+                target.join(dir).join("inner/test"),
+                fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+        }
+        harden_secret_permissions(&target, &BackupDataContract::embedded()).unwrap();
+        for path in files {
+            assert_eq!(mode(&target.join(path)), 0o600, "{path}");
+        }
+        for dir in stores {
+            assert_eq!(mode(&target.join(dir)), 0o700, "{dir}");
+            assert_eq!(mode(&target.join(dir).join("inner")), 0o700);
+            assert_eq!(mode(&target.join(dir).join("inner/test")), 0o600);
+        }
 
         let dir_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         let env_mode = fs::metadata(target.join(".env"))

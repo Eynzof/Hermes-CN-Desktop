@@ -828,7 +828,16 @@ export interface ConfigMigrationImportResult {
   error?: string;
 }
 
+export interface BackupOmission {
+  path: string;
+  reason: string;
+  disposition: "salvaged" | "skipped";
+}
+
 export interface BackupExportResult {
+  /** Optional for desktop versions predating partial recovery. */
+  completeness?: "complete" | "degraded";
+  omissions?: BackupOmission[];
   ok: boolean;
   canceled: boolean;
   profileName?: string;

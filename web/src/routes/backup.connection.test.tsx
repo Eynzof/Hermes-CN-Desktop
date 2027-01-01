@@ -10,6 +10,7 @@ import * as uiStore from "@/lib/ui-store";
 import { ConfigMigrationRoute } from "./config-migration";
 import { activeProfileAtom, profileSwitchingAtom } from "@/stores/ui";
 import { BackupRoute } from "./backup";
+import { PeBackupView } from "@/components/pe-rescue/pe-backup-view";
 
 vi.mock("@/lib/version-check", async (load) => ({
   ...await load<typeof import("@/lib/version-check")>(), verifyBackendVersion: vi.fn(), assertCompatible: vi.fn(),
@@ -1900,4 +1901,66 @@ it("keeps writes locked and actively reconciles winning profile when runtime obs
   delete window.__HERMES_RUNTIME__;
   uiStore.__resetUiStoreForTests();
   appQueryClient.clear();
+});
+
+it.each([true, false])("warns about quarantined and skipped files (offline=%s)", async (offline) => {
+  vi.spyOn(uiStore, "flushUiStore").mockRejectedValue(new Error("internal failure"));
+  const api = {
+    exportProfileBackup: vi.fn().mockResolvedValue({
+      ok: true, canceled: false, fileCount: 5, totalBytes: 1024, backupPath: "/tmp/test.zip",
+      completeness: offline ? "degraded" : undefined,
+      omissions: [
+        { path: "state.db", disposition: "salvaged", reason: "数据不完整" },
+        { path: "file", disposition: "skipped", reason: "无法读取" },
+      ],
+      warnings: ["跨档案群聊由所有档案共用。"],
+    }),
+    openWorkspacePath: vi.fn().mockRejectedValue(new Error("internal failure")),
+  };
+  if (offline) {
+    Object.defineProperty(window, "hermesDesktop", { configurable: true, value: api });
+    render(<PeBackupView />);
+  } else {
+    mountBackup(api);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "导出当前档案备份" }));
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("备份不完整。已隔离 1 个文件，已跳过 1 个文件");
+  expect(screen.getByText(/最新的界面设置未能保存/)).toBeTruthy();
+  expect(screen.getByText("跨档案群聊由所有档案共用。")).toBeTruthy();
+  expect(screen.getAllByText(/「state\.db」已隔离/)).toHaveLength(1);
+  expect(screen.getAllByText(/无法读取「file」，已跳过/)).toHaveLength(1);
+  expect(screen.queryByText(/已导出档案|离线备份已保存|internal failure/)).toBeNull();
+  expect(screen.getByText("/tmp/test.zip")).toBeTruthy();
+});
+
+it("warns even when an older host supplies only a degraded flag", async () => {
+  vi.spyOn(uiStore, "flushUiStore").mockResolvedValue();
+  mountBackup({ exportProfileBackup: vi.fn().mockResolvedValue({
+    ok: true, canceled: false, fileCount: 1, totalBytes: 42, warnings: [], completeness: "degraded",
+  }) });
+  fireEvent.click(screen.getByRole("button", { name: "导出当前档案备份" }));
+  await screen.findByText(/备份不完整。请查看下方说明/);
+  expect(screen.queryByText(/已导出档案/)).toBeNull();
+});
+
+it.each([true, false])("names an isolated orphaned journal exactly once (offline=%s)", async (offline) => {
+  vi.spyOn(uiStore, "flushUiStore").mockResolvedValue();
+  const api = {
+    exportProfileBackup: vi.fn().mockResolvedValue({
+      ok: true, canceled: false, fileCount: 2, totalBytes: 42, completeness: "degraded",
+      omissions: [{ path: "state.db-journal", disposition: "salvaged", reason: "已单独保存" }],
+      warnings: offline ? [] : ["无法确认「state.db-journal」的数据是否完整，已隔离，恢复时会跳过此文件。"],
+    }),
+  };
+  if (offline) {
+    Object.defineProperty(window, "hermesDesktop", { configurable: true, value: api });
+    render(<PeBackupView />);
+  } else {
+    mountBackup(api);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "导出当前档案备份" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("已隔离 1 个文件");
+  expect(screen.getAllByText(/「state\.db-journal」/)).toHaveLength(1);
+  expect(screen.getByText(/「state\.db-journal」/).textContent).toContain("隔离");
 });

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { exportWarning, exportWithUiSettings } from "@/lib/backup-export";
 import { formatOperationError } from "@/lib/error-normalizer";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSetAtom } from "jotai";
@@ -71,9 +72,8 @@ export function containingDirectory(path: string | undefined): string | undefine
 async function openBackupDirectory(path: string | undefined): Promise<string | null> {
   const target = containingDirectory(path) ?? path;
   if (!target || !window.hermesDesktop?.openWorkspacePath) return null;
-  const result = await window.hermesDesktop.openWorkspacePath({ path: target });
-  if (result.ok) return null;
-  return result.body || result.statusText || "无法打开文件夹";
+  const result = await window.hermesDesktop.openWorkspacePath({ path: target }).catch(() => null);
+  return result?.ok ? null : "请按下方保存位置查找备份文件。";
 }
 
 export function BackupRoute() {
@@ -103,8 +103,7 @@ export function BackupRoute() {
     try {
       const api = window.hermesDesktop?.exportProfileBackup;
       if (!api) throw new Error("导出备份只能在桌面端使用。");
-      await flushUiStore();
-      const result = await api();
+      const result = await exportWithUiSettings(api);
       setLastExport(result);
       if (result.canceled) {
         setMessage("已取消导出。");
@@ -113,6 +112,11 @@ export function BackupRoute() {
       if (!result.ok) throw new Error(result.error || "导出备份失败");
       recordFeatureUsed("backup_migration");
       const openError = await openBackupDirectory(result.backupPath);
+      const warning = exportWarning(result);
+      if (warning) {
+        setMessage(openError ? `${warning} 未能自动打开所在文件夹。` : warning);
+        return;
+      }
       setMessage(
         openError
           ? `已导出档案 ${result.profileName ?? ""} 的备份，但没能自动打开所在文件夹：${openError}`
@@ -524,6 +528,7 @@ export function BackupRoute() {
     }
   };
 
+  const exportHasWarning = lastExport?.ok && Boolean(exportWarning(lastExport));
   const busy = exporting || importing || reconciling;
 
   const webapp = runtime.isGatewayWebapp();
@@ -546,7 +551,7 @@ export function BackupRoute() {
   return (
     <SectionShell
       title="备份恢复"
-      sub="把当前档案完整导出为压缩包，或从压缩包恢复"
+      sub="把当前档案导出为压缩包，或从压缩包恢复"
       tabs={<BackupMigrationHubTabs active="backup" />}
     >
       <SettingsHero
@@ -586,7 +591,15 @@ export function BackupRoute() {
         </Button>
       </div>
 
-      {message && <Alert tone={lastExport?.ok || lastImport?.ok ? "success" : "neutral"} size="sm">{message}</Alert>}
+      {message && (
+        <Alert
+          tone={exportHasWarning ? "warning" : lastExport?.ok || lastImport?.ok ? "success" : "neutral"}
+          role={exportHasWarning ? "alert" : "status"}
+          size="sm"
+        >
+          {message}
+        </Alert>
+      )}
       {lastImport?.ok && (lastImport.pausedCronJobs ?? 0) > 0 && (
         <Alert tone="info" size="sm">
           <div className={b.cronNotice}>
@@ -641,7 +654,7 @@ export function BackupRoute() {
       {lastExport?.ok && (
         <section className={s.previewPanel}>
           <h3 className={s.previewTitle}>
-            <SysSuccessIcon size={16} /> 导出结果
+            {exportHasWarning ? <SysWarnIcon size={16} /> : <SysSuccessIcon size={16} />} 导出结果
           </h3>
           <div className={s.entryList}>
             <div className={s.entryItem}>

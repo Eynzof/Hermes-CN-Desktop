@@ -3,6 +3,7 @@ pub use app::run_with_extensions;
 
 pub mod autostart;
 pub mod background;
+mod backup_sqlite;
 pub mod bootstrap;
 pub mod bundled_skills_ledger;
 mod capability_registry;
