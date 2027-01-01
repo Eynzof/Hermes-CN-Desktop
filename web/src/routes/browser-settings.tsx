@@ -56,6 +56,8 @@ function browserRowNote(row: ToolsetProviderRow): string {
   return row.tag || row.badge || "浏览器自动化后端";
 }
 
+let nextSetupRunSeq = 0;
+
 export function BrowserSettingsRoute() {
   const profile = useActiveProfileName();
   return <BrowserSettingsRouteInner key={profile} profile={profile} />;
@@ -119,7 +121,8 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
     setActionSaved("");
     try {
       await runPostSetup.mutateAsync(key);
-      setSetupRunSeq((seq) => seq + 1);
+      nextSetupRunSeq += 1;
+      setSetupRunSeq(nextSetupRunSeq);
     } catch (err) {
       setActionError(formatOperationError(err, "启动安装"));
     }

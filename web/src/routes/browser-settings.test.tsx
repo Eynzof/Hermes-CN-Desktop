@@ -242,15 +242,31 @@ describe("BrowserSettingsRoute progressive rendering (H347)", () => {
       refetch: vi.fn(),
     };
 
-    renderBrowserSettings();
+    const firstRender = renderBrowserSettings();
     expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(false, 0);
 
     const installBtn = screen.getByRole("button", { name: "一键安装依赖" });
     fireEvent.click(installBtn);
-    await vi.waitFor(() => expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(true, 1));
+    await vi.waitFor(() => {
+      const last = mocks.useToolsPostSetupStatus.mock.calls.at(-1);
+      expect(last?.[0]).toBe(true);
+      expect(last?.[1]).toBeGreaterThan(0);
+    });
+    const firstSeq = mocks.useToolsPostSetupStatus.mock.calls.at(-1)?.[1] as number;
 
     fireEvent.click(installBtn);
-    await vi.waitFor(() => expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(true, 2));
+    await vi.waitFor(() =>
+      expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(true, firstSeq + 1),
+    );
     expect(mocks.runPostSetup.mutateAsync).toHaveBeenCalledTimes(2);
+
+    // Unmount and remount must keep activationKey strictly monotonic (no cache collision within 30s).
+    firstRender.unmount();
+    renderBrowserSettings();
+    expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(false, 0);
+    fireEvent.click(screen.getByRole("button", { name: "一键安装依赖" }));
+    await vi.waitFor(() =>
+      expect(mocks.useToolsPostSetupStatus).toHaveBeenLastCalledWith(true, firstSeq + 2),
+    );
   });
 });

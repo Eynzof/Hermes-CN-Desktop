@@ -163,12 +163,15 @@ async function executeCanonicalMutation(
     } catch (error) {
       if (isFenceConflictError(error, bridge)) {
         const freshRev =
-          typeof error.data?.revision === "number" && Number.isInteger(error.data.revision)
+          typeof error.data?.revision === "number" &&
+          Number.isInteger(error.data.revision) &&
+          error.data.revision >= 0
             ? error.data.revision
             : undefined;
         const freshGen =
           typeof error.data?.execution_generation === "number" &&
-          Number.isInteger(error.data.execution_generation)
+          Number.isInteger(error.data.execution_generation) &&
+          error.data.execution_generation >= 0
             ? error.data.execution_generation
             : undefined;
         const syncProfile = action.profile ?? meta?.profile;
@@ -190,6 +193,15 @@ async function executeCanonicalMutation(
             meta = await hydrateFences();
           }
           continue;
+        }
+        // Clear any stale cached fence not refreshed by the conflict response so the next
+        // mutation re-hydrates via session.resume instead of looping on stale fences.
+        const currentMeta = meta ?? tracker.getSession(resolvedId, syncProfile);
+        if (currentMeta) {
+          if (freshRev === undefined) currentMeta.revision = undefined;
+          if (action.needsGeneration && freshGen === undefined) {
+            currentMeta.executionGeneration = undefined;
+          }
         }
       }
       throw error;

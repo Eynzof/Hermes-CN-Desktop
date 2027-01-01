@@ -314,4 +314,78 @@ describe("useToolsPostSetupStatus cache invalidation (H353 A-4)", () => {
       expect(keys).toEqual([["toolsets"], ["config"]]);
     });
   });
+
+  it("polls fresh and invalidates only after Run 2 settles across unmount/remount within production 30s staleTime without touching computer-use", async () => {
+    let resolveRun2!: (value: unknown) => void;
+    let statusCalls = 0;
+    vi.mocked(fetchJSON).mockImplementation(async (url) => {
+      if (String(url).includes("tools-post-setup")) {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return { running: false, exit_code: 1, lines: ["run 1 failed"] } as never;
+        }
+        return (await new Promise<unknown>((resolve) => {
+          resolveRun2 = resolve;
+        })) as never;
+      }
+      return { running: false } as never;
+    });
+    vi.mocked(postJSON).mockResolvedValue({ ok: true, status: "started", key: "browser" } as never);
+
+    // Match production liveQueryClient global staleTime: 30_000.
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    // Seed both a numeric browser post-setup entry and an unrelated computer-use entry to verify predicate scoping.
+    qc.setQueryData(["actions", "tools-post-setup", 7], { running: false, exit_code: 0 });
+    qc.setQueryData(["actions", "tools-post-setup", "computer-use"], { running: false, exit_code: 0 });
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    const wrapper = createWrapper(qc);
+
+    // Mount 1: Run 1 completes quickly and invalidates toolsets + config once.
+    const mount1 = renderHook(() => useToolsPostSetupStatus(true, 1), { wrapper });
+    await waitFor(() => expect(mount1.result.current.data?.exit_code).toBe(1));
+    await waitFor(() => {
+      const keys = invalidateSpy.mock.calls.map(([arg]) => (arg as { queryKey?: unknown }).queryKey);
+      expect(keys).toEqual([["toolsets"], ["config"]]);
+    });
+    expect(statusCalls).toBe(1);
+
+    // Unmount and remount within 30s, then trigger Run 2.
+    mount1.unmount();
+    invalidateSpy.mockClear();
+
+    const mount2 = renderHook(
+      ({ active, seq }: { active: boolean; seq: number }) => ({
+        status: useToolsPostSetupStatus(active, seq),
+        run: useRunToolsetPostSetup("browser"),
+      }),
+      { initialProps: { active: false, seq: 0 }, wrapper },
+    );
+
+    await act(async () => {
+      await mount2.result.current.run.mutateAsync("browser");
+    });
+    // Numeric post-setup keys are invalidated, while computer-use stays untouched.
+    expect(qc.getQueryState(["actions", "tools-post-setup", 7])?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(["actions", "tools-post-setup", "computer-use"])?.isInvalidated).toBe(false);
+
+    invalidateSpy.mockClear();
+    // Even if a caller reused key 1 (or bumped to 2), gcTime:0 + staleTime:0 must fetch fresh Run 2.
+    mount2.rerender({ active: true, seq: 1 });
+    await waitFor(() => expect(statusCalls).toBe(2));
+    // Must NOT prematurely invalidate while Run 2 poll is still in flight.
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveRun2({ running: false, exit_code: 0, lines: ["run 2 ok"] });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(mount2.result.current.status.data?.exit_code).toBe(0));
+    await waitFor(() => {
+      const keys = invalidateSpy.mock.calls.map(([arg]) => (arg as { queryKey?: unknown }).queryKey);
+      expect(keys).toEqual([["toolsets"], ["config"]]);
+    });
+  });
 });

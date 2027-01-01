@@ -129,6 +129,7 @@ describe("humanizeGatewayError", () => {
       }),
     );
     expect(bareModelErr).toContain("无法切换到所选模型");
+    expect(bareModelErr).toContain("「账号订阅」");
     expect(bareModelErr).toContain("检查服务商配置与 API 密钥");
 
     const missingKeyModelErr = humanizeGatewayError(

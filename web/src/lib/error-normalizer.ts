@@ -272,7 +272,7 @@ const SNAKE_CODE_MESSAGES: Record<string, { title: string; hint?: string; retrya
   },
   model_resolution_failed: {
     title: "无法切换到所选模型",
-    hint: "请前往「模型」或「订阅」检查服务商配置与 API 密钥。",
+    hint: "请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。",
     retryable: false,
   },
 };
@@ -280,14 +280,14 @@ const SNAKE_CODE_MESSAGES: Record<string, { title: string; hint?: string; retrya
 function resolveModelResolutionHint(detail?: string): string {
   const text = (detail ?? "").trim();
   if (!text) {
-    return "请前往「模型」或「订阅」检查服务商配置与 API 密钥。";
+    return "请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。";
   }
   if (
     /not connected|no api key|has no credentials|missing api key|api key.{0,30}(?:missing|required|not configured)|needs a nous account or an api key|no login|credentials?.{0,30}(?:not configured|missing|unavailable)/i.test(
       text,
     )
   ) {
-    return "该服务商尚未配置 API 密钥或完成登录授权，请前往「模型」或「订阅」完成配置。";
+    return "该服务商尚未配置 API 密钥或完成登录授权，请前往「模型」或「账号订阅」完成配置。";
   }
   if (
     /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider/i.test(
@@ -305,10 +305,7 @@ function resolveModelResolutionHint(detail?: string): string {
   if (/server isn't running|not running|turned off|connection refused|econnrefused/i.test(text)) {
     return "本地模型服务未启动或暂不可达，请确认服务已运行后重试。";
   }
-  if (isSafeChineseUserCopy(text)) {
-    return text;
-  }
-  return "请前往「模型」或「订阅」检查服务商配置与 API 密钥。";
+  return "请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。";
 }
 
 const TRANSPORT_PHRASE_RULES: ReadonlyArray<{

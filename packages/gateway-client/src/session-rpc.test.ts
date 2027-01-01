@@ -231,4 +231,94 @@ describe("executeSessionAction canonical mutation fence conflicts (H353 A-2)", (
       operation: "model",
     });
   });
+
+  it("ignores negative revision/generation in conflict data and re-hydrates via session.resume", async () => {
+    const tracker = makeCanonicalTracker("s1", "work", 2, 3);
+    let mutateAttempts = 0;
+    const { bridge, calls } = makeBridge((method) => {
+      if (method === "session.mutate") {
+        mutateAttempts += 1;
+        if (mutateAttempts === 1) {
+          throw new JsonRpcGatewayError("stale_generation", {
+            code: 4001,
+            data: { reason: "stale_generation", revision: -1, execution_generation: -2 },
+          });
+        }
+        return { session_id: "s1", operation: "model", model: "gpt-5.4", revision: 11, execution_generation: 7 };
+      }
+      if (method === "session.resume") {
+        return { session_id: "s1", revision: 10, execution_generation: 7 };
+      }
+      throw new Error(`unexpected ${method}`);
+    });
+
+    await executeSessionAction(
+      "config.set",
+      { session_id: "s1", key: "model", model: "gpt-5.4", provider: "openai", profile: "work" },
+      tracker,
+      bridge,
+    );
+
+    expect(calls.map((c) => c.method)).toEqual([
+      "session.mutate",
+      "session.resume",
+      "session.mutate",
+    ]);
+    expect(calls[2]?.params).toMatchObject({
+      expected_revision: 10,
+      expected_generation: 7,
+      operation: "model",
+    });
+  });
+
+  it("clears stale cached revision when a non-retried rename conflict omits revision so next click auto-hydrates", async () => {
+    const tracker = makeCanonicalTracker("s1", "work", 2, 3);
+    let mutateAttempts = 0;
+    const { bridge, calls } = makeBridge((method) => {
+      if (method === "session.mutate") {
+        mutateAttempts += 1;
+        if (mutateAttempts === 1) {
+          throw new JsonRpcGatewayError("revision_conflict", {
+            code: 4001,
+            data: { reason: "revision_conflict" },
+          });
+        }
+        return { session_id: "s1", operation: "rename", title: "Fresh", revision: 8 };
+      }
+      if (method === "session.resume") {
+        return { session_id: "s1", revision: 7, execution_generation: 4 };
+      }
+      throw new Error(`unexpected ${method}`);
+    });
+
+    await expect(
+      executeSessionAction(
+        "session.title",
+        { session_id: "s1", title: "Fresh", profile: "work" },
+        tracker,
+        bridge,
+      ),
+    ).rejects.toThrow("revision_conflict");
+
+    expect(mutateAttempts).toBe(1);
+    expect(tracker.getSession("s1", "work")?.revision).toBeUndefined();
+
+    // Next click automatically re-hydrates via session.resume instead of sending stale revision 2.
+    const renamed = await executeSessionAction<Record<string, unknown>>(
+      "session.title",
+      { session_id: "s1", title: "Fresh", profile: "work" },
+      tracker,
+      bridge,
+    );
+    expect(renamed.title).toBe("Fresh");
+    expect(calls.map((c) => c.method)).toEqual([
+      "session.mutate",
+      "session.resume",
+      "session.mutate",
+    ]);
+    expect(calls[2]?.params).toMatchObject({
+      expected_revision: 7,
+      operation: "rename",
+    });
+  });
 });

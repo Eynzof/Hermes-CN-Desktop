@@ -134,7 +134,12 @@ export function useRunToolsetPostSetup(name: ConfigurableToolsetName, profileOve
       ),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["toolsets"] });
-      void qc.invalidateQueries({ queryKey: ["actions", "tools-post-setup"], exact: true });
+      void qc.invalidateQueries({
+        queryKey: ["actions", "tools-post-setup"],
+        predicate: (query) =>
+          query.queryKey.length === 2 ||
+          (query.queryKey.length === 3 && typeof query.queryKey[2] === "number"),
+      });
     },
   });
 }
@@ -156,6 +161,8 @@ export function useToolsPostSetupStatus(active: boolean, activationKey = 0) {
     queryFn: ({ signal }) =>
       fetchJSON("/api/actions/tools-post-setup/status?lines=40", { signal }, ToolsPostSetupActionStatus),
     enabled: active && runtime.isBackendReady(),
+    staleTime: 0,
+    gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
     refetchInterval: (q) => (active && isPostSetupRunning(q.state.data) ? 1_500 : false),

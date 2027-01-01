@@ -103,7 +103,7 @@ describe("classifyOperationError (strict domain split)", () => {
     expect(bareRes).toMatchObject({
       code: "model_resolution_failed",
       title: "无法切换到所选模型",
-      hint: "请前往「模型」或「订阅」检查服务商配置与 API 密钥。",
+      hint: "请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。",
       retryable: false,
     });
 
@@ -119,6 +119,7 @@ describe("classifyOperationError (strict domain split)", () => {
       detail: "OpenAI is not connected: no API key or login was found for it.",
     });
     expect(credsRes.hint).toContain("尚未配置 API 密钥");
+    expect(credsRes.hint).toContain("「账号订阅」");
     expect(credsRes.hint).not.toContain("OpenAI is not connected");
 
     const unknownProvider = new JsonRpcGatewayError("model_resolution_failed", {
@@ -139,7 +140,18 @@ describe("classifyOperationError (strict domain split)", () => {
     });
     const traceRes = classifyOperationError(rawTrace, { domain: "connection" });
     expect(traceRes.title).toBe("无法切换到所选模型");
-    expect(traceRes.hint).toBe("请前往「模型」或「订阅」检查服务商配置与 API 密钥。");
+    expect(traceRes.hint).toBe("请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。");
     expect(traceRes.detail).toContain("Traceback");
+
+    // Mixed English+CJK errors must fail closed rather than leaking raw English error text.
+    const mixedEnglishCjk = new GatewayRpcError(4001, "model_resolution_failed", {
+      reason: "model_resolution_failed",
+      detail: "ValueError: invalid endpoint for provider '我的中转'",
+    });
+    const mixedRes = classifyOperationError(mixedEnglishCjk, { domain: "connection" });
+    expect(mixedRes.title).toBe("无法切换到所选模型");
+    expect(mixedRes.hint).toBe("请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。");
+    expect(mixedRes.hint).not.toContain("ValueError");
+    expect(mixedRes.detail).toContain("ValueError");
   });
 });
