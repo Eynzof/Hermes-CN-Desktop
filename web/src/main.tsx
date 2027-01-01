@@ -1,7 +1,9 @@
+import { markWebBootStart, finishStartup } from "./lib/startup-perf";
 import { applyHostOSToDOM } from "./lib/host-os";
 import { showBootstrapOverlay, showBrowserBootstrapError } from "./lib/tauri-bridge-parts/bootstrap-overlay";
 import "./styles/global.css";
 
+markWebBootStart();
 applyHostOSToDOM();
 const desktop = window.__TAURI_INTERNALS__ && !window.__HERMES_RUNTIME__;
 const overlay = desktop ? showBootstrapOverlay() : undefined;
@@ -32,6 +34,7 @@ void bootstrap().catch((error) => {
   const message = formatBootstrapFailure(error);
   if (window.__TAURI_INTERNALS__) {
     (overlay ?? showBootstrapOverlay()).update("error", message);
+    void import("./lib/telemetry-perf").then(({ recordPerf }) => finishStartup(recordPerf, true)).catch(() => {});
   } else {
     showBrowserBootstrapError(message);
   }

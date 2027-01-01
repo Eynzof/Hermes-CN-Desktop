@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/lib/use-confirm";
@@ -28,6 +28,8 @@ describe("useApplyImOnboarding (profile fence + activeTurnsUnknown)", () => {
   });
 
   afterEach(() => {
+    // Unmount the hook and dialog before jsdom removes their window.
+    cleanup();
     window.__HERMES_RUNTIME__ = originalRuntime;
     window.hermesDesktop = originalDesktop;
     window.confirm = originalConfirm;

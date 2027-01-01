@@ -1,3 +1,4 @@
+import { markVersionRequest } from "./startup-perf";
 import { runtime } from "./runtime";
 import { isLoopbackHttpOrigin } from "./browser-companion";
 import { DESKTOP_VERSION, EXPECTED_BACKEND_VERSION } from "./build-info";
@@ -163,9 +164,13 @@ async function fetchVersionEndpoint(path: string, apiBaseUrl?: string): Promise<
 }
 
 async function fetchBackendVersion(apiBaseUrl: string | undefined, external: boolean): Promise<BackendVersionInfo> {
+  const started = performance.now();
   try {
-    return await fetchVersionEndpoint("/api/version", apiBaseUrl);
+    const info = await fetchVersionEndpoint("/api/version", apiBaseUrl);
+    markVersionRequest(performance.now() - started);
+    return info;
   } catch (error) {
+    if ((error as Error | null)?.name !== "AbortError") markVersionRequest(performance.now() - started);
     // Official CLI 0.21/0.22 exposes version on /api/status instead. Only a
     // missing route on an attached server selects this documented contract;
     // authentication errors and managed runtime integrity failures stay strict.

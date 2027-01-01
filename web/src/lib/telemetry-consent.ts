@@ -28,11 +28,13 @@ import {
   TOKEN_USAGE_LAST_REPORTED_KEY,
   USAGE_MIN_ALLOWED_KEY,
 } from "./telemetry-store";
+import { clearPerfTelemetryState, flushPerfTelemetryBucket } from "./telemetry-perf";
 import { clearFeatureTelemetryState, flushFeatureTelemetryBucket } from "./telemetry-features";
 import { clearStabilityTelemetryState, flushStabilityTelemetryBucket } from "./telemetry-stability";
 
 /** Flush pending in-memory counters into global storage before Demo or profile transitions. */
 export function flushAllTelemetryBucketsNow(now = Date.now()): void {
+  flushPerfTelemetryBucket(now);
   flushFeatureTelemetryBucket(now);
   flushStabilityTelemetryBucket(now);
 }
@@ -40,6 +42,7 @@ export function flushAllTelemetryBucketsNow(now = Date.now()): void {
 /** 关闭统计时清掉设备级全部统计 id、ping 时间戳、功能桶、稳定性桶、挂起批次和待发游标。 */
 export function clearTelemetryLocalState(): void {
   if (safeIsDemoMode()) return;
+  clearPerfTelemetryState();
   clearFeatureTelemetryState();
   clearStabilityTelemetryState();
   clearAllGlobalTelemetryStorage();
@@ -68,6 +71,7 @@ export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): 
     !safeIsDemoMode();
 
   if (!enabled) {
+    clearPerfTelemetryState();
     clearFeatureTelemetryState();
     clearStabilityTelemetryState();
     clearUnpersistedPendingBatches();
@@ -105,6 +109,7 @@ export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): 
 
   if (wasDisabled) {
     const prevId = readCurrentMonthlyId();
+    clearPerfTelemetryState();
     clearFeatureTelemetryState();
     clearStabilityTelemetryState();
     clearUnpersistedPendingBatches();
@@ -133,6 +138,7 @@ export function setTelemetryEnabledPreference(next: boolean, now = Date.now()): 
     void safeRunTelemetryTransaction(async () => {
       const rollbackToDisabled = () => {
         if (!stillCurrent()) return;
+        clearPerfTelemetryState();
         clearFeatureTelemetryState();
         clearStabilityTelemetryState();
         clearUnpersistedPendingBatches();

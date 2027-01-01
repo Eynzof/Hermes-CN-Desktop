@@ -9,6 +9,7 @@ use crate::state::{AppState, AppStateInner};
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeConfig {
     pub(crate) startup: crate::bootstrap::progress::StartupStatus,
+    pub startup_sample_claimed: bool,
     pub api_base_url: String,
     pub gateway_url: String,
     pub session_token: Option<String>,
@@ -171,7 +172,10 @@ fn is_backend_restarting(
 }
 
 #[tauri::command]
-pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, AppError> {
+pub fn get_runtime_config(
+    state: State<'_, AppState>,
+    claim_startup: Option<bool>,
+) -> Result<RuntimeConfig, AppError> {
     let inner = state.inner.lock()?;
     let current_runtime = crate::process::runtime::read_current_record();
     let installed = current_runtime.is_some();
@@ -199,8 +203,18 @@ pub fn get_runtime_config(state: State<'_, AppState>) -> Result<RuntimeConfig, A
         session_token: inner.session_token.clone(),
     });
     let (host_platform, host_arch, platform_arch) = current_host_platform_arch();
+    // Only the first renderer requests this. Polls, profile refreshes and
+    // recovering WebViews still get a fresh clock without a second sample.
+    let (startup, startup_sample_claimed) = {
+        let mut boot = state.startup.lock()?;
+        (
+            boot.snapshot(),
+            claim_startup == Some(true) && boot.claim_sample(),
+        )
+    };
     Ok(RuntimeConfig {
-        startup: state.startup.lock()?.snapshot(),
+        startup,
+        startup_sample_claimed,
         api_base_url: inner.api_base_url.clone(),
         gateway_url: credentials.gateway_url,
         session_token: credentials.session_token,

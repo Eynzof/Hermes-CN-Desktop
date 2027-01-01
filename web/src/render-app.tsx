@@ -16,6 +16,8 @@ import { initUiStore, readUiValue } from "./lib/ui-store";
 import { ErrorBoundary } from "./components/error-boundary";
 import { ConfirmProvider } from "./lib/use-confirm";
 import type { BootstrapOverlay } from "./lib/tauri-bridge-parts/bootstrap-overlay";
+import { markUiStoreReady, markAppImportStart, markAppImported, finishStartup } from "./lib/startup-perf";
+import { recordPerf } from "./lib/telemetry-perf";
 import { onFirstScreen } from "./lib/first-paint";
 import { preloadRoute } from "./lib/route-preload";
 
@@ -50,7 +52,7 @@ export async function renderApp(overlay?: BootstrapOverlay) {
     ? "恢复界面设置，打开初始设置向导"
     : !runtime.isBackendReady() ? "恢复界面设置，打开连接管理" : "");
   installExternalLinkHandling();
-  await Promise.all([initUiStore(), installExitListener()]);
+  await Promise.all([initUiStore().then(markUiStoreReady), installExitListener()]);
 
   const urlThemeParam =
     typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("theme") : null;
@@ -85,8 +87,9 @@ export async function renderApp(overlay?: BootstrapOverlay) {
     && !hasDemoUrlParam() && !isWebDemoBuild() && ["", "#", "#/"].includes(location.hash)) {
     preloadRoute("/");
   }
+  markAppImportStart();
   const [{ App }, { hydratePersistedUiAtoms }, { hydratePersistedChatAtoms }] = await Promise.all([
-    import("./app"), import("./stores/ui"), import("./stores/chat"),
+    import("./app").then(mod => { markAppImported(); return mod; }), import("./stores/ui"), import("./stores/chat"),
   ]);
   hydratePersistedUiAtoms(jotaiStore);
   hydratePersistedChatAtoms(jotaiStore);
@@ -117,7 +120,10 @@ export async function renderApp(overlay?: BootstrapOverlay) {
     </StrictMode>
   );
 
-  if (overlay) onFirstScreen(root, () => overlay.complete());
+  if (overlay) onFirstScreen(root, () => {
+    overlay.complete();
+    finishStartup(recordPerf, !runtime.isBackendReady());
+  });
 
   if (runtime.platform === "tauri") {
     void import("./lib/memory-watchdog-host").then(({ installMemoryWatchdogHost }) => {

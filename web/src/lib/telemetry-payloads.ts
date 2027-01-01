@@ -1,5 +1,6 @@
 // Pure Schema v3 telemetry payload builders & closed-enum sanitizers.
 // 100% parity with `hermes-hub-infra/internal/telemetry/{catalog,report,tokens,json}.go`.
+import { validatePendingPerfBatch, type PerfMetric, type StoredPendingPerfBatch } from "./telemetry-perf-contract";
 import { DESKTOP_VERSION } from "./build-info";
 import { BUILTIN_PROVIDER_CATALOG_VERSION } from "./provider-catalog-parts/builtin";
 import { detectHostOS, runtime } from "./runtime";
@@ -151,6 +152,16 @@ export interface UpdateOutcomeTelemetryPayload extends TelemetryBasePayload {
   error_code?: string;
 }
 
+export interface PerfDailyTelemetryPayload extends TelemetryBasePayload {
+  event: "perf_daily";
+  arch?: TelemetryArch;
+  install_kind: TelemetryInstallKind;
+  connection_mode: TelemetryConnectionMode;
+  period_start_ms: number;
+  period_end_ms: number;
+  metrics: PerfMetric[];
+}
+
 export interface StabilityDailyTelemetryPayload extends TelemetryBasePayload {
   event: "stability_daily";
   period_start_ms?: number;
@@ -163,6 +174,7 @@ export type TelemetryPayload =
   | TokenUsageDailyTelemetryPayload
   | FeatureUsageDailyTelemetryPayload
   | UpdateOutcomeTelemetryPayload
+  | PerfDailyTelemetryPayload
   | StabilityDailyTelemetryPayload;
 
 function safeSerializedProvider(raw: string | undefined | null): string {
@@ -274,6 +286,24 @@ function basePayload(deviceId: string): TelemetryBasePayload {
     os: typeof detectHostOS === "function" ? detectHostOS() : "unknown",
     locale: telemetryLocale(typeof navigator !== "undefined" ? navigator.language : undefined),
     catalog_version: sanitizeTelemetryVersion(BUILTIN_PROVIDER_CATALOG_VERSION),
+  };
+}
+
+export function buildPerfTelemetryPayload(
+  deviceId: string, input: StoredPendingPerfBatch,
+): PerfDailyTelemetryPayload | null {
+  const batch = validatePendingPerfBatch(input);
+  if (!batch) return null;
+  const arch = telemetryArch();
+  return {
+    event: "perf_daily",
+    ...basePayload(deviceId),
+    ...(arch ? { arch } : {}),
+    connection_mode: telemetryConnectionMode(),
+    install_kind: telemetryInstallKind(),
+    period_start_ms: batch.periodStartMs,
+    period_end_ms: batch.periodEndMs,
+    metrics: batch.metrics,
   };
 }
 

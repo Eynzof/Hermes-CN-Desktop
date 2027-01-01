@@ -854,7 +854,7 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     expect(main.style.getPropertyValue("--h-group-header-h")).toMatch(/^\d+px$/);
   });
 
-  it("组长统筹模式下在成员胶囊中显示「组长」徽标，且点击成员胶囊仍弹资料卡", () => {
+  it("组长统筹模式下在成员胶囊中显示「组长」徽标，且点击成员胶囊仍弹资料卡", async () => {
     h.state = {
       ...okState(),
       data: { room, context: { routing: "lead", lead_member_id: "alice" } },
@@ -864,5 +864,9 @@ describe("群聊服务接管之前的话题（内核 cn.4 接不上，接上去�
     expect(leadBtn).toBeTruthy();
     fireEvent.click(leadBtn);
     expect(screen.getByRole("dialog", { name: "研究员 资料卡" })).toBeTruthy();
+    // Radix restores focus in a timer on unmount. Let it dispatch in this
+    // window before jsdom tears down the originating Event constructor.
+    cleanup();
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
   });
 });
