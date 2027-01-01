@@ -1,0 +1,23 @@
+.rail {
+  width: calc(100% - var(--h-page-content-gutter-x) - var(--h-page-content-gutter-x));
+  max-width: var(--h-page-content-max-width);
+  margin: 12px auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rail[data-after-scope="true"] {
+  margin-top: 0;
+}
+
+.restoreAlert {
+  flex-wrap: wrap;
+}
+
+.restoreText {
+  color: var(--h-text);
+  font-size: 12px;
+  line-height: 1.5;
+}

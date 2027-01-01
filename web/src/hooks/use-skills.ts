@@ -13,6 +13,11 @@ import {
 import { explicitProfile, wireProfile, withProfileQuery } from "@/lib/session-profile";
 import { hasBoundaryWhitespace } from "@/lib/skill-origin";
 import {
+  fetchSkillsWithMeta,
+  setProfileOptOutBundledSkills,
+  skillsListMetaPath,
+} from "@/lib/skills-sync-api";
+import {
   acquireSkillSaveSlot,
   clearSkillSaveUnverified404ByKey,
   consumeSkillSaveToken,
@@ -235,11 +240,11 @@ export function useSkills(profileOverride?: string | null) {
       const requestStartedAt = Date.now();
       recordQueryAttempt(qc, keySignature);
       const prev = qc.getQueryData<SkillInfo[]>(queryKey);
-      const next = await fetchJSON(
-        scopedPath("/api/skills", eff, profileOverride),
-        { signal },
-        SkillsResponse,
+      const { skills: next, optOutBundledSkills } = await fetchSkillsWithMeta(
+        skillsListMetaPath(eff, profileOverride),
+        signal,
       );
+      setProfileOptOutBundledSkills(qc, eff, optOutBundledSkills);
       if (prev !== undefined && enabledSkillsSignature(prev) !== enabledSkillsSignature(next)) {
         invalidateCommandsCatalogForProfile(eff, {
           fromSkillsSync: true,

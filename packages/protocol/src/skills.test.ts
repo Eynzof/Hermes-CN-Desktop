@@ -9,10 +9,12 @@ import {
   SkillInfo,
   SkillLockRequest,
   SkillLockResponse,
+  SkillSyncResponse,
   SkillWriteResponse,
   SkillsHubSearchResponse,
   SkillsHubSourcesResponse,
   SkillsResponse,
+  SkillsWithMetaResponse,
 } from "./skills";
 
 describe("Skills protocol schemas (Core P-215 / #334)", () => {
@@ -236,5 +238,68 @@ describe("Skills protocol schemas (Core P-215 / #334)", () => {
     });
     expect(installRes.ok).toBe(true);
     expect(installRes.name).toBe("skills-install-cn-daily-digest-1234abcd");
+  });
+
+  it("parses GET /api/skills?include_meta=true, legacy array, and POST /api/skills/sync contracts", () => {
+    const withMeta = SkillsWithMetaResponse.parse({
+      skills: [
+        {
+          name: "hermes-agent",
+          description: "Self guide",
+          category: "autonomous-ai-agents",
+          enabled: true,
+          provenance: "bundled",
+          opt_out_bundled_skills: true,
+        },
+      ],
+      opt_out_bundled_skills: true,
+    });
+    expect(Array.isArray(withMeta)).toBe(false);
+    if (!Array.isArray(withMeta)) {
+      expect(withMeta.opt_out_bundled_skills).toBe(true);
+      expect(withMeta.skills).toHaveLength(1);
+    }
+
+    const emptyOptOut = SkillsWithMetaResponse.parse({
+      skills: [],
+      opt_out_bundled_skills: true,
+    });
+    expect(Array.isArray(emptyOptOut)).toBe(false);
+    if (!Array.isArray(emptyOptOut)) {
+      expect(emptyOptOut.opt_out_bundled_skills).toBe(true);
+      expect(emptyOptOut.skills).toEqual([]);
+    }
+
+    const legacyArray = SkillsWithMetaResponse.parse([
+      {
+        name: "maps",
+        description: "Maps",
+        category: "productivity",
+        enabled: true,
+      },
+    ]);
+    expect(Array.isArray(legacyArray)).toBe(true);
+
+    const syncArrays = SkillSyncResponse.parse({
+      ok: true,
+      profile: "researcher",
+      copied: ["artifacts", "maps"],
+      updated: [],
+      skipped: 1,
+      opt_out_bundled_skills: false,
+    });
+    expect(syncArrays.copied).toEqual(["artifacts", "maps"]);
+    expect(syncArrays.opt_out_bundled_skills).toBe(false);
+
+    const syncCounts = SkillSyncResponse.parse({
+      ok: true,
+      profile: "researcher",
+      copied: 2,
+      updated: 1,
+      skipped: 0,
+      opt_out_bundled_skills: false,
+    });
+    expect(syncCounts.copied).toBe(2);
+    expect(syncCounts.updated).toBe(1);
   });
 });
