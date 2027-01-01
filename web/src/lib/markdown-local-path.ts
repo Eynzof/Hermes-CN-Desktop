@@ -230,11 +230,12 @@ export function isSafeLocalOpenDefaultPath(path: string, isDir = false): boolean
 export function isSafeLocalRevealPath(path: string): boolean {
   if (typeof path !== "string" || !path) return false;
   if (CONTROL_CHARS_RE.test(path)) return false;
-  if (path !== path.trim()) return false;
-  if (ANY_URI_SCHEME_RE.test(path) || path.includes("://")) return false;
-  if (path.startsWith("\\\\") || path.startsWith("//")) return false;
+  const trimmed = path.trim();
+  if (!trimmed) return false;
+  if (ANY_URI_SCHEME_RE.test(trimmed) || trimmed.includes("://")) return false;
+  if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) return false;
   if (hasTraversalSegment(path)) return false;
-  if (isHomeRelativePath(path)) return false;
+  if (isHomeRelativePath(trimmed)) return false;
   return true;
 }
 
