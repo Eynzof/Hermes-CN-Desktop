@@ -4,7 +4,7 @@
  * and pointer/wheel handlers to `wiki-canvas-interactions.ts`.
  */
 
-import { useEffect, useRef, type MutableRefObject, type RefObject } from "react";
+import { useEffect, useMemo, useRef, type MutableRefObject, type RefObject } from "react";
 
 import {
   computeOrreryInitialPosition,
@@ -58,6 +58,7 @@ export interface WikiGraphCameraControls {
 }
 
 interface UseWikiGraphCanvasArgs {
+  readonly enabled?: boolean;
   readonly stageRef: RefObject<HTMLDivElement | null>;
   readonly canvasRef: RefObject<HTMLCanvasElement | null>;
   readonly dataset: GraphDataset;
@@ -140,6 +141,7 @@ function measureStageHudInsets(stage: HTMLElement, h: number): HudInsets {
 }
 
 export function useWikiGraphCanvas({
+  enabled = true,
   stageRef,
   canvasRef,
   dataset,
@@ -182,6 +184,7 @@ export function useWikiGraphCanvas({
   const spritesRef = useRef<GlowSpriteCache | null>(null);
   if (!spritesRef.current) spritesRef.current = new GlowSpriteCache();
 
+  const initialColors = useMemo(() => readGraphThemeColors(null), []);
   const simRef = useRef<SimState>({
     nodes: [],
     nodeByUid: new Map(),
@@ -194,7 +197,7 @@ export function useWikiGraphCanvas({
     visualFocusUid: null,
     reticleAngle: 0,
     alpha: 0,
-    colors: readGraphThemeColors(null),
+    colors: initialColors,
     w: 800,
     h: 560,
     hudInsets: { top: 56, bottom: 72 },
@@ -215,6 +218,7 @@ export function useWikiGraphCanvas({
   simRef.current.privacyMasked = privacyMasked;
 
   useEffect(() => {
+    if (!enabled) return;
     const forceRelayout = layoutSeed !== appliedSeedRef.current;
     appliedSeedRef.current = layoutSeed;
     const prevMap = simRef.current.nodeByUid;
@@ -286,7 +290,7 @@ export function useWikiGraphCanvas({
     } else {
       wakeRef.current?.(0);
     }
-  }, [dataset, layoutSeed]);
+  }, [dataset, layoutSeed, enabled]);
 
   useEffect(() => {
     if (selectedUid && selectedUid !== prevSelectedRef.current) {
@@ -297,6 +301,7 @@ export function useWikiGraphCanvas({
   }, [selectedUid, matchSet, filterMode, showMentions, cutoffMs, privacyMasked]);
 
   useEffect(() => {
+    if (!enabled) return;
     const canvas = canvasRef.current;
     const stage = stageRef.current;
     if (!canvas || !stage) return;
@@ -307,6 +312,7 @@ export function useWikiGraphCanvas({
       ctx = null;
     }
     if (!ctx) return;
+    canvas.dataset.renderer = "2d";
 
     const st = simRef.current;
     const sprites = spritesRef.current!;
@@ -691,6 +697,7 @@ export function useWikiGraphCanvas({
 
     return () => {
       alive = false;
+      wakeRef.current = null;
       clearTimerSet(replayTimers);
       clearTimerSet(cometTimers);
       cancelAnimationFrame(rafId);
@@ -702,7 +709,7 @@ export function useWikiGraphCanvas({
       mq?.removeEventListener?.("change", onMq);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [canvasRef, matchSetRef, neighborsRef, onOpenFullPageRef, selectNodeRef, selectedRef, stageRef]);
+  }, [enabled, canvasRef, matchSetRef, neighborsRef, onOpenFullPageRef, selectNodeRef, selectedRef, stageRef]);
 
   return {
     fitViewRef,
