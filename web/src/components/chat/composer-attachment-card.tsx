@@ -28,10 +28,10 @@ export interface ComposerPastedCardData {
   charCount: number;
 }
 
-function formatComposerCardSubtitle(
+function splitComposerCardSubtitle(
   attachment: ComposerAttachment,
   fallbackDetail: string,
-): string {
+): { badge?: string; detail: string } {
   if (
     attachment.error ||
     attachment.status === "uploading" ||
@@ -39,13 +39,19 @@ function formatComposerCardSubtitle(
     attachment.status === "done" ||
     attachment.kind === "directory"
   ) {
-    return fallbackDetail;
+    return { detail: fallbackDetail };
   }
   const { extBadge } = resolveAttachmentVisualMeta(attachment.kind, attachment.name);
-  if (extBadge && extBadge !== "文件" && fallbackDetail && fallbackDetail !== "文件" && fallbackDetail !== "图片") {
-    return `${extBadge} · ${fallbackDetail}`;
+  if (
+    extBadge &&
+    extBadge !== "文件" &&
+    fallbackDetail &&
+    fallbackDetail !== "文件" &&
+    fallbackDetail !== "图片"
+  ) {
+    return { badge: extBadge, detail: fallbackDetail };
   }
-  return extBadge || fallbackDetail;
+  return { detail: extBadge || fallbackDetail };
 }
 
 function canPreviewBrowserTextFile(attachment: ComposerAttachment): boolean {
@@ -198,7 +204,10 @@ export function ComposerFileAttachmentCard({
 }) {
   const { tone } = resolveAttachmentVisualMeta(attachment.kind, attachment.name);
   const displayName = truncateMiddle(attachment.name, 26);
-  const subtitle = formatComposerCardSubtitle(attachment, detailText);
+  const subtitleParts = splitComposerCardSubtitle(attachment, detailText);
+  const subtitle = subtitleParts.badge
+    ? `${subtitleParts.badge} · ${subtitleParts.detail}`
+    : subtitleParts.detail;
   const isError = attachment.status === "error" || Boolean(attachment.error);
   const path = attachment.path?.trim();
 
@@ -298,7 +307,15 @@ export function ComposerFileAttachmentCard({
       <span className={c.meta}>
         <span className={c.name}>{displayName}</span>
         <span className={c.subtitle} data-error={isError ? "true" : undefined}>
-          {subtitle}
+          {subtitleParts.badge ? (
+            <>
+              <span>{subtitleParts.badge}</span>
+              <span aria-hidden="true"> · </span>
+              <span>{subtitleParts.detail}</span>
+            </>
+          ) : (
+            subtitleParts.detail
+          )}
         </span>
         {attachment.status === "uploading" ? (
           indeterminate ? (
