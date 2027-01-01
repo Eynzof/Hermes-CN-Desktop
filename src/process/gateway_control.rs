@@ -187,6 +187,8 @@ pub enum GatewayControlError {
     Io(String),
     #[error("本地服务命令执行失败，请检查内核是否安装完整")]
     ProcessFailed(String),
+    #[error("无法启动本地服务命令，请检查文件权限")]
+    Spawn(#[source] std::io::Error),
     #[error("本地服务拒绝了连接请求，请重新连接")]
     TicketRefused { code: String, message: String },
 }
@@ -1080,11 +1082,16 @@ async fn run_bounded_cli(
     timeout: Duration,
     label: &str,
 ) -> Result<(i32, String, String), GatewayControlError> {
-    let mut child = configure_hidden_command(program, args, env)
-        .spawn()
-        .map_err(|error| {
-            GatewayControlError::ProcessFailed(format!("could not run {label}: {error}"))
-        })?;
+    // Windows may block CreateProcess itself during an antivirus scan.
+    // kill_on_drop also covers a child returned after the caller timed out.
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut cmd = configure_hidden_command(program, args, env);
+    let spawn = tokio::task::spawn_blocking(move || cmd.spawn());
+    let mut child = tokio::time::timeout_at(deadline, spawn)
+        .await
+        .map_err(|_| GatewayControlError::Timeout(label.into()))?
+        .map_err(|e| GatewayControlError::ProcessFailed(e.to_string()))?
+        .map_err(GatewayControlError::Spawn)?;
     let mut stdout = child
         .stdout
         .take()
@@ -1126,14 +1133,9 @@ async fn run_bounded_cli(
         Ok((status.code().unwrap_or(7), out_text, err_text))
     };
 
-    match tokio::time::timeout(timeout, read_fut).await {
-        Ok(result) => result,
-        Err(_) => {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            Err(GatewayControlError::Timeout(format!("{label} timed out")))
-        }
-    }
+    tokio::time::timeout_at(deadline, read_fut)
+        .await
+        .map_err(|_| GatewayControlError::Timeout(label.into()))?
 }
 
 fn last_non_empty_line(text: &str) -> &str {

@@ -1,6 +1,8 @@
 //! A lifecycle transaction owns an OS file lock from the first probe through
 //! publication and readiness. Never hold AppState's mutex while waiting here.
 mod discovery;
+mod handoff;
+use handoff::{UnusableOwner, UnusableReason};
 mod quit;
 pub(crate) use discovery::probe;
 pub(crate) use quit::drain_for_quit;
@@ -112,11 +114,16 @@ pub(crate) struct Identified {
     pub peer: Peer,
 }
 
-pub(crate) enum Probe {
+// Only lifecycle discovery can return a peer eligible for boot recovery.
+// The supervisor and proxy still receive a strict three-state probe.
+pub(crate) enum Probe<U = std::convert::Infallible> {
     Absent,
     InTransition,
     Ready(Box<Identified>),
+    UnusableOwner(U),
 }
+
+type OwnerProbe = Probe<UnusableOwner>;
 
 fn unavailable(err: &ControlError) -> bool {
     matches!(
@@ -129,7 +136,10 @@ fn matches_birth(peer: &Peer, value: &Value) -> bool {
     value.is_null() || value.as_u64().is_some_and(|v| peer.matches_start_time(v))
 }
 
-fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppError> {
+fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<OwnerProbe, AppError> {
+    if !value.is_object() || value["pid"] != pid {
+        return Err(AppError::ProfileNotOwner);
+    }
     let home_str = value["hermes_home"]
         .as_str()
         .ok_or(AppError::ProfileNotOwner)?
@@ -151,17 +161,40 @@ fn decode_probe(home: &Path, mut value: Value, pid: u32) -> Result<Probe, AppErr
             "此内核只支持对话，无法处理消息通道和定时任务".into(),
         ));
     }
-    match value["state"].as_str() {
-        Some("starting" | "draining") => return Ok(Probe::InTransition),
-        Some("ready") => {}
-        _ => return Err(AppError::DashboardProbe("无法识别内置内核状态".into())),
-    }
-    value["profile_id"] = Value::String(home_str);
-    value["control_home"] = Value::Null;
+    let reason = match value.get("state") {
+        Some(Value::String(state)) => match state.as_str() {
+            "starting" | "draining" => return Ok(Probe::InTransition),
+            "ready" => None,
+            "failed" => Some(UnusableReason::Failed),
+            _ => return Err(AppError::DashboardProbe("无法识别内置内核状态".into())),
+        },
+        None => Some(UnusableReason::Legacy),
+        Some(_) => {
+            return Err(AppError::DashboardProbe(
+                "内核返回的状态信息格式无效".into(),
+            ))
+        }
+    };
     let peer = Peer::read(pid).ok_or(AppError::ProfileNotOwner)?;
     if !matches_birth(&peer, &value["start_time"]) {
         return Err(AppError::ProfileNotOwner);
     }
+    if let Some(reason) = reason {
+        if value
+            .get("kind")
+            .is_some_and(|kind| kind != "hermes-gateway")
+        {
+            return Err(AppError::ProfileNotOwner);
+        }
+        return Ok(Probe::UnusableOwner(UnusableOwner {
+            reason,
+            home: home.to_owned(),
+            peer,
+            instance_id: value["instance_id"].as_str().map(str::to_owned),
+        }));
+    }
+    value["profile_id"] = Value::String(home_str);
+    value["control_home"] = Value::Null;
     let endpoint: GatewayEndpoint = serde_json::from_value(value)
         .map_err(|e| AppError::DashboardProbe("内核返回的状态信息格式无效".into()).with_raw(e))?;
     endpoint.validate_local().map_err(control_error)?;
@@ -775,64 +808,7 @@ mod tests {
         fs::write(socket, b"not a socket").unwrap();
         assert!(probe(&home).await.is_err());
     }
-
-    #[test]
-    fn refuses_session_only_wrong_home_and_invalid_endpoint_before_adoption() {
-        let dir = tempfile::tempdir().unwrap();
-        let pid = std::process::id();
-        let peer = Peer::read(pid).unwrap();
-        let mut reply = json!({"hermes_home":dir.path(),"pid":pid,"start_time":peer.start_time,
-            "api_origin":"http://127.0.0.1:9120","state":"ready","runtime_protocol":1,"instance_id":"a",
-            "capabilities":["session-authority-v1"]});
-        assert!(matches!(
-            decode_probe(dir.path(), reply.clone(), pid),
-            Ok(Probe::Ready(_))
-        ));
-        for state in ["starting", "draining"] {
-            reply["state"] = json!(state);
-            assert!(matches!(
-                decode_probe(dir.path(), reply.clone(), pid),
-                Ok(Probe::InTransition)
-            ));
-        }
-        reply["state"] = json!("ready");
-        for (field, value) in [
-            ("sessions_only", json!(true)),
-            ("hermes_home", json!(dir.path().parent())),
-            ("api_origin", json!("http://evil.example")),
-            ("runtime_protocol", json!(2)),
-            ("capabilities", json!([])),
-            ("start_time", json!(peer.start_time + 2)),
-            ("start_time", json!("bad")),
-        ] {
-            let mut invalid = reply.clone();
-            invalid[field] = value;
-            assert!(decode_probe(dir.path(), invalid, pid).is_err(), "{field}");
-        }
-        reply["start_time"] = json!(peer.start_time + 1);
-        assert_eq!(decode_probe(dir.path(), reply, pid).is_ok(), cfg!(windows));
-        for (owner, code) in [
-            (
-                super::super::gateway_control_windows::RefusedOwner::GatewayElevated,
-                "gateway_elevated",
-            ),
-            (
-                super::super::gateway_control_windows::RefusedOwner::GatewayOtherSession,
-                "gateway_other_session",
-            ),
-        ] {
-            assert_eq!(
-                control_error(ControlError::RefusedOwner(owner)).code(),
-                code
-            );
-        }
-        managed_gateway::write_planned_stop_marker(dir.path(), &peer).unwrap();
-        let marker: Value = serde_json::from_slice(
-            &fs::read(dir.path().join(".gateway-planned-stop.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(marker["target_pid"], pid);
-        assert_eq!(marker["target_start_time"], peer.start_time);
-        assert!(marker["written_at"].as_str().unwrap().ends_with('Z'));
-    }
 }
+
+#[cfg(test)]
+mod probe_tests;

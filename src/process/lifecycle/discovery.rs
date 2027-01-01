@@ -34,10 +34,29 @@ impl Owner {
 }
 
 pub(crate) async fn probe(home: &Path) -> Result<Probe, AppError> {
-    probe_with_owner(home, None).await
+    probe_with_owner(home, None).await?.compatible()
 }
 
-async fn probe_with_owner(home: &Path, expected: Option<&Owner>) -> Result<Probe, AppError> {
+impl OwnerProbe {
+    fn compatible(self) -> Result<Probe, AppError> {
+        match self {
+            Probe::Absent => Ok(Probe::Absent),
+            Probe::InTransition => Ok(Probe::InTransition),
+            Probe::Ready(owner) => Ok(Probe::Ready(owner)),
+            Probe::UnusableOwner(owner) => Err(owner.startup_error()),
+        }
+    }
+
+    pub(in crate::process) fn into_ready(self) -> Result<Option<Identified>, AppError> {
+        match self.compatible()? {
+            Probe::Ready(owner) => Ok(Some(*owner)),
+            Probe::Absent => Ok(None),
+            Probe::InTransition => Err(AppError::NotReady),
+        }
+    }
+}
+
+async fn probe_with_owner(home: &Path, expected: Option<&Owner>) -> Result<OwnerProbe, AppError> {
     if !home.try_exists().map_err(io_error)? {
         return Ok(Probe::Absent);
     }
@@ -163,7 +182,7 @@ impl LifecycleLock {
         Ok(false)
     }
 
-    async fn probe_owner(&self, expected: Option<&Owner>) -> Result<Probe, AppError> {
+    async fn probe_owner(&self, expected: Option<&Owner>) -> Result<OwnerProbe, AppError> {
         let result = self.probe_control_and_owner(expected).await?;
         if matches!(result, Probe::Absent) && self.gateway_locked()? {
             return Ok(Probe::InTransition);
@@ -171,7 +190,10 @@ impl LifecycleLock {
         Ok(result)
     }
 
-    async fn probe_control_and_owner(&self, expected: Option<&Owner>) -> Result<Probe, AppError> {
+    async fn probe_control_and_owner(
+        &self,
+        expected: Option<&Owner>,
+    ) -> Result<OwnerProbe, AppError> {
         // An unreachable verified peer still excludes every other launch.
         // Only explicit recovery may stop it without the original socket.
         if self.lost_owner().is_some() {
@@ -197,6 +219,13 @@ impl LifecycleLock {
                 Probe::Ready(live) if live.peer != owner.peer || live.home != owner.home(self) => {
                     return Err(AppError::ProfileNotOwner);
                 }
+                Probe::UnusableOwner(live)
+                    if live.peer != owner.peer
+                        || live.home != owner.home(self)
+                        || live.instance_id.as_deref() != Some(&owner.instance_id) =>
+                {
+                    return Err(AppError::ProfileNotOwner);
+                }
                 Probe::Absent => return Ok(Probe::InTransition),
                 _ => {}
             }
@@ -205,7 +234,15 @@ impl LifecycleLock {
     }
 
     pub async fn ready(&self) -> Result<Option<Identified>, AppError> {
+        self.wait_for_owner(None).await?.into_ready()
+    }
+
+    pub(in crate::process) async fn probe_for_boot(&self) -> Result<OwnerProbe, AppError> {
         self.wait_for_owner(None).await
+    }
+
+    pub(super) async fn probe_now(&self) -> Result<OwnerProbe, AppError> {
+        self.probe_owner(None).await
     }
 
     // An uncached full quit may meet Core mid-drain, including after the
@@ -222,7 +259,7 @@ impl LifecycleLock {
         if let Ok(result) =
             tokio::time::timeout_at(deadline.into(), self.wait_for_owner(Some(&owner))).await
         {
-            return result;
+            return result?.into_ready();
         }
 
         let guard = self.clone();
@@ -256,17 +293,13 @@ impl LifecycleLock {
         Ok(None)
     }
 
-    async fn wait_for_owner(
-        &self,
-        quitting: Option<&Owner>,
-    ) -> Result<Option<Identified>, AppError> {
+    async fn wait_for_owner(&self, quitting: Option<&Owner>) -> Result<OwnerProbe, AppError> {
         let started = Instant::now();
         let deadline = started + READY_TIMEOUT;
         loop {
             match self.probe_owner(quitting).await? {
-                Probe::Ready(owner) => return Ok(Some(*owner)),
-                Probe::Absent => return Ok(None),
                 Probe::InTransition => {}
+                result => return Ok(result),
             }
             if quitting.is_none() && process_util::app_exiting() {
                 return Err(process_util::app_exiting_error());
