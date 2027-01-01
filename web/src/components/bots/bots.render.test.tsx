@@ -1,17 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { createStore, Provider } from "jotai";
-import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createStore, getDefaultStore, Provider } from "jotai";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionSummary } from "@hermes/protocol";
 import { parseRoster, toAgents, type Agent } from "@/lib/bots/roster";
+import {
+  __resetSessionProfilesForTests,
+  setExplicitProfileRouting,
+} from "@/lib/session-profile";
 import { chatRuntimeBySessionAtom, createEmptyChatRuntime, type ChatRuntimeBySession } from "@/stores/chat";
 import { subagentsBySessionAtom, type SubagentProgress } from "@/stores/subagents";
+import { activeProfileAtom, activeSessionIdAtom } from "@/stores/ui";
 
 const h = vi.hoisted(() => ({
   visible: [] as Agent[],
   hidden: [] as Agent[],
   open: { mutate: vi.fn(), isPending: false, variables: undefined as string | undefined, error: null as Error | null },
   update: { mutate: vi.fn() },
+  fetchSessionsList: vi.fn(),
 }));
 vi.mock("@/hooks/use-agents", () => ({
   useAgents: () => ({ agents: [...h.visible, ...h.hidden], visible: h.visible, hidden: h.hidden }),
@@ -19,6 +27,14 @@ vi.mock("@/hooks/use-agents", () => ({
   useUpdateAgent: () => h.update,
   useAgentAvatar: () => ({ data: undefined }),
 }));
+
+vi.mock("@/hooks/use-sessions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/hooks/use-sessions")>();
+  return {
+    ...actual,
+    fetchSessionsList: (...args: unknown[]) => h.fetchSessionsList(...args),
+  };
+});
 
 vi.mock("@/hooks/use-profiles", () => ({
   useActiveProfileName: () => "default",
@@ -45,11 +61,24 @@ const agents = toAgents(parseRoster({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  __resetSessionProfilesForTests();
+  setExplicitProfileRouting(true);
+  getDefaultStore().set(activeProfileAtom, "default");
+  getDefaultStore().set(activeSessionIdAtom, null);
+  h.fetchSessionsList.mockResolvedValue({
+    sessions: [],
+    total: 0,
+    limit: 50,
+    offset: 0,
+  });
   h.visible = agents.filter((a) => !a.hidden);
   h.hidden = agents.filter((a) => a.hidden);
   h.open.error = null;
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  __resetSessionProfilesForTests();
+});
 
 const renderRoster = (activeSessionId: string | null = null) =>
   render(
@@ -194,6 +223,116 @@ describe("侧栏的智能体名册", () => {
     expect(idleWorkspaceRow.querySelector("[data-status]")).toBeNull();
     expect(idleWorkspaceRow.textContent).not.toContain("Hermes UI Workspace");
     expect(idleWorkspaceRow.textContent).toContain("常驻对话");
+  });
+
+  it("点击智能体左侧箭头原地展开该档案会话，不触发打开常驻对话，点击子会话带 ?profile= 跳转且保持多行独立", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const makeSubSession = (overrides: Partial<SessionSummary> & { id: string }): SessionSummary => ({
+      source: "gateway",
+      user_id: null,
+      model: "gpt-4o",
+      title: `会话 ${overrides.id}`,
+      preview: `摘要 ${overrides.id}`,
+      started_at: nowSec - 600,
+      ended_at: nowSec - 120,
+      last_active: nowSec - 120,
+      end_reason: "stop",
+      message_count: 2,
+      input_tokens: 100,
+      output_tokens: 120,
+      estimated_cost_usd: null,
+      is_active: false,
+      archived: false,
+      ...overrides,
+    });
+
+    h.fetchSessionsList.mockImplementation(
+      async (_limit: number, _offset: number, opts?: { profile?: string }) => {
+        if (opts?.profile === "alice") {
+          return {
+            sessions: [
+              makeSubSession({ id: "alice-sub-1", profile: "alice", title: "季度资料梳理" }),
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+          };
+        }
+        return { sessions: [], total: 0, limit: 50, offset: 0 };
+      },
+    );
+
+    function RosterRouteHarness() {
+      const loc = useLocation();
+      const currentId = loc.pathname.startsWith("/tasks/")
+        ? decodeURIComponent(loc.pathname.slice("/tasks/".length))
+        : null;
+      return (
+        <>
+          <AgentRosterSection activeSessionId={currentId} />
+          <output data-testid="roster-location">{`${loc.pathname}${loc.search}`}</output>
+          <output data-testid="roster-rail-state">
+            {(loc.state as { railView?: string } | null)?.railView ?? ""}
+          </output>
+        </>
+      );
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/agents"]}>
+          <Routes>
+            <Route path="*" element={<RosterRouteHarness />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    // 初始全部折叠，零额外会话查询
+    const aliceChevron = screen.getByTestId("agent-sessions-toggle-alice");
+    const bobChevron = screen.getByTestId("agent-sessions-toggle-bob");
+    expect(aliceChevron.getAttribute("aria-expanded")).toBe("false");
+    expect(bobChevron.getAttribute("aria-expanded")).toBe("false");
+    expect(h.fetchSessionsList).not.toHaveBeenCalled();
+
+    // 点击左侧箭头：仅展开 alice，严禁触发打开常驻对话
+    fireEvent.click(aliceChevron);
+    expect(h.open.mutate).not.toHaveBeenCalled();
+    expect(aliceChevron.getAttribute("aria-expanded")).toBe("true");
+    expect(bobChevron.getAttribute("aria-expanded")).toBe("false");
+
+    await waitFor(() => {
+      expect(screen.getByText("季度资料梳理")).toBeTruthy();
+    });
+    expect(h.fetchSessionsList).toHaveBeenCalledTimes(1);
+
+    // 点击子会话：跳转到 /tasks/alice-sub-1?profile=alice，高亮子行且不高亮父常驻行
+    fireEvent.click(screen.getByTestId("agent-regular-session-alice-alice-sub-1"));
+    expect(screen.getByTestId("roster-location").textContent).toBe("/tasks/alice-sub-1?profile=alice");
+    expect(screen.getByTestId("roster-rail-state").textContent).toBe("agents");
+    expect(
+      screen.getByTestId("agent-regular-session-alice-alice-sub-1").getAttribute("data-active"),
+    ).toBe("true");
+    expect(screen.getByTitle("和 研究员 的常驻对话").getAttribute("data-active")).toBeNull();
+    expect(getDefaultStore().get(activeProfileAtom)).toBe("default");
+
+    // 同时展开 bob 显示空态，互不干扰
+    fireEvent.click(bobChevron);
+    await waitFor(() => {
+      expect(screen.getByText("暂无其他会话")).toBeTruthy();
+    });
+    expect(aliceChevron.getAttribute("aria-expanded")).toBe("true");
+
+    // 再次点击主体行：仍然打开常驻对话
+    fireEvent.click(screen.getByTitle("和 研究员 的常驻对话"));
+    expect(h.open.mutate).toHaveBeenCalledWith("alice");
+
+    // 收起 alice
+    fireEvent.click(aliceChevron);
+    expect(aliceChevron.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("agent-sessions-panel-alice").getAttribute("data-expanded")).toBe("false");
+    expect(screen.getByTestId("agent-sessions-panel-alice").hasAttribute("inert")).toBe(true);
   });
 });
 

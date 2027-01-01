@@ -4,7 +4,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { getDefaultStore } from "jotai";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionSummary } from "@hermes/protocol";
 import { parseRoster, toAgents, botMetaOf, type RosterProfile } from "@/lib/bots/roster";
 import { modelChoiceKey, type ModelChoice } from "@/components/profiles/profile-model-select";
 import { __resetSessionProfilesForTests, setExplicitProfileRouting } from "@/lib/session-profile";
@@ -467,30 +466,8 @@ describe("智能体管理页重构（H267）", () => {
   });
 });
 
-function makeAgentSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
-  const nowSec = Math.floor(Date.now() / 1000);
-  return {
-    source: "gateway",
-    user_id: null,
-    model: "gpt-4o",
-    title: `会话 ${overrides.id}`,
-    preview: `摘要 ${overrides.id}`,
-    started_at: nowSec - 900,
-    ended_at: nowSec - 300,
-    last_active: nowSec - 300,
-    end_reason: "stop",
-    message_count: 2,
-    input_tokens: 100,
-    output_tokens: 150,
-    estimated_cost_usd: null,
-    is_active: false,
-    archived: false,
-    ...overrides,
-  };
-}
-
-describe("智能体卡片下挂会话列表下拉（H323）", () => {
-  it("默认全部卡片收起且零多余查询，展开某张卡片仅按该档案加载且多卡独立互不干扰", async () => {
+describe("智能体管理页保持纯净卡片（H348）", () => {
+  it("管理页智能体与档案卡片不渲染会话下拉条且不触发会话列表查询", () => {
     const nowSec = Math.floor(Date.now() / 1000);
     seedRoster([
       {
@@ -539,82 +516,14 @@ describe("智能体卡片下挂会话列表下拉（H323）", () => {
       },
     ]);
 
-    h.fetchSessionsList.mockImplementation(
-      async (_limit: number, _offset: number, opts?: { profile?: string }) => {
-        if (opts?.profile === "chief-of-staff") {
-          return {
-            sessions: [
-              makeAgentSession({
-                id: "cos-s1",
-                profile: "chief-of-staff",
-                title: "季度节奏复盘",
-              }),
-            ],
-            total: 1,
-            limit: 50,
-            offset: 0,
-          };
-        }
-        if (opts?.profile === "researcher") {
-          return {
-            sessions: [
-              makeAgentSession({
-                id: "res-s1",
-                profile: "researcher",
-                title: "开源方案选型对比",
-              }),
-            ],
-            total: 1,
-            limit: 50,
-            offset: 0,
-          };
-        }
-        return { sessions: [], total: 0, limit: 50, offset: 0 };
-      },
-    );
-
     renderAt("/agents");
 
-    // 页面首次渲染：所有卡片均收起，零会话列表请求
     expect(h.fetchSessionsList).not.toHaveBeenCalled();
-
-    const cosToggle = screen.getByTestId("agent-sessions-toggle-chief-of-staff");
-    const resToggle = screen.getByTestId("agent-sessions-toggle-researcher");
-    const defaultToggle = screen.getByTestId("agent-sessions-toggle-default");
-    expect(cosToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(resToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(defaultToggle.getAttribute("aria-expanded")).toBe("false");
-
-    // 展开幕僚长卡片：仅查询 chief-of-staff
-    fireEvent.click(cosToggle);
-    await waitFor(() => {
-      expect(screen.getByText("季度节奏复盘")).toBeTruthy();
-    });
-    expect(h.fetchSessionsList).toHaveBeenCalledTimes(1);
-    expect(h.fetchSessionsList).toHaveBeenLastCalledWith(
-      50,
-      0,
-      expect.objectContaining({ profile: "chief-of-staff" }),
-    );
-    expect(screen.getByTestId("agent-canonical-session-chief-of-staff")).toBeTruthy();
-    expect(resToggle.getAttribute("aria-expanded")).toBe("false");
-
-    // 再展开资料研究员卡片：两张卡片同时展开互不干扰
-    fireEvent.click(resToggle);
-    await waitFor(() => {
-      expect(screen.getByText("开源方案选型对比")).toBeTruthy();
-    });
-    expect(h.fetchSessionsList).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("季度节奏复盘")).toBeTruthy();
-
-    // 收起幕僚长卡片，资料研究员保持展开
-    fireEvent.click(cosToggle);
-    expect(screen.queryByText("季度节奏复盘")).toBeNull();
-    expect(screen.getByText("开源方案选型对比")).toBeTruthy();
-
-    // 点击资料研究员的普通会话：携带 ?profile=researcher 跳转且不改全局档案
-    fireEvent.click(screen.getByTestId("agent-regular-session-researcher-res-s1"));
-    expect(screen.getByTestId("location").textContent).toBe("/tasks/res-s1?profile=researcher");
-    expect(getDefaultStore().get(activeProfileAtom)).toBe("default");
+    expect(screen.queryByTestId("agent-sessions-toggle-chief-of-staff")).toBeNull();
+    expect(screen.queryByTestId("agent-sessions-toggle-researcher")).toBeNull();
+    expect(screen.queryByTestId("agent-sessions-toggle-default")).toBeNull();
+    expect(screen.queryByText(/对话\s*·/)).toBeNull();
+    expect(screen.getByText("幕僚长")).toBeTruthy();
+    expect(screen.getByText("资料研究员")).toBeTruthy();
   });
 });
