@@ -133,6 +133,7 @@ function markdownWithoutFrontmatter(content: string): string {
 export interface SkillRowProps {
   skill: SkillInfo;
   active: boolean;
+  highlighted?: boolean;
   onSelect: () => void;
   onToggle: () => void;
   showBuiltinTag: boolean;
@@ -140,7 +141,7 @@ export interface SkillRowProps {
   pending?: boolean;
 }
 
-export function SkillRow({ skill, active, onSelect, onToggle, essential, pending = false }: SkillRowProps) {
+export function SkillRow({ skill, active, highlighted = false, onSelect, onToggle, essential, pending = false }: SkillRowProps) {
   const tr = translateSkill(skill.name, skill.description);
   const isTranslated = skill.name in skillTranslations;
   const effectiveEnabled = essential || skill.enabled;
@@ -154,7 +155,9 @@ export function SkillRow({ skill, active, onSelect, onToggle, essential, pending
     <div
       className={s.skillRow}
       data-skill-row="true"
+      data-skill-name={skill.name}
       data-active={active}
+      data-jump-highlight={highlighted ? "true" : undefined}
       data-disabled={!effectiveEnabled}
     >
       <div className={s.skillRowHead}>

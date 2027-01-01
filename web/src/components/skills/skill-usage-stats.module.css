@@ -138,11 +138,30 @@
 }
 
 .kpiCard {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 12px;
   min-width: 0;
   padding: 16px;
+  transition:
+    border-color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    box-shadow var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.kpiCard[data-interactive="true"] {
+  cursor: pointer;
+}
+
+.kpiCard[data-interactive="true"]:hover {
+  border-color: var(--h-line-strong);
+  background: var(--h-bg-soft);
+}
+
+.kpiCard[data-interactive="true"]:has(.leaderJumpButton:focus-visible) {
+  border-color: var(--h-accent-border);
+  background: var(--h-bg-soft);
 }
 
 .kpiCard[data-accent="true"] {
@@ -197,6 +216,48 @@
   white-space: nowrap;
 }
 
+.leaderMetric .leaderJumpButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  border-radius: var(--h-radius-xs);
+  color: var(--h-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.leaderMetric .leaderJumpButton strong {
+  margin-top: 0;
+  min-width: 0;
+}
+
+.leaderMetric .leaderJumpButton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--h-radius-md);
+}
+
+.leaderMetric .leaderJumpButton:focus-visible {
+  box-shadow: var(--h-focus-shadow);
+}
+
+.kpiCard[data-interactive="true"]:hover .leaderJumpButton strong,
+.leaderMetric .leaderJumpButton:focus-visible strong {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.kpiCard[data-interactive="true"]:hover .jumpChevron,
+.leaderMetric .leaderJumpButton:focus-visible .jumpChevron {
+  color: var(--h-text);
+  opacity: 1;
+}
+
 .rankingPanel {
   overflow: hidden;
 }
@@ -246,18 +307,29 @@
 }
 
 .rankingRow {
+  position: relative;
   min-height: 64px;
   border-top: 1px solid var(--h-line-soft);
   color: var(--h-text-2);
   font-size: 11.5px;
+  transition: background-color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .rankingHead + .rankingRow {
   border-top: 0;
 }
 
-.rankingRow:hover {
-  background: color-mix(in srgb, var(--h-bg-chip) 45%, transparent);
+.rankingRow[data-jumpable="true"] {
+  cursor: pointer;
+}
+
+.rankingRow[data-jumpable="true"]:hover,
+.rankingRow[data-jumpable="true"]:has(.skillJumpButton:focus-visible) {
+  background: var(--h-fill-subtle);
+}
+
+.rankingRow[data-unavailable="true"] {
+  cursor: default;
 }
 
 .skillName {
@@ -274,22 +346,120 @@
   font-size: 10px;
 }
 
-.skillName > span:last-child {
+.skillNameBody {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 auto;
   min-width: 0;
 }
 
-.skillName strong {
+.skillName .skillJumpButton {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 auto;
+  justify-items: start;
+  align-items: start;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--h-radius-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.skillName .skillJumpButton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.skillName .skillJumpButton:focus-visible {
+  box-shadow: var(--h-focus-shadow);
+}
+
+.skillTitleRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.skillTitle,
+.skillTitleMuted {
   overflow: hidden;
-  color: var(--h-text);
+  min-width: 0;
   font-size: 12.5px;
+  font-weight: 600;
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.skillName small {
+.skillTitle {
+  color: var(--h-text);
+}
+
+.skillTitleMuted {
+  color: var(--h-text-2);
+}
+
+.rankingRow[data-jumpable="true"]:hover .skillTitle,
+.skillName .skillJumpButton:focus-visible .skillTitle {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.originBadge,
+.unavailableBadge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.originBadge {
+  background: var(--h-bg-chip);
+  color: var(--h-text-3);
+}
+
+.originBadge[data-origin="user"] {
+  background: var(--h-accent-soft);
+  color: var(--h-accent);
+}
+
+.unavailableBadge {
+  border: 1px solid var(--h-line);
+  background: var(--h-bg-chip);
+  color: var(--h-text-3);
+}
+
+.jumpChevron {
+  flex: 0 0 auto;
+  color: var(--h-text-3);
+  opacity: 0.55;
+  transition:
+    color var(--h-duration-fast) var(--h-ease-standard),
+    opacity var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.rankingRow[data-jumpable="true"]:hover .jumpChevron,
+.skillName .skillJumpButton:focus-visible .jumpChevron {
+  color: var(--h-text);
+  opacity: 1;
+}
+
+.skillSlug {
   margin-top: 4px;
   overflow: hidden;
+  max-width: 100%;
   color: var(--h-text-3);
   font-family: var(--h-font-mono);
   font-size: 9.5px;
