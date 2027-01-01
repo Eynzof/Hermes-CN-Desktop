@@ -1,0 +1,71 @@
+Hermes Agent 中文社区桌面版（Hermes Agent CN Desktop）第三方组件许可声明
+Third-Party Software Notices
+
+本软件桌面端客户端遵循仓库根目录 LICENSE 文件中的 PolyForm Noncommercial License 1.0.0（个人及非商业免费；商业使用授权请联系 lijiale@wanderminds.cn）。本软件随安装包与内置运行时一并分发以下第三方开源与非开源许可组件，完整许可文本与可替换组件说明如下：
+
+================================================================================
+1. Hermes Agent / Hermes-CN-Core（MIT License）
+================================================================================
+- 上游项目：NousResearch/hermes-agent（https://github.com/NousResearch/hermes-agent）
+- 中文社区内核：Eynzof/Hermes-CN-Core（https://github.com/Eynzof/Hermes-CN-Core）
+- 许可证：MIT License
+- 随包完整许可文件：hermes-agent.MIT.txt
+
+================================================================================
+2. agency-agents（MIT License）
+================================================================================
+- 许可证：MIT License
+- 随包完整许可文件：agency-agents.MIT.txt
+
+================================================================================
+3. HarmonyOS Sans Fonts（HarmonyOS Sans Fonts License Agreement）
+================================================================================
+- 版权声明：Copyright 2021 Huawei Device Co., Ltd.
+- 许可协议：HarmonyOS Sans Fonts License Agreement（未修改原始字体文件随应用分发）
+- 随包完整许可文件：HarmonyOS_Sans_LICENSE.txt
+
+================================================================================
+4. WanderMemory 个人记忆星图插件（PolyForm Noncommercial License 1.0.0）
+================================================================================
+- 项目地址：https://github.com/Eynzof/Wander-Memory
+- 版权声明：Copyright (c) 2026 Qingdao Wanderminds Network Technology Co., Ltd.
+- 许可证：PolyForm Noncommercial License 1.0.0（个人及非商业免费；商业使用需单独书面授权，联系 lijiale@wanderminds.cn）
+
+================================================================================
+5. edge-tts（LGPL-3.0-only，字幕组件含 MIT 声明）
+================================================================================
+- 说明：随内置运行时以未打包 Python 源码形式分发（位于运行时目录 _internal/edge_tts/），支持用户自行替换为兼容版本。
+- 用户替换路径：在 Hermes 数据根目录新建 overrides/python/edge_tts/ 并放入包含 __init__.py 的完整组件后重启，可通过 hermes doctor 查看当前加载来源。
+- 随包许可与中文说明：运行时目录 _internal/legal/edge-tts/（含 GPL-3.0.txt、README.zh-CN.md）及 _internal/edge_tts-*.dist-info/。
+
+================================================================================
+6. python-telegram-bot（LGPL-3.0-only）
+================================================================================
+- 说明：随内置运行时以未打包 Python 源码形式分发（位于运行时目录 _internal/telegram/），支持用户自行替换为兼容版本。
+- 用户替换路径：在 Hermes 数据根目录新建 overrides/python/telegram/ 并放入包含 __init__.py 的完整组件后重启，可通过 hermes doctor 查看当前加载来源。
+- 随包许可与中文说明：运行时目录 _internal/legal/python-telegram-bot/（含 LGPL-3.0.txt、GPL-3.0.txt、README.zh-CN.md）及 _internal/python_telegram_bot-*.dist-info/。
+
+================================================================================
+7. Node.js（MIT License 及随附组件许可）
+================================================================================
+- 说明：内置运行时随附 Node.js LTS（供内置 TUI 与工具使用）。
+- 随包完整许可文件：运行时目录 node/LICENSE（Windows、macOS、Linux 全平台均随包提供）。
+
+================================================================================
+8. GSAP / GreenSock Animation Platform（Webflow / GSAP Standard License，非 OSI）
+================================================================================
+- 版本与位置：gsap@3.15.0，作为内置内核仪表盘前端（dashboard/web_dist）中 @nous-research/ui 的可选 peer 依赖随构建产物分发。
+- 许可证：Webflow / GSAP Standard "No Charge" License（非 OSI 开源许可，允许在免费与多数商业应用中使用，禁止用于面向多用户的竞品建站/动画付费工具转售）。
+- 官方许可正文：https://gsap.com/standard-license/
+
+================================================================================
+9. ripgrep（MIT License / Unlicense）
+================================================================================
+- 项目地址：https://github.com/BurntSushi/ripgrep
+- 许可证：Dual-licensed under MIT License or The Unlicense（随内置运行时分发）。
+
+================================================================================
+补充说明
+================================================================================
+- 内置桌面运行时构建已显式排除 pillow-heif / libx265（GPLv2），避免在非 GPL 桌面安装包中混入 GPLv2 编码器动态库；HEIC/HEIF 照片转码由桌面端原生系统接口完成。
+- 更多关于内置运行时第三方组件的明细，请同时查阅运行时目录 _internal/legal/THIRD_PARTY_NOTICES.md。

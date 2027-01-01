@@ -56,7 +56,8 @@
       "static/bundled-plugins/": "bundled-plugins/",
       "legal/agency-agents.MIT.txt": "agency-agents.MIT.txt",
       "legal/hermes-agent.MIT.txt": "hermes-agent.MIT.txt",
-      "legal/HarmonyOS_Sans_LICENSE.txt": "HarmonyOS_Sans_LICENSE.txt"
+      "legal/HarmonyOS_Sans_LICENSE.txt": "HarmonyOS_Sans_LICENSE.txt",
+      "legal/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
     },
     "windows": {
       "nsis": {
