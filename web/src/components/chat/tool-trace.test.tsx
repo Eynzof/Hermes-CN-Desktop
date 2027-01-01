@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatToolItem } from "./chat-types";
@@ -402,5 +405,29 @@ describe("SystemNoticeText smooth expand/collapse", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText(/detail line 12/)).toBeTruthy();
+  });
+});
+
+describe("tool-trace disclosure chevron optical alignment", () => {
+  const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "tool-trace.module.css");
+
+  it("scopes the macOS WebKit optical chevron nudge via @supports and keeps integer metadata line-height", () => {
+    const css = fs.readFileSync(cssPath, "utf8");
+    const chevronBlock = css.match(/\.chevron\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    expect(chevronBlock).toContain("--chevron-optical-y: 0em;");
+    expect(chevronBlock).toMatch(
+      /transform:\s*translateY\(var\(--chevron-optical-y\)\)\s+rotate\(calc\(var\(--disclosure-progress,\s*0\)\s*\*\s*var\(--chevron-open-angle,\s*90deg\)\)\);/,
+    );
+
+    const macosSupportsBlock = css.match(
+      /@supports\s*\(font:\s*-apple-system-body\)\s*\{[\s\S]*?:global\(\[data-hermes-host-os="macos"\]\)\s*\.chevron\s*\{[\s\S]*?--chevron-optical-y:\s*0\.06em;[\s\S]*?\}\s*\}/,
+    );
+    expect(macosSupportsBlock).not.toBeNull();
+
+    const elapsedBlock = css.match(/\.elapsed\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    expect(elapsedBlock).toContain("line-height: 18px;");
+
+    const toolCountBlock = css.match(/\.toolCount\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    expect(toolCountBlock).toContain("line-height: 18px;");
   });
 });

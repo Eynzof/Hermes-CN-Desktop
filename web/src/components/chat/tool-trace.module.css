@@ -60,13 +60,25 @@
 }
 
 .chevron {
+  --chevron-optical-y: 0em;
   flex: 0 0 auto;
   color: var(--h-text-4);
   transform-box: fill-box;
   transform-origin: center;
-  transform: rotate(calc(var(--disclosure-progress, 0) * var(--chevron-open-angle, 90deg)));
+  transform: translateY(var(--chevron-optical-y))
+    rotate(calc(var(--disclosure-progress, 0) * var(--chevron-open-angle, 90deg)));
   /* Driven per-frame by ancestor --disclosure-progress: no competing transform transition. */
   transition: color 140ms ease;
+}
+
+/* On macOS WKWebView/Safari, SF Pro Text + PingFang SC fallback glyphs sit
+   ~0.5–1px below the Latin em-box midpoint; nudge the 12px disclosure chevron
+   onto the shared CJK/digit optical axis without shifting Chromium or
+   Windows/Linux HarmonyOS Sans SC. */
+@supports (font: -apple-system-body) {
+  :global([data-hermes-host-os="macos"]) .chevron {
+    --chevron-optical-y: 0.06em;
+  }
 }
 
 .chevronSpacer {
@@ -190,6 +202,7 @@
   color: var(--h-text-4);
   font-family: var(--h-font-mono);
   font-size: 11px;
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -346,6 +359,7 @@
   color: var(--h-text-4);
   font-family: var(--h-font-mono);
   font-size: 11px;
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 
