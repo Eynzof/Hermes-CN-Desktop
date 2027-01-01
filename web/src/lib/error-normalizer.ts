@@ -65,6 +65,7 @@ interface ExtractedErrorCarriers {
   ipcRawDetail?: string;
   rpcCode?: number;
   rpcReason?: string;
+  rpcDetail?: string;
   isAbort: boolean;
   isTimeout: boolean;
   isZod: boolean;
@@ -124,15 +125,16 @@ export function extractErrorCarriers(error: unknown): ExtractedErrorCarriers {
 
   let rpcCode: number | undefined;
   let rpcReason: string | undefined;
-  if (error instanceof GatewayRpcError) {
+  let rpcDetail: string | undefined;
+  if (error instanceof GatewayRpcError || error instanceof JsonRpcGatewayError) {
     rpcCode = error.code;
-    if (isRecord(error.data) && typeof error.data.reason === "string") {
-      rpcReason = error.data.reason;
-    }
-  } else if (error instanceof JsonRpcGatewayError) {
-    rpcCode = error.code;
-    if (isRecord(error.data) && typeof error.data.reason === "string") {
-      rpcReason = error.data.reason;
+    if (isRecord(error.data)) {
+      if (typeof error.data.reason === "string") {
+        rpcReason = error.data.reason;
+      }
+      if (typeof error.data.detail === "string" && error.data.detail.trim()) {
+        rpcDetail = error.data.detail.trim();
+      }
     }
   }
 
@@ -146,6 +148,7 @@ export function extractErrorCarriers(error: unknown): ExtractedErrorCarriers {
     ipcRawDetail,
     rpcCode,
     rpcReason,
+    rpcDetail,
     isAbort,
     isTimeout,
     isZod,
@@ -267,7 +270,43 @@ const SNAKE_CODE_MESSAGES: Record<string, { title: string; hint?: string; retrya
     title: "找不到该对话，可能已被删除或内核已重启",
     retryable: false,
   },
+  model_resolution_failed: {
+    title: "无法切换到所选模型",
+    hint: "请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。",
+    retryable: false,
+  },
 };
+
+function resolveModelResolutionHint(detail?: string): string {
+  const text = (detail ?? "").trim();
+  if (!text) {
+    return "请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。";
+  }
+  if (
+    /not connected|no api key|has no credentials|missing api key|api key.{0,30}(?:missing|required|not configured)|needs a nous account or an api key|no login|credentials?.{0,30}(?:not configured|missing|unavailable)/i.test(
+      text,
+    )
+  ) {
+    return "该服务商尚未配置 API 密钥或完成登录授权，请前往「模型」或「账号订阅」完成配置。";
+  }
+  if (
+    /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider/i.test(
+      text,
+    )
+  ) {
+    return "找不到对应的服务商，请前往「模型」检查服务商配置或名称。";
+  }
+  if (/generation model|cannot be used for chat|not a chat model/i.test(text)) {
+    return "所选模型不支持对话模式，请改选支持聊天的模型。";
+  }
+  if (/declared by multiple|ambiguous alias|matches multiple/i.test(text)) {
+    return "所选模型匹配到多个服务商，请明确指定对应服务商后重试。";
+  }
+  if (/server isn't running|not running|turned off|connection refused|econnrefused/i.test(text)) {
+    return "本地模型服务未启动或暂不可达，请确认服务已运行后重试。";
+  }
+  return "请前往「模型」或「账号订阅」检查服务商配置与 API 密钥。";
+}
 
 const TRANSPORT_PHRASE_RULES: ReadonlyArray<{
   test: RegExp;
@@ -451,7 +490,8 @@ export function classifyOperationError(
 ): NormalizedOperationError {
   const carriers = extractErrorCarriers(error);
   const { authExpired, text: strippedMessage } = stripAuthSessionExpiredPrefix(carriers.rawMessage);
-  const rawDetail = carriers.ipcRawDetail || carriers.httpDetail || strippedMessage || undefined;
+  const rawDetail =
+    carriers.ipcRawDetail || carriers.httpDetail || carriers.rpcDetail || strippedMessage || undefined;
 
   if (carriers.isAbort) {
     return { code: "aborted", title: "操作已取消", retryable: false };
@@ -477,13 +517,18 @@ export function classifyOperationError(
   ].filter((c): c is string => typeof c === "string" && c.trim().length > 0);
 
   for (const candidate of codeCandidates) {
-    const mapped = SNAKE_CODE_MESSAGES[candidate.trim()];
+    const code = candidate.trim();
+    const mapped = SNAKE_CODE_MESSAGES[code];
     if (mapped) {
+      const hint =
+        code === "model_resolution_failed"
+          ? resolveModelResolutionHint(carriers.rpcDetail ?? carriers.httpDetail)
+          : mapped.hint;
       return {
-        code: candidate.trim(),
+        code,
         status: carriers.httpStatus ?? undefined,
         title: ctx.action ? withActionPrefix(ctx.action, mapped.title) : mapped.title,
-        hint: mapped.hint,
+        hint,
         detail: rawDetail,
         retryable: mapped.retryable,
       };

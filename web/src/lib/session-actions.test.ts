@@ -431,6 +431,17 @@ describe("session action adapter", () => {
     await expect(client.request("session.title", { session_id: "s1", title: "Renamed" }))
       .rejects.toThrow("revision_conflict");
     expect(mutateCalls).toBe(1);
+
+    // H353 A-2: tracker must have synced error.data.revision/execution_generation so the next mutation succeeds.
+    const renamed = await client.request<Record<string, unknown>>("session.title", {
+      session_id: "s1",
+      title: "Renamed",
+    });
+    expect(mutateCalls).toBe(2);
+    expect(renamed.title).toBe("Renamed");
+    const mutateFrames = sent.filter((f) => f.method === "session.mutate");
+    expect(mutateFrames[0]?.params.expected_revision).toBe(2);
+    expect(mutateFrames[1]?.params.expected_revision).toBe(5);
     client.close();
     delete (globalThis as { window?: unknown }).window;
   });

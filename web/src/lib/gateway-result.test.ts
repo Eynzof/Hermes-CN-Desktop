@@ -122,5 +122,24 @@ describe("humanizeGatewayError", () => {
         }),
       ),
     ).toContain("其他窗口被修改");
+
+    const bareModelErr = humanizeGatewayError(
+      new GatewayRpcError(4001, "model_resolution_failed", {
+        reason: "model_resolution_failed",
+      }),
+    );
+    expect(bareModelErr).toContain("无法切换到所选模型");
+    expect(bareModelErr).toContain("「账号订阅」");
+    expect(bareModelErr).toContain("检查服务商配置与 API 密钥");
+
+    const missingKeyModelErr = humanizeGatewayError(
+      new GatewayRpcError(4001, "model_resolution_failed", {
+        reason: "model_resolution_failed",
+        detail: "DeepSeek is not connected: no API key or login was found for it.",
+      }),
+    );
+    expect(missingKeyModelErr).toContain("无法切换到所选模型");
+    expect(missingKeyModelErr).toContain("尚未配置 API 密钥");
+    expect(missingKeyModelErr).not.toContain("DeepSeek is not connected");
   });
 });

@@ -56,6 +56,8 @@ function browserRowNote(row: ToolsetProviderRow): string {
   return row.tag || row.badge || "浏览器自动化后端";
 }
 
+let nextSetupRunSeq = 0;
+
 export function BrowserSettingsRoute() {
   const profile = useActiveProfileName();
   return <BrowserSettingsRouteInner key={profile} profile={profile} />;
@@ -72,7 +74,8 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
   const runPostSetup = useRunToolsetPostSetup("browser", profile);
   const patchConfig = usePatchConfig(profile);
 
-  const [watchingSetup, setWatchingSetup] = useState(false);
+  const [setupRunSeq, setSetupRunSeq] = useState(0);
+  const watchingSetup = setupRunSeq > 0;
   const [needsNousNotice, setNeedsNousNotice] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSaved, setActionSaved] = useState("");
@@ -82,7 +85,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
     sourceTitle: string;
   } | null>(null);
 
-  const setupStatus = useToolsPostSetupStatus(watchingSetup);
+  const setupStatus = useToolsPostSetupStatus(watchingSetup, setupRunSeq);
   const setupRunning = isPostSetupRunning(setupStatus.data);
 
   const browserEnabled = toolsets?.find((item) => item.name === "browser")?.enabled ?? true;
@@ -118,7 +121,8 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
     setActionSaved("");
     try {
       await runPostSetup.mutateAsync(key);
-      setWatchingSetup(true);
+      nextSetupRunSeq += 1;
+      setSetupRunSeq(nextSetupRunSeq);
     } catch (err) {
       setActionError(formatOperationError(err, "启动安装"));
     }

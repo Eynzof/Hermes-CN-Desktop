@@ -1557,10 +1557,22 @@ export function GooseComposer({
         return;
       }
       const rawMessage = error instanceof Error ? error.message : String(error ?? ""); // copy-allow: inspected for error classification, never rendered raw
-      const message = messageFromError(error);
+      const normalized = classifyOperationError(error, {
+        domain: "connection",
+        fallbackTitle: "操作失败，请稍后重试",
+      });
+      const message =
+        normalized.code === "model_resolution_failed" && normalized.hint
+          ? `${normalized.title}：${normalized.hint}`
+          : normalized.title;
       setFailedProvider(selection.provider);
-      const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(`${rawMessage}\n${message}`);
-      const formatted = unknownRoute ? "找不到对应的服务商，请到「模型」页检查服务商名称或 provider_key。" : message;
+      const unknownRoute = /unknown provider|provider.{0,50}not (?:found|configured|recognized)|(?:unable|failed) to resolve.{0,30}provider|找不到.{0,16}(?:服务商|供应商)|未知(?:服务商|供应商)/i.test(`${rawMessage}\n${normalized.detail ?? ""}\n${message}`);
+      const formatted =
+        normalized.code === "model_resolution_failed"
+          ? message
+          : unknownRoute
+            ? "找不到对应的服务商，请到「模型」页检查服务商名称或 provider_key。"
+            : message;
       setModelError(formatted);
       if (!modelOpenRef.current) setClosedModelError({ selection, asDefault, message: formatted });
     } finally {
