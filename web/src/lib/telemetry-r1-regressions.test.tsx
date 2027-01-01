@@ -290,8 +290,15 @@ describe("R1 P2 instrumentation boundaries & Gateway disconnect attribution", ()
     getQueriesSpy.mockRestore();
   });
 
-  it("does not record deliberate forceReconnect('manual') as ws_disconnect while recording ungraceful close", async () => {
-    const sockets: Array<{ readyState: number; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; onopen?: () => void; onclose?: (ev?: { code?: number }) => void }> = [];
+  it("does not record deliberate forceReconnect('manual') as ws_disconnect while distinguishing pre-ready dial failures from post-ready drops", async () => {
+    const sockets: Array<{
+      readyState: number;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+      onopen?: () => void;
+      onclose?: (ev?: { code?: number }) => void;
+      onmessage?: (ev: { data: string }) => void;
+    }> = [];
     const client = new GatewayClient(() => {
       const ws = {
         readyState: 1,
@@ -299,6 +306,7 @@ describe("R1 P2 instrumentation boundaries & Gateway disconnect attribution", ()
         close: vi.fn(),
         onopen: undefined as (() => void) | undefined,
         onclose: undefined as ((ev?: { code?: number }) => void) | undefined,
+        onmessage: undefined as ((ev: { data: string }) => void) | undefined,
       };
       sockets.push(ws);
       return ws as unknown as WebSocket;
@@ -311,10 +319,24 @@ describe("R1 P2 instrumentation boundaries & Gateway disconnect attribution", ()
     await waitFor(() => expect(sockets.length).toBe(2));
     expect(snapshotStabilityErrorsForReport().errors).toEqual([]);
 
-    // Ungraceful socket drop DOES record ws_disconnect.
+    // Ungraceful socket close BEFORE gateway.ready records ws_dial_failed (not ws_connection_lost).
     sockets[1]!.onclose?.({ code: 1006 });
     expect(snapshotStabilityErrorsForReport().errors).toEqual([
+      { category: "ws_disconnect", error_code: "ws_dial_failed", count: 1 },
+    ]);
+
+    // Ungraceful socket drop AFTER gateway.ready records ws_connection_lost.
+    const established = client.connect();
+    await waitFor(() => expect(sockets.length).toBe(3));
+    sockets[2]!.onopen?.();
+    sockets[2]!.onmessage?.({
+      data: JSON.stringify({ method: "event", params: { type: "gateway.ready", payload: {} } }),
+    });
+    await established;
+    sockets[2]!.onclose?.({ code: 1006 });
+    expect(snapshotStabilityErrorsForReport().errors).toEqual([
       { category: "ws_disconnect", error_code: "ws_connection_lost", count: 1 },
+      { category: "ws_disconnect", error_code: "ws_dial_failed", count: 1 },
     ]);
     client.close();
   });

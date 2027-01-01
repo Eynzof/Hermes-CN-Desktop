@@ -118,6 +118,7 @@ export const STABILITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "syntax_error",
   "chunk_load_error",
   "ws_connection_lost",
+  "ws_dial_failed",
   "ws_protocol_error",
   "ws_auth_failed",
   "ws_connect_failed",

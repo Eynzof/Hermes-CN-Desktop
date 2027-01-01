@@ -16,6 +16,7 @@ import {
 } from "@/lib/model-usage-log";
 import { getProviderIconUrl } from "@/lib/provider-icons";
 import { MOA_PROVIDER_SLUG } from "@/lib/moa-display";
+import { canParseUrl } from "@/lib/url-utils";
 import type { ComposerModelSelection } from "./composer-types";
 import {
   classifyPickerSourceKind,
@@ -177,7 +178,7 @@ export function modelPickerHost(candidate: Candidate, config?: Record<string, un
   if (candidate.routeConflict || !config) return "";
   const saved = getProviderEntry(config, candidate.providerSlug === "stepfun" ? "stepfun-step-plan" : candidate.providerSlug);
   const url = configuredProviderBaseUrl(saved) || candidate.baseUrl;
-  return url && URL.canParse(url) ? new URL(url).host : "";
+  return url && canParseUrl(url) ? new URL(url).host : "";
 }
 
 export function buildCandidates(
