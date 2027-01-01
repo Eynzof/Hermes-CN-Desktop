@@ -1,23 +1,25 @@
-.content {
-  z-index: var(--h-z-popover);
-  background: var(--h-bg-elevated);
-  color: var(--h-text);
-  border: 1px solid var(--h-line-strong);
-  border-radius: var(--h-popover-radius);
-  box-shadow: var(--h-shadow-float);
-  outline: none;
-  overflow: hidden;
-  animation: hermesPopoverIn 120ms ease-out;
-  transform-origin: var(--radix-popover-content-transform-origin);
-}
-.content[data-state="closed"] {
-  animation: hermesPopoverOut 80ms ease-in;
-}
+@layer composites {
+  .content {
+    z-index: var(--h-z-popover);
+    background: var(--h-bg-elevated);
+    color: var(--h-text);
+    border: 1px solid var(--h-line-strong);
+    border-radius: var(--h-popover-radius);
+    box-shadow: var(--h-shadow-float);
+    outline: none;
+    overflow: hidden;
+    animation: hermesPopoverIn 120ms ease-out;
+    transform-origin: var(--radix-popover-content-transform-origin);
+  }
+  .content[data-state="closed"] {
+    animation: hermesPopoverOut 80ms ease-in;
+  }
 
-.arrow {
-  fill: var(--h-bg-elevated);
-  stroke: var(--h-line-strong);
-  stroke-width: 1px;
+  .arrow {
+    fill: var(--h-bg-elevated);
+    stroke: var(--h-line-strong);
+    stroke-width: 1px;
+  }
 }
 
 @keyframes hermesPopoverIn {

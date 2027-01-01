@@ -1,6 +1,7 @@
 import { forwardRef, type HTMLAttributes } from "react";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 import { cn } from "../../utils/cn";
+import { stopScrollLockPropagation } from "../../utils/portal-scroll";
 import s from "./dropdown-menu.module.css";
 
 export const Root = RadixDropdownMenu.Root;
@@ -12,12 +13,20 @@ export const Sub = RadixDropdownMenu.Sub;
 
 type ContentProps = React.ComponentPropsWithoutRef<typeof RadixDropdownMenu.Content>;
 export const Content = forwardRef<HTMLDivElement, ContentProps>(
-  ({ className, sideOffset = 4, collisionPadding = 8, ...rest }, ref) => (
+  ({ className, sideOffset = 4, collisionPadding = 8, onWheel, onTouchMove, ...rest }, ref) => (
     <RadixDropdownMenu.Content
       ref={ref}
       className={cn(s.content, className)}
       sideOffset={sideOffset}
       collisionPadding={collisionPadding}
+      onWheel={(event) => {
+        onWheel?.(event);
+        stopScrollLockPropagation(event);
+      }}
+      onTouchMove={(event) => {
+        onTouchMove?.(event);
+        stopScrollLockPropagation(event);
+      }}
       {...rest}
     />
   ),
@@ -26,12 +35,20 @@ Content.displayName = "HermesDropdownMenu.Content";
 
 type SubContentProps = React.ComponentPropsWithoutRef<typeof RadixDropdownMenu.SubContent>;
 export const SubContent = forwardRef<HTMLDivElement, SubContentProps>(
-  ({ className, sideOffset = 4, collisionPadding = 8, ...rest }, ref) => (
+  ({ className, sideOffset = 4, collisionPadding = 8, onWheel, onTouchMove, ...rest }, ref) => (
     <RadixDropdownMenu.SubContent
       ref={ref}
       className={cn(s.content, className)}
       sideOffset={sideOffset}
       collisionPadding={collisionPadding}
+      onWheel={(event) => {
+        onWheel?.(event);
+        stopScrollLockPropagation(event);
+      }}
+      onTouchMove={(event) => {
+        onTouchMove?.(event);
+        stopScrollLockPropagation(event);
+      }}
       {...rest}
     />
   ),
