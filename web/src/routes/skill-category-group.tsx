@@ -1,6 +1,6 @@
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SkillInfo } from "@hermes/protocol";
-import { Collapsible, CollapsibleChevron } from "@/components/ui/collapsible";
+import { Collapsible, CollapsibleChevron, prefersReducedMotion } from "@/components/ui/collapsible";
 import { isRequiredCoreSkill } from "@/lib/required-skills";
 import { resolveSkillCategory } from "@/lib/skill-translations";
 import { CategorySwitch, SkillRow, type SkillTab } from "./skills-panels";
@@ -65,9 +65,108 @@ export function useSkillCategoryCollapse(tab: SkillTab, search: string) {
       next.delete(groupKey);
       return next;
     });
+    setSearchCollapsed((prev) => {
+      if (!prev.has(groupKey)) return prev;
+      const next = new Set(prev);
+      next.delete(groupKey);
+      return next;
+    });
   }, []);
 
   return { isCategoryOpen, toggleCategory, ensureExpanded };
+}
+
+export function useSkillListJumpScroll(input: {
+  tab: SkillTab;
+  isLoading: boolean;
+  skillsReady: boolean;
+  filtered: readonly SkillInfo[];
+  groupedLength: number;
+  profileKey: string;
+}) {
+  const { tab, isLoading, skillsReady, filtered, groupedLength, profileKey } = input;
+  const skillsListRef = useRef<HTMLDivElement | null>(null);
+  const scrollTokenRef = useRef(0);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    tab: SkillTab;
+    name: string;
+    token: number;
+  } | null>(null);
+  const [highlightedSkillName, setHighlightedSkillName] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const scheduleSkillScroll = useCallback((targetTab: SkillTab, name: string) => {
+    scrollTokenRef.current += 1;
+    setPendingScrollTarget({ tab: targetTab, name, token: scrollTokenRef.current });
+  }, []);
+
+  const clearJumpScrollState = useCallback(() => {
+    setPendingScrollTarget(null);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    setHighlightedSkillName(null);
+  }, []);
+
+  const triggerJumpHighlight = useCallback((name: string) => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    setHighlightedSkillName(name);
+    highlightTimerRef.current = window.setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedSkillName((current) => (current === name ? null : current));
+    }, 1_400);
+  }, []);
+
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    clearJumpScrollState();
+  }, [clearJumpScrollState, profileKey]);
+
+  useEffect(() => {
+    if (!pendingScrollTarget) return;
+    if (tab !== pendingScrollTarget.tab) return;
+    if (isLoading || !skillsReady) return;
+    const container = skillsListRef.current;
+    if (!container) return;
+
+    let targetEl: HTMLElement | null = null;
+    const rows = container.querySelectorAll<HTMLElement>("[data-skill-name]");
+    for (const row of rows) {
+      if (row.dataset.skillName === pendingScrollTarget.name) {
+        targetEl = row;
+        break;
+      }
+    }
+    if (!targetEl) {
+      if (!filtered.some((sk) => sk.name === pendingScrollTarget.name)) {
+        setPendingScrollTarget(null);
+      }
+      return;
+    }
+
+    setPendingScrollTarget(null);
+    if (typeof targetEl.scrollIntoView === "function") {
+      const behavior: ScrollBehavior = prefersReducedMotion() ? "auto" : "smooth";
+      targetEl.scrollIntoView({ block: "center", behavior });
+    }
+    triggerJumpHighlight(pendingScrollTarget.name);
+  }, [filtered, groupedLength, isLoading, pendingScrollTarget, skillsReady, tab, triggerJumpHighlight]);
+
+  return {
+    skillsListRef,
+    highlightedSkillName,
+    scheduleSkillScroll,
+    clearJumpScrollState,
+  };
 }
 
 export function groupBuiltinByCategory(builtin: readonly SkillInfo[]): Map<string, SkillInfo[]> {
@@ -89,6 +188,7 @@ export interface SkillCategoryGroupProps {
   onToggle: () => void;
   tab: SkillTab;
   selectedSkillName: string | null;
+  highlightedSkillName?: string | null;
   essential: ReadonlySet<string>;
   isSkillTogglePending: (name: string) => boolean;
   onSelectSkill: (skill: SkillInfo) => void;
@@ -107,6 +207,7 @@ export function SkillCategoryGroup({
   onToggle,
   tab,
   selectedSkillName,
+  highlightedSkillName = null,
   essential,
   isSkillTogglePending,
   onSelectSkill,
@@ -186,6 +287,7 @@ export function SkillCategoryGroup({
                 key={sk.name}
                 skill={sk}
                 active={selectedSkillName === sk.name}
+                highlighted={highlightedSkillName === sk.name}
                 onSelect={() => onSelectSkill(sk)}
                 onToggle={() => onToggleSkill(sk)}
                 showBuiltinTag={tab === "builtin" && selectedSkillName === sk.name}

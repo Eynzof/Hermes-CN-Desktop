@@ -56,7 +56,11 @@ import {
   SkillsUpdatesBanner,
   SkillsUpdatesTrigger,
 } from "@/components/skills/skills-updates-bar";
-import { SkillUsageStats } from "@/components/skills/skill-usage-stats";
+import {
+  resolveSkillForUsageEntry,
+  SkillUsageStats,
+  type SkillsAvailabilityStatus,
+} from "@/components/skills/skill-usage-stats";
 import { isSkillDeletable, isUserSkill, skillDeleteBlockReason } from "@/lib/skill-origin";
 import {
   CategorySwitch,
@@ -73,6 +77,7 @@ import {
   groupBuiltinByCategory,
   SkillCategoryGroup,
   useSkillCategoryCollapse,
+  useSkillListJumpScroll,
 } from "./skill-category-group";
 export { CategorySwitch, childPath, resolveSkillsManagementScope, suggestedSkillCopyName };
 import s from "./skills.module.css";
@@ -307,53 +312,6 @@ export function SkillsRoute() {
     if (errMsg) setUserActionMessage(errMsg);
   };
 
-  useEffect(() => {
-    if (!selectedFromQuery) {
-      pendingDeepLinkSkillRef.current = null;
-      return;
-    }
-    if (!skills?.length) return;
-    if (urlProfile && urlProfile !== active && scope !== urlProfile) return;
-    const target = skills.find((sk) => sk.name === selectedFromQuery);
-    if (!target) return;
-    if (pendingDeepLinkSkillRef.current === target.name) return;
-
-    const stripSkillQuery = () => {
-      setSearchParams(
-        (prev) => {
-          if (!prev.has("skill")) return prev;
-          const next = new URLSearchParams(prev);
-          next.delete("skill");
-          return next;
-        },
-        { replace: true },
-      );
-    };
-
-    if (editingTarget && editingTarget.profile === managedProfileName && editingTarget.skill.name === target.name) {
-      stripSkillQuery();
-      return;
-    }
-
-    pendingDeepLinkSkillRef.current = target.name;
-    runAfterDiscardGuard(
-      () => {
-        pendingDeepLinkSkillRef.current = null;
-        const nextTab: Tab = isUserSkill(target) ? "user" : "builtin";
-        ensureExpanded(nextTab, resolveSkillCategory(target.name, target.category));
-        setTab(nextTab);
-        setFilter("all");
-        setSearch("");
-        setSelectedName(target.name);
-        syncUrlTab(nextTab, { stripSkill: true });
-      },
-      () => {
-        pendingDeepLinkSkillRef.current = null;
-        stripSkillQuery();
-      },
-    );
-  }, [active, editingTarget, ensureExpanded, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, skills, urlProfile]);
-
   // 过滤 + 搜索
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -403,6 +361,89 @@ export function SkillsRoute() {
       return ai - bi;
     });
   }, [filtered]);
+
+  const { skillsListRef, highlightedSkillName, scheduleSkillScroll, clearJumpScrollState } =
+    useSkillListJumpScroll({
+      tab,
+      isLoading,
+      skillsReady: Boolean(skills),
+      filtered,
+      groupedLength: grouped.length,
+      profileKey: `${scope ?? ""}::${active}`,
+    });
+
+  const focusSkillInList = useCallback(
+    (target: SkillInfo) => {
+      const nextTab: Tab = isUserSkill(target) ? "user" : "builtin";
+      ensureExpanded(nextTab, resolveSkillCategory(target.name, target.category));
+      setTab(nextTab);
+      setFilter("all");
+      setSearch("");
+      setSelectedName(target.name);
+      syncUrlTab(nextTab, { stripSkill: true });
+      scheduleSkillScroll(nextTab, target.name);
+    },
+    [ensureExpanded, scheduleSkillScroll, syncUrlTab],
+  );
+
+  const handleSelectSkillFromStats = useCallback(
+    (target: SkillInfo) => {
+      runAfterDiscardGuard(() => {
+        focusSkillInList(target);
+      });
+    },
+    [focusSkillInList, runAfterDiscardGuard],
+  );
+
+  useEffect(() => {
+    if (!selectedFromQuery) {
+      pendingDeepLinkSkillRef.current = null;
+      return;
+    }
+    if (!effectiveSkills.length) return;
+    if (urlProfile && urlProfile !== active && scope !== urlProfile) return;
+    const target = resolveSkillForUsageEntry(selectedFromQuery, effectiveSkills);
+    if (!target) return;
+    if (pendingDeepLinkSkillRef.current === target.name) return;
+
+    const stripSkillQuery = () => {
+      setSearchParams(
+        (prev) => {
+          if (!prev.has("skill")) return prev;
+          const next = new URLSearchParams(prev);
+          next.delete("skill");
+          return next;
+        },
+        { replace: true },
+      );
+    };
+
+    if (editingTarget && editingTarget.profile === managedProfileName && editingTarget.skill.name === target.name) {
+      stripSkillQuery();
+      return;
+    }
+
+    pendingDeepLinkSkillRef.current = target.name;
+    runAfterDiscardGuard(
+      () => {
+        pendingDeepLinkSkillRef.current = null;
+        focusSkillInList(target);
+      },
+      () => {
+        pendingDeepLinkSkillRef.current = null;
+        stripSkillQuery();
+      },
+    );
+  }, [active, editingTarget, effectiveSkills, focusSkillInList, managedProfileName, runAfterDiscardGuard, scope, selectedFromQuery, setSearchParams, urlProfile]);
+
+  const statsSkillsStatus: SkillsAvailabilityStatus =
+    awaitingDeepLink || isLoading
+      ? "loading"
+      : isError && !skills
+        ? "error"
+        : skills
+          ? "ready"
+          : "loading";
 
   // 编辑中保持当前编辑项聚焦，避免搜索、筛选、停用或 404 重拉静默卸载脏编辑器。
   const activeEditingTarget =
@@ -474,6 +515,7 @@ export function SkillsRoute() {
         onValueChange={(nextTab) => {
           if (nextTab === tab) return;
           runAfterDiscardGuard(() => {
+            clearJumpScrollState();
             setTab(nextTab);
             setSelectedName(null);
             if (nextTab !== "user") setUserActionMessage(null);
@@ -534,6 +576,7 @@ export function SkillsRoute() {
             setFilter("all");
             setSearch("");
             setSelectedName(name);
+            scheduleSkillScroll("user", name);
           }}
         />
       ) : tab === "market" ? (
@@ -541,11 +584,21 @@ export function SkillsRoute() {
           profileOverride={scope}
           onOpenInstalledSkill={(name) => {
             ensureExpanded("user", resolveSkillCategory(name, skillsRef.current?.find((sk) => sk.name === name)?.category));
-            setTab("user"); syncUrlTab("user"); setFilter("all"); setSearch(""); setSelectedName(name);
+            setTab("user");
+            syncUrlTab("user");
+            setFilter("all");
+            setSearch("");
+            setSelectedName(name);
+            scheduleSkillScroll("user", name);
           }}
         />
       ) : tab === "stats" ? (
-        <SkillUsageStats profileOverride={scope} />
+        <SkillUsageStats
+          profileOverride={awaitingDeepLink ? urlProfile : scope}
+          availableSkills={awaitingDeepLink ? undefined : effectiveSkills}
+          skillsStatus={statsSkillsStatus}
+          onSelectSkill={handleSelectSkillFromStats}
+        />
       ) : isLoading ? (
         <LoadingState variant="page" label="正在加载技能…" />
       ) : isError && !skills?.length && !activeEditingTarget ? (
@@ -618,7 +671,7 @@ export function SkillsRoute() {
               </div>
             </div>
 
-            <div className={s.skillsList}>
+            <div className={s.skillsList} ref={skillsListRef}>
               {filtered.length === 0 ? (
                 <div className={s.statePane}>没有匹配的技能。</div>
               ) : (
@@ -632,11 +685,15 @@ export function SkillsRoute() {
                     onToggle={() => toggleCategory(category)}
                     tab={tab}
                     selectedSkillName={selected?.name ?? null}
+                    highlightedSkillName={highlightedSkillName}
                     essential={essential}
                     isSkillTogglePending={isSkillTogglePending}
                     onSelectSkill={(sk) => {
                       if (sk.name === selected?.name) return;
-                      runAfterDiscardGuard(() => { setSelectedName(sk.name); });
+                      runAfterDiscardGuard(() => {
+                        clearJumpScrollState();
+                        setSelectedName(sk.name);
+                      });
                     }}
                     onToggleSkill={(sk) => void handleToggleSkill(sk)}
                     categoryBuiltinSkills={tab === "builtin" && bundledStatus ? (builtinByCategory.get(category) ?? []) : undefined}

@@ -172,6 +172,25 @@
 .skillRow[data-active="true"] {
   background: var(--h-fill-selected);
 }
+.skillRow[data-jump-highlight="true"] {
+  box-shadow: inset 0 0 0 1px var(--h-accent-border);
+  animation: skillRowJumpPulse var(--h-duration-slow) var(--h-ease-standard);
+}
+@keyframes skillRowJumpPulse {
+  0% {
+    background: color-mix(in srgb, var(--h-accent) 14%, transparent);
+    box-shadow: inset 0 0 0 1px var(--h-accent);
+  }
+  100% {
+    background: var(--h-fill-selected);
+    box-shadow: inset 0 0 0 1px var(--h-accent-border);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skillRow[data-jump-highlight="true"] {
+    animation: none;
+  }
+}
 .skillRowHead {
   display: flex;
   align-items: center;
