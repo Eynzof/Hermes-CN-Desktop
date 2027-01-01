@@ -5,6 +5,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConfigSchemaResponse } from "@hermes/protocol";
 import { Alert } from "@hermes/shared-ui";
+import { RouteConflictBanner } from "@/components/chat/route-guard-banners";
 import { voiceProviderOptions, voiceSettingsDraftFromConfig } from "@/lib/voice-config";
 import { VoiceSettingsView } from "@/routes/voice-view";
 
@@ -79,7 +80,6 @@ describe("H265 unified Alert & migrated warning notices", () => {
       ["routes/groups.module.css", '.banner[data-tone="warn"]'],
       ["routes/mcp.module.css", '.notice[data-tone="warn"]'],
       ["routes/plugins.module.css", '.notice[data-tone="warn"]'],
-      ["components/chat/route-guard-banners.module.css", ".banner"],
       ["components/mobile-access/mobile-access.module.css", ".cautionBox"],
       ["components/notifications/notification-enhanced-settings.module.css", ".dndActiveBar"],
       ["components/persona/soul-workbench.module.css", '.banner[data-tone="warn"]'],
@@ -96,5 +96,20 @@ describe("H265 unified Alert & migrated warning notices", () => {
       );
       expect(css, `${rel} should not contain hardcoded hex colors`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
+
+    // RouteGuardBanners now render shared <Alert tone="warning" layout="inline"> directly,
+    // inheriting var(--h-bg-soft) & var(--h-status-warning-dot) from shared-ui.
+    render(
+      <RouteConflictBanner
+        conflict={{ dropped_model: "old-model", reason: "unavailable" }}
+        activeModel="new-model"
+        onDismiss={() => {}}
+      />,
+    );
+    const routeBanner = screen.getByTestId("route-conflict-banner");
+    expect(routeBanner.getAttribute("data-tone")).toBe("warning");
+    expect(routeBanner.getAttribute("data-layout")).toBe("inline");
+    expect(routeBanner.getAttribute("data-has-icon")).toBe("true");
+    expect(readWebCss("components/chat/route-guard-banners.module.css")).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 });
