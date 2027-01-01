@@ -539,8 +539,15 @@ export async function prepareComposerPrompt(
         if (!path) {
           throw new Error("附件缺少可读取路径");
         }
+        if (/[\r\n]/.test(path)) {
+          throw new Error("文件夹路径包含不支持的换行符，请重命名后重试。");
+        }
+        const safePath = sanitizeContextValue(path);
+        if (!safePath) {
+          throw new Error("附件缺少可读取路径");
+        }
         helpers.onAttachmentUpdate?.(attachment.id, { status: "processing" });
-        parts.push(`[User attached directory: ${path}]`);
+        parts.push(`[User attached directory: ${safePath}]`);
         helpers.onAttachmentUpdate?.(attachment.id, { status: "done", progress: 100 });
         continue;
       }

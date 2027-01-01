@@ -45,12 +45,25 @@ pub struct ClassifiedDroppedPath {
     pub is_directory: bool,
 }
 
+const MAX_DROPPED_PATH_PROBES: usize = 256;
+
+fn is_nt_device_prefix(path: &str) -> bool {
+    path.starts_with(r"\\?\")
+        || path.starts_with(r"\\.\")
+        || path.starts_with(r"\??\")
+        || path.starts_with("//?/")
+        || path.starts_with("//./")
+}
+
 fn classify_dropped_paths_impl(paths: Vec<String>) -> Vec<ClassifiedDroppedPath> {
     paths
         .into_iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(index, path)| {
             let trimmed = path.trim();
-            let is_directory = !trimmed.is_empty()
+            let is_directory = index < MAX_DROPPED_PATH_PROBES
+                && !trimmed.is_empty()
+                && !is_nt_device_prefix(trimmed)
                 && fs::metadata(trimmed)
                     .map(|meta| meta.is_dir())
                     .unwrap_or(false);
@@ -60,11 +73,24 @@ fn classify_dropped_paths_impl(paths: Vec<String>) -> Vec<ClassifiedDroppedPath>
 }
 
 /// Classify drag-dropped local filesystem paths with O(N) stat only (zero
-/// recursion, zero file reads). Runs in all connection modes so remote mode
-/// can still recognize local folders and surface a clear guidance message.
+/// recursion, zero file reads). Runs off the main UI thread via
+/// `spawn_blocking` so slow network mounts / FUSE / OneDrive never freeze UI,
+/// caps stat probes to `MAX_DROPPED_PATH_PROBES`, skips Windows NT device
+/// namespace prefixes, and runs in all connection modes so remote mode can
+/// still recognize local folders and surface a clear guidance message.
 #[tauri::command]
-pub fn classify_dropped_paths(paths: Vec<String>) -> Vec<ClassifiedDroppedPath> {
-    classify_dropped_paths_impl(paths)
+pub async fn classify_dropped_paths(paths: Vec<String>) -> Vec<ClassifiedDroppedPath> {
+    let fallback_paths = paths.clone();
+    match tokio::task::spawn_blocking(move || classify_dropped_paths_impl(paths)).await {
+        Ok(classified) => classified,
+        Err(_) => fallback_paths
+            .into_iter()
+            .map(|path| ClassifiedDroppedPath {
+                path,
+                is_directory: false,
+            })
+            .collect(),
+    }
 }
 
 #[tauri::command]
@@ -473,6 +499,73 @@ mod tests {
                 },
                 ClassifiedDroppedPath {
                     path: broken_link_str,
+                    is_directory: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn skips_windows_nt_device_prefixes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_dir = dir.path().join("logs");
+        fs::create_dir(&real_dir).expect("create real dir");
+        let real_dir_str = real_dir.to_string_lossy().to_string();
+        let prefixed_real = format!(r"\\?\{}", real_dir_str);
+        let nt_paths = vec![
+            r"\\?\C:\logs".to_string(),
+            r"\\.\PhysicalDrive0".to_string(),
+            r"\??\C:\logs".to_string(),
+            "//?/C:/logs".to_string(),
+            "//./COM1".to_string(),
+            prefixed_real,
+        ];
+
+        let classified = classify_dropped_paths_impl(nt_paths.clone());
+
+        assert_eq!(classified.len(), nt_paths.len());
+        assert!(classified.iter().all(|entry| !entry.is_directory));
+    }
+
+    #[test]
+    fn caps_directory_probes_at_max_batch_bound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sub_dir = dir.path().join("batch-dir");
+        fs::create_dir(&sub_dir).expect("create sub dir");
+        let sub_dir_str = sub_dir.to_string_lossy().to_string();
+
+        let total = MAX_DROPPED_PATH_PROBES + 3;
+        let paths = vec![sub_dir_str; total];
+        let classified = classify_dropped_paths_impl(paths);
+
+        assert_eq!(classified.len(), total);
+        assert!(classified[..MAX_DROPPED_PATH_PROBES]
+            .iter()
+            .all(|entry| entry.is_directory));
+        assert!(classified[MAX_DROPPED_PATH_PROBES..]
+            .iter()
+            .all(|entry| !entry.is_directory));
+    }
+
+    #[tokio::test]
+    async fn async_classify_dropped_paths_runs_off_main_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sub_dir = dir.path().join("async-logs");
+        fs::create_dir(&sub_dir).expect("create sub dir");
+        let sub_dir_str = sub_dir.to_string_lossy().to_string();
+
+        let classified =
+            classify_dropped_paths(vec![sub_dir_str.clone(), r"\\.\pipe\hermes".to_string()]).await;
+
+        assert_eq!(
+            classified,
+            vec![
+                ClassifiedDroppedPath {
+                    path: sub_dir_str,
+                    is_directory: true,
+                },
+                ClassifiedDroppedPath {
+                    path: r"\\.\pipe\hermes".to_string(),
                     is_directory: false,
                 },
             ]

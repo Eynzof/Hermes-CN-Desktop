@@ -65,7 +65,10 @@ import { runWithComposerFocusRestore, smartJoinTranscript, useComposerVoice } fr
 import { useComposerRecall } from "./use-composer-recall";
 import { hasAttachableDomDrag, useInternalDragGuard } from "./use-internal-drag-guard";
 import { resolveExplicitReasoningEffort, type ReasoningEffort } from "@/lib/reasoning-effort";
-import { resolveDroppedPaths, splitBrowserDroppedFiles, validateBrowserDroppedFiles, WEB_DIRECTORY_DROP_ERROR } from "@/lib/dropped-paths";
+import {
+  createDroppedPathTracker, mergeAttachmentDrafts, resolvePostDropSnapshot,
+  splitBrowserDroppedFiles, validateBrowserDroppedFiles, WEB_DIRECTORY_DROP_ERROR, type DroppedPathTracker,
+} from "@/lib/dropped-paths";
 import {
   normalizeWorkspacePath,
   readWorkspacePath,
@@ -365,6 +368,9 @@ export function GooseComposer({
   const { isInternalDrag, resetInternalDrag } = useInternalDragGuard();
   const draftScopeKeyRef = useRef(draftScopeKey);
   const draftScopeEpochRef = useRef(0);
+  const [hasPendingDrops, setHasPendingDrops] = useState(false);
+  const dropTrackerRef = useRef<DroppedPathTracker | null>(null);
+  if (!dropTrackerRef.current) dropTrackerRef.current = createDroppedPathTracker(setHasPendingDrops);
   const pendingSubmissions = useRef(new Map<number, ReadonlySet<string>>());
   const voiceInputOriginRef = useRef(false);
   const [pendingDrafts, setPendingDrafts] = useState(pendingSubmissions.current);
@@ -432,7 +438,9 @@ export function GooseComposer({
     valueRef.current = initial;
     setDraftValue(initial); voiceInputOriginRef.current = false; setSelectionStart(initial.length);
     setSelectionEnd(initial.length);
+    attachmentsRef.current = [];
     setAttachments([]);
+    dropTrackerRef.current.reset();
     pasted.clear();
     setSubmitError("");
     setWorkspaceError("");
@@ -532,10 +540,11 @@ export function GooseComposer({
     knownRoute?.model,
     modelOptions,
   );
-  const canSend =
-    (submitText.length > 0 || availableAttachments.length > 0) &&
+  const canSendBase =
     !disabled && (!loading || Boolean(busySubmitMode) || isBtwReady) && !queueHint &&
     !hasProcessingAttachment && (!routeProblem || isBtwReady) && !routeBlocked;
+  const canSend =
+    (submitText.length > 0 || availableAttachments.length > 0 || hasPendingDrops) && canSendBase;
   // Two-tier slash palette: typing "/" lists top-level commands (/skill,
   // /compress) via slashToken (command mode); typing "/skill <name>" lists the
   // skill catalog via skillToken (skill mode). The two tokens are disjoint by
@@ -699,6 +708,8 @@ export function GooseComposer({
         setSelectionEnd(0);
         setSubmitError("");
         pasted.clear();
+        attachmentsRef.current = [];
+        dropTrackerRef.current?.reset();
         setAttachments((current) => {
           current.forEach(revokeAttachmentPreview);
           return [];
@@ -715,10 +726,9 @@ export function GooseComposer({
     selectedModelRef.current = modelPicker?.selected ?? null;
   }, [modelPicker?.selected]);
 
-  useEffect(() => {
-    return () => {
-      attachmentsRef.current.forEach(revokeAttachmentPreview);
-    };
+  useEffect(() => () => {
+    dropTrackerRef.current?.reset(true);
+    attachmentsRef.current.forEach(revokeAttachmentPreview);
   }, []);
 
   useEffect(() => {
@@ -802,24 +812,11 @@ export function GooseComposer({
 
   const appendAttachmentDrafts = useCallback((drafts: ComposerAttachment[]) => {
     if (!drafts.length) return;
-    setAttachments((current) => {
-      const existing = new Set(current.map(attachmentIdentity));
-      const additions: ComposerAttachment[] = [];
-      for (const draft of drafts) {
-        const identity = attachmentIdentity(draft);
-        if (existing.has(identity)) {
-          revokeAttachmentPreview(draft);
-          continue;
-        }
-        existing.add(identity);
-        additions.push(draft);
-      }
-      if (additions.length) {
-        draftRevision.current += 1;
-        return [...current, ...additions];
-      }
-      return current;
-    });
+    const { next, additions } = mergeAttachmentDrafts(attachmentsRef.current, drafts, attachmentIdentity, revokeAttachmentPreview);
+    if (!additions.length) return;
+    attachmentsRef.current = next;
+    draftRevision.current += 1;
+    setAttachments((current) => mergeAttachmentDrafts(current, additions, attachmentIdentity).next);
   }, []);
 
   const lastAttachmentPrefill = useRef<number | null>(null);
@@ -834,7 +831,7 @@ export function GooseComposer({
     if (!nextPaths.length) return;
     setSubmitError("");
     const capturedEpoch = draftScopeEpochRef.current;
-    resolveDroppedPaths(
+    dropTrackerRef.current?.enqueue(
       nextPaths,
       (dirs) => appendAttachmentDrafts(nextPaths.map((path, index) => createPathAttachment(path, index, { isDirectory: dirs.has(path) }))),
       () => draftScopeEpochRef.current === capturedEpoch,
@@ -997,12 +994,13 @@ export function GooseComposer({
   };
 
   const removeAttachment = (id: string) => {
+    if (attachmentsRef.current.some((item) => item.id === id)) {
+      attachmentsRef.current = attachmentsRef.current.filter((item) => item.id !== id);
+      draftRevision.current += 1;
+    }
     setAttachments((current) => {
       const target = current.find((item) => item.id === id);
-      if (target) {
-        revokeAttachmentPreview(target);
-        draftRevision.current += 1;
-      }
+      if (target) revokeAttachmentPreview(target);
       return current.filter((item) => item.id !== id);
     });
   };
@@ -1162,14 +1160,27 @@ export function GooseComposer({
   };
 
   const send = async (deliveryMode?: ComposerSubmitPayload["deliveryMode"]) => {
-    const submittedRevision = draftRevision.current;
     const submittedScopeEpoch = draftScopeEpochRef.current;
     const submittedScopeKey = draftScopeKeyRef.current;
     const isStaleScope = () =>
       draftScopeEpochRef.current !== submittedScopeEpoch ||
       draftScopeKeyRef.current !== submittedScopeKey;
-    if (!canSend) return;
+    const hadPendingDrop = Boolean(dropTrackerRef.current?.hasPending());
+    if (!canSend && !(hadPendingDrop && canSendBase)) return;
     if (onBeforeSend && onBeforeSend() === false) return;
+    if (hadPendingDrop) {
+      const ready = await dropTrackerRef.current?.waitForSend();
+      if (!ready || isStaleScope()) return;
+    }
+    const submittedRevision = draftRevision.current;
+    const snapshot = resolvePostDropSnapshot({
+      hadPendingDrop, submitText, fallbackAttachments: availableAttachments,
+      pastedRefText: () => assemblePromptWithPastedTexts(selectedSkill ? buildSkillCommandText(selectedSkill.commandToken, valueRef.current) : valueRef.current.trim(), pasted.ref.current),
+      allAttachments: attachmentsRef.current, pendingSubmissions: pendingSubmissions.current,
+      isBtwCommand, busyQueueMode, queueing, isAttachmentBusy, canPersistQueuedAttachment,
+    });
+    if (!snapshot.ok) { if (snapshot.error) setSubmitError(snapshot.error); return; }
+    const { text: liveSubmitText, attachments: liveAttachments, steerable: liveSteerable } = snapshot;
     const selection = selectedModelRef.current;
     // Older kernels need a directory lookup for a retired or unreadable default.
     // Ordinary saved routes can send even when the directory is offline.
@@ -1196,18 +1207,18 @@ export function GooseComposer({
     }
     const pending = pendingSubmissions.current;
     if (pending.has(submittedRevision) || (pending.size > 0 && !queueing && !isBtwReady)) return;
-    const submittedIds = new Set(availableAttachments.map((item) => item.id));
+    const submittedIds = new Set(liveAttachments.map((item) => item.id));
     const submittedPastedIds = new Set(pastedTexts.map((item) => item.id));
     pendingSubmissions.current = new Map(pending).set(submittedRevision, submittedIds);
     setPendingDrafts(pendingSubmissions.current);
     const submittedFromVoice = voiceInputOriginRef.current;
     const payload: ComposerSubmitPayload = {
-      text: submitText, attachments: availableAttachments,
+      text: liveSubmitText, attachments: liveAttachments,
       workspacePath: workspacePath.trim() || undefined,
       modelSelection: selectedModelRef.current ?? undefined,
       reasoningEffort: explicitReasoningEffort,
       skillCommandNames: dispatchableSkillTokens,
-      ...(queueing ? { deliveryMode: deliveryMode ?? (steerable ? "steer" : "queue") } : {}),
+      ...(queueing ? { deliveryMode: deliveryMode ?? (liveSteerable ? "steer" : "queue") } : {}),
       ...(submittedFromVoice ? { fromVoice: true } : {}),
     };
 
@@ -1241,6 +1252,7 @@ export function GooseComposer({
       setSelectedSkill((current) => current === selectedSkill ? null : current);
       pasted.removeIds(submittedPastedIds);
       if (submittedIds.size) {
+        attachmentsRef.current = attachmentsRef.current.filter((item) => !submittedIds.has(item.id));
         setAttachments((current) => current.filter((item) => {
           if (!submittedIds.has(item.id)) return true;
           revokeAttachmentPreview(item);
