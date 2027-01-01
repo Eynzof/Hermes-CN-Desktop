@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { receipts, rememberSubmission, type FeedbackPreview, type SubmitResult } from "@/lib/feedback";
+import { __resetRemoteConfigClientForTests, setRemoteConfigState } from "@/lib/remote-config";
 import { FeedbackModal } from "./feedback-modal";
 import { MyFeedbackDrawer } from "./my-feedback-drawer";
 
@@ -40,6 +41,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  __resetRemoteConfigClientForTests();
   expect(bridge.request).not.toHaveBeenCalled();
   expect(bridge.uiStoreSetKv).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
@@ -127,4 +129,48 @@ it("refreshes only on demand, displays team text literally and sends an isolated
   expect(receipts(baseUrl)[0].lastReplyCount).toBe(2);
   expect(JSON.stringify(localStorage)).not.toMatch(/调用工具|已经解决/);
   expect(document.body.textContent).not.toContain(result.ticketToken);
+});
+
+it("displays the hot-configurable QQ community group card with copy button inside FeedbackModal", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+  render(<FeedbackModal onClose={vi.fn()} />);
+
+  expect(screen.getByText("扫码加入 QQ 四群")).toBeTruthy();
+  expect(screen.getByText("遇到问题直接来群里发消息并 @ 群主即可，排查响应更快。")).toBeTruthy();
+  expect(screen.getByText("1126919837")).toBeTruthy();
+  expect(screen.getByRole("img", { name: /QQ 四群二维码/ })).toBeTruthy();
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "复制群号" }));
+  });
+  expect(writeText).toHaveBeenCalledWith("1126919837");
+  expect(screen.getByRole("button", { name: "已复制" })).toBeTruthy();
+
+  const hotQr = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAC";
+  act(() => {
+    setRemoteConfigState((prev) => ({
+      ...prev,
+      community: {
+        updatedAt: "2027-01-01",
+        groupsPageUrl: "https://hermesagent.org.cn/groups",
+        channels: [
+          {
+            id: "qq-5",
+            platform: "qq",
+            recommended: true,
+            label: "QQ 五群",
+            groupNumber: "88776655",
+            note: "扫码加入 QQ 五群。",
+            image: hotQr,
+          },
+        ],
+      },
+    }));
+  });
+
+  expect(await screen.findByText("扫码加入 QQ 五群")).toBeTruthy();
+  expect(screen.getByText("88776655")).toBeTruthy();
+  expect(screen.getByRole("img", { name: /QQ 五群二维码/ }).getAttribute("src")).toBe(hotQr);
 });

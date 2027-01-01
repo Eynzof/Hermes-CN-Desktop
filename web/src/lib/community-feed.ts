@@ -62,6 +62,30 @@ export const BUNDLED_COMMUNITY_FEED: CommunityFeed = {
   ],
 };
 
+const BUNDLED_PRIMARY_QQ_CHANNEL: CommunityChannel =
+  BUNDLED_COMMUNITY_FEED.channels.find((channel) => channel.id === "qq-4") ??
+  BUNDLED_COMMUNITY_FEED.channels.find((channel) => channel.platform === "qq") ??
+  BUNDLED_COMMUNITY_FEED.channels[0]!;
+
+/**
+ * Picks the primary QQ community group channel for PE mode and in-app feedback:
+ * 1. First `platform === "qq"` channel with `recommended === true`
+ * 2. Else first `platform === "qq"` channel
+ * 3. Else bundled `qq-4` entry (`QQ 四群`, `1126919837`, bundled QR)
+ */
+export function selectPrimaryQqCommunityChannel(
+  feed: CommunityFeed | null | undefined,
+): CommunityChannel {
+  const channels = Array.isArray(feed?.channels) ? feed.channels : [];
+  const recommendedQq = channels.find(
+    (channel) => channel.platform === "qq" && channel.recommended === true,
+  );
+  if (recommendedQq) return recommendedQq;
+  const firstQq = channels.find((channel) => channel.platform === "qq");
+  if (firstQq) return firstQq;
+  return BUNDLED_PRIMARY_QQ_CHANNEL;
+}
+
 const text = (value: unknown, max = 200): string | undefined => {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();

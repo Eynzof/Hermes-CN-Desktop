@@ -10,6 +10,7 @@ import {
   parseCommunityFeed,
   readCachedCommunityFeed,
   resolveCommunityImageUrl,
+  selectPrimaryQqCommunityChannel,
   writeCachedCommunityFeed,
 } from "./community-feed";
 
@@ -82,4 +83,38 @@ it("空 feed 地址时直接回退内置快照且不发任何网络请求", asyn
   expect(feed).toEqual(BUNDLED_COMMUNITY_FEED);
   expect(transport.fetchExternalJSON).not.toHaveBeenCalled();
   expect(transport.downloadExternalImageFile).not.toHaveBeenCalled();
+});
+
+it("selectPrimaryQqCommunityChannel 按推荐 QQ 群 -> 首个 QQ 群 -> 内置四群顺序选择", () => {
+  const recommended = selectPrimaryQqCommunityChannel({
+    groupsPageUrl: "https://hermesagent.org.cn/groups",
+    channels: [
+      { id: "wechat", platform: "wechat", recommended: true, label: "微信社区", note: "w" },
+      { id: "qq-4", platform: "qq", label: "QQ 四群", groupNumber: "1126919837", note: "q4" },
+      { id: "qq-5", platform: "qq", recommended: true, label: "QQ 五群", groupNumber: "555555", note: "q5" },
+    ],
+  });
+  expect(recommended.id).toBe("qq-5");
+  expect(recommended.groupNumber).toBe("555555");
+
+  const firstQq = selectPrimaryQqCommunityChannel({
+    groupsPageUrl: "https://hermesagent.org.cn/groups",
+    channels: [
+      { id: "wechat", platform: "wechat", recommended: true, label: "微信社区", note: "w" },
+      { id: "qq-6", platform: "qq", label: "QQ 六群", groupNumber: "666666", note: "q6" },
+      { id: "qq-7", platform: "qq", label: "QQ 七群", groupNumber: "777777", note: "q7" },
+    ],
+  });
+  expect(firstQq.id).toBe("qq-6");
+
+  const fallback = selectPrimaryQqCommunityChannel({
+    groupsPageUrl: "",
+    channels: [{ id: "wechat", platform: "wechat", label: "微信社区", note: "w" }],
+  });
+  expect(fallback.id).toBe("qq-4");
+  expect(fallback.label).toBe("QQ 四群");
+  expect(fallback.groupNumber).toBe("1126919837");
+  expect(fallback.image).toBeTruthy();
+
+  expect(selectPrimaryQqCommunityChannel(null).id).toBe("qq-4");
 });
