@@ -227,6 +227,9 @@ describe("ShellBrandHeader", () => {
     expect(brandTitleRule).toContain("min-width: 0");
     expect(brandTitleRule).toContain("overflow: hidden");
     expect(brandTitleRule).toContain("text-overflow: ellipsis");
+    // Preserve descenders (g/p/q/y/j) inside overflow: hidden single-line brand title
+    expect(brandTitleRule).toContain("line-height: 16px");
+    expect(brandTitleRule).not.toMatch(/line-height:\s*(?:1(?:\.0+)?|100%)\s*(?:;|$)/);
     expect(versionTagRule).toContain("flex: 0 0 auto");
     expect(css).toMatch(
       /@container\s+sidebar-brand-strip\s+\(width\s*<\s*380px\)[\s\S]*?\.edition\s*\{[^}]*display:\s*none/s,
