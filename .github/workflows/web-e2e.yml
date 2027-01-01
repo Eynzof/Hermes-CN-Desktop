@@ -155,7 +155,7 @@ jobs:
           repository: Eynzof/Hermes-CN-Core
           # Pin the latest published stable Core runtime (currently v1.0.3-cn.17;
           # bump when the next stable runtime tag is published).
-          ref: runtime-v1.0.3-cn.17
+          ref: c45a3d901500227a1b087b18b59086647719827e
           path: Hermes-CN-Core
 
       - uses: pnpm/action-setup@v4

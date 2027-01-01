@@ -194,6 +194,19 @@ mod tests {
     }
 
     #[test]
+    fn desktop_11_accepts_only_core_10_series() {
+        let matrix = CompatibilityMatrix::parse_embedded().unwrap();
+        let matched = matrix.check("1.1.1", "1.0.3").unwrap();
+        assert_eq!(matched.desktop_series, "1.1");
+        assert_eq!(matched.core_series, "1.0");
+        assert_eq!(
+            matrix.expected_core_series("1.1.1").as_deref(),
+            Some("1.0.x")
+        );
+        assert!(matrix.check("1.1.1", "0.23.6").is_err());
+    }
+
+    #[test]
     fn desktop_10_accepts_only_core_10_series() {
         let matrix = CompatibilityMatrix::parse_embedded().unwrap();
         let matched = matrix.check("1.0.0-qa.1", "1.0.3").unwrap();
