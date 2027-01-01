@@ -507,7 +507,7 @@ export function McpToolsDrawer({
           side="right"
           className={s.panel}
           aria-describedby={undefined}
-          data-testid="mcp-tools-drawer"
+          data-testid="mcp-tools-drawer" data-tour="mcp-tools-drawer"
           onEscapeKeyDown={(event) => {
             if (saving) event.preventDefault();
           }}

@@ -564,7 +564,7 @@ function ApprovalModeSection() {
         </div>
       </div>
 
-      <div className={s.approvalModeOptions} role="radiogroup" aria-label="危险命令审批模式">
+      <div className={s.approvalModeOptions} role="radiogroup" aria-label="危险命令审批模式" data-tour="approval-mode-selector">
         {(["default", "smart", "yolo"] as const).map((mode) => {
           const isCurrent = currentMode === mode;
           const isSaving = pendingMode === mode || (mode === "yolo" && setYolo.isPending);

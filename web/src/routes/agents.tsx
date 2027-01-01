@@ -358,7 +358,7 @@ export function AgentsRoute() {
       title="智能体"
       sub="每个智能体是一个档案，有自己的模型、人设和记忆，还有一个一直在的对话"
     >
-      <div className={s.layout}>
+      <div className={s.layout} data-tour="agents-roster">
         <ContentActionStrip
           className={s.actionStrip}
           lead="在智能体的对话里说「问问 @某某……」，它会自己把问题发给对方，对方回完再接着回答你。智能体之间传话要靠内核网关，多个智能体协作或群聊时桌面端会自动运行网关。"

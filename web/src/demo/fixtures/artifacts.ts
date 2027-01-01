@@ -228,7 +228,7 @@ const WEEKLY_OPS_DASHBOARD_HTML = `<!doctype html>
         <table>
           <thead><tr><th>事项</th><th>负责角色</th><th>截止时间</th><th>状态</th></tr></thead>
           <tbody>
-            <tr><td>v1.0.10 发版三版本宣发文案定稿</td><td>文案与周报专员</td><td>周三 18:00</td><td>已完成</td></tr>
+            <tr><td>v1.1.1 发版三版本宣发文案定稿</td><td>文案与周报专员</td><td>周三 18:00</td><td>已完成</td></tr>
             <tr><td>16:9 活动封面图与版式规范交付</td><td>视觉配图顾问</td><td>周四 12:00</td><td>进行中</td></tr>
             <tr><td>快捷键导出与脱敏开关单测回归</td><td>桌面端研发搭档</td><td>周四 18:00</td><td>待审查</td></tr>
             <tr><td>确认周五灰度发布时间窗口</td><td>产品 / 运营</td><td>周五 10:00</td><td>待确认</td></tr>
@@ -258,7 +258,7 @@ const WEEKLY_OPS_DASHBOARD_HTML = `<!doctype html>
 </body>
 </html>`;
 
-const RELEASE_COPY_MARKDOWN = `# Hermes 中文社区桌面版 v1.0.10 宣发文案（三版本）
+const RELEASE_COPY_MARKDOWN = `# Hermes 中文社区桌面版 v1.1.1 宣发文案（三版本）
 
 > 已按你的写作习惯调整：平实克制、短句说人话、不堆空泛形容词，可直接复制使用。
 
@@ -266,7 +266,7 @@ const RELEASE_COPY_MARKDOWN = `# Hermes 中文社区桌面版 v1.0.10 宣发文�
 
 ## 版本一：官方公众号通告版
 
-**标题**：Hermes 中文社区桌面版 v1.0.10 更新：新增离线演示模式，打开即逛全功能
+**标题**：Hermes 中文社区桌面版 v1.1.1 更新：新增离线演示模式，打开即逛全功能
 
 这次更新重点解决两件用户反馈最多的小事：
 
@@ -280,7 +280,7 @@ const RELEASE_COPY_MARKDOWN = `# Hermes 中文社区桌面版 v1.0.10 宣发文�
 
 ## 版本二：朋友圈 / 即刻短文案
 
-Hermes 中文社区桌面版发了个小版本（v1.0.10）。
+Hermes 中文社区桌面版发了个小版本（v1.1.1）。
 新加了「离线演示模式」：不用配 API Key，点开就能直接试对话、交互产物预览、看板和多智能体群聊，退出不污染真实数据。
 把对话导出为 Markdown 时，现在可以隐藏本机路径，方便把技术记录发给同事。
 
@@ -305,7 +305,7 @@ const MEETING_SLIDES_MD = `# 周一例会纪要与本周排期
 ## 本周三件优先级最高的事
 
 - **桌面端功能**：补齐导出快捷键与脱敏开关的单元测试，周四提交审查。
-- **宣发素材**：完成 v1.0.10 三版本文案（公众号 / 朋友圈 / 社群 FAQ）和 16:9 封面配图。
+- **宣发素材**：完成 v1.1.1 三版本文案（公众号 / 朋友圈 / 社群 FAQ）和 16:9 封面配图。
 - **例行节奏**：每日 08:30 行业简报、周五 17:00 自动汇总周报草稿并投递飞书群。
 
 Note: 本页适合在早会 2 分钟内快速对齐目标。
@@ -369,7 +369,7 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
 
   const coverFiles: DemoArtifactFileRecord[] = [
     {
-      path: "launch-cover-v1010.png",
+      path: "launch-cover-v111.png",
       mimeType: "image/png",
       encoding: "base64",
       content: DEMO_LAUNCH_COVER_PNG_BASE64,
@@ -441,14 +441,14 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
     {
       detail: {
         slug: "release-copy-pack",
-        title: "v1.0.10 发版宣发文案（三版本）",
+        title: "v1.1.1 发版宣发文案（三版本）",
         kind: "markdown",
         source: "published",
         icon: null,
         summary: "包含官方公众号通告版、朋友圈短文案与社群答疑 FAQ，开箱即复制。",
         project: "日常办公与运营",
         session_id: "demo-office-copy",
-        session_title: "v1.0.10 发版宣发文案三版本润色",
+        session_title: "v1.1.1 发版宣发文案三版本润色",
         profile: "default",
         entry_file: "doc.md",
         file_path: null,
@@ -522,7 +522,7 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
     {
       detail: {
         slug: "launch-cover-poster",
-        title: "v1.0.10 发版宣传封面配图（16:9）",
+        title: "v1.1.1 发版宣传封面配图（16:9）",
         kind: "image",
         source: "published",
         icon: null,
@@ -531,7 +531,7 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
         session_id: "demo-visual-cover",
         session_title: "活动海报版式诊断与新版本封面配图生成",
         profile: "default",
-        entry_file: "launch-cover-v1010.png",
+        entry_file: "launch-cover-v111.png",
         file_path: null,
         url: null,
         language: null,
@@ -541,7 +541,7 @@ export function createDemoArtifacts(nowMs: number): DemoArtifactRecord[] {
         file_count: 1,
         created_at: iso(70),
         updated_at: iso(70),
-        versions: [versionSummary(1, "高对比 16:9 封面图", "launch-cover-v1010.png", coverFiles, iso(70))],
+        versions: [versionSummary(1, "高对比 16:9 封面图", "launch-cover-v111.png", coverFiles, iso(70))],
         current_files: toEntries(coverFiles),
       },
       filesByVersion: { 1: coverFiles },

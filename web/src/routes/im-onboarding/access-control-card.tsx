@@ -154,7 +154,7 @@ export function AccessControlCard({
     : null;
 
   return (
-    <section className={`${s.card} ${s.cardCompact}`} aria-label={`${platformLabel}访问权限与配对`}>
+    <section className={`${s.card} ${s.cardCompact}`} aria-label={`${platformLabel}访问权限与配对`} data-tour="im-access-control">
       <div className={s.cardHead}>
         <div className={s.cardTitleGroup}>
           <h2 className={s.cardTitle}>谁能和它对话</h2>

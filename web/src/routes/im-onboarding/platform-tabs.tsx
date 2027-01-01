@@ -261,6 +261,7 @@ export function ImPlatformTabs({ active, profileLabel }: ImPlatformTabsProps) {
   return (
     <PageTabs
       aria-label="消息接入平台"
+      data-tour="im-platform-tabs"
       items={items}
       value={active}
       end={endSummary}

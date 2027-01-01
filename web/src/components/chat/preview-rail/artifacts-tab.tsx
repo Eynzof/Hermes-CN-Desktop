@@ -288,7 +288,7 @@ export function ArtifactsTab({ sessionId, profile }: ArtifactsTabProps) {
     visibleItems.length > 0 || Boolean(activeInlineDraft) || Boolean(focusedFallbackOption);
 
   return (
-    <div className={s.root} data-testid="preview-rail-artifacts-tab" data-scope={effectiveScope}>
+    <div className={s.root} data-testid="preview-rail-artifacts-tab" data-tour="artifacts-rail-panel" data-scope={effectiveScope}>
       <div className={s.railHeader}>
         <div className={s.railHeaderTop}>
           <div className={s.segmented} role="tablist" aria-label="产物范围切换">

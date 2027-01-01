@@ -85,7 +85,7 @@ export function createDemoKanban(nowSec: number): DemoKanbanState {
     }),
     makeDetail({
       id: "demo-k-ready-2",
-      title: "排版公众号 v1.0.10 发版图文并核对链接",
+      title: "排版公众号 v1.1.1 发版图文并核对链接",
       body: "使用已定稿的三版本文案和 16:9 封面配图，完成公众号草稿箱排版与下载链接核验。",
       status: "ready",
       assignee: "office-ops",
@@ -236,7 +236,7 @@ export function createDemoKanban(nowSec: number): DemoKanbanState {
     makeDetail(
       {
         id: "demo-k-done-1",
-        title: "v1.0.10 发版宣发文案三版本润色（公众号/朋友圈/FAQ）",
+        title: "v1.1.1 发版宣发文案三版本润色（公众号/朋友圈/FAQ）",
         body: "关联对话 demo-office-copy：严格按平实克制风格定稿并明确能力边界。",
         status: "done",
         assignee: "office-ops",

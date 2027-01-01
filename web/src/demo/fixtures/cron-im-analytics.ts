@@ -18,7 +18,7 @@ export function createDemoCronImAnalytics(nowMs: number): DemoCronImAnalyticsSee
   const nowSec = Math.floor(nowMs / 1000);
   const nowIso = new Date(nowMs).toISOString();
 
-  // H239 Cron single-canvas list (Enzo's exact 3 real-world schedules)
+  // Cron single-canvas list (3 representative real-world schedules)
   const cronJobs: CronJob[] = [
     {
       id: "cron-morning-brief",
@@ -203,6 +203,8 @@ export function createDemoCronImAnalytics(nowMs: number): DemoCronImAnalyticsSee
       state: "disabled",
       env_vars: [
         { key: "DINGTALK_CLIENT_ID", required: true, is_set: false, redacted_value: null, prompt: "Client ID", description: "钉钉应用 Client ID", advanced: false, is_password: false },
+        { key: "DINGTALK_CLIENT_SECRET", required: true, is_set: false, redacted_value: null, prompt: "Client Secret", description: "钉钉应用 Client Secret", advanced: false, is_password: true },
+        { key: "DINGTALK_DM_POLICY", required: false, is_set: true, redacted_value: "pairing", prompt: "私聊策略", description: "钉钉私聊访问策略", advanced: false, is_password: false },
       ],
     },
     {
@@ -215,7 +217,9 @@ export function createDemoCronImAnalytics(nowMs: number): DemoCronImAnalyticsSee
       gateway_running: true,
       state: "disabled",
       env_vars: [
+        { key: "WECOM_BOT_ID", required: true, is_set: false, redacted_value: null, prompt: "Bot ID", description: "企业微信智能机器人 ID", advanced: false, is_password: false },
         { key: "WECOM_SECRET", required: true, is_set: false, redacted_value: null, prompt: "Secret", description: "企业微信应用 Secret", advanced: false, is_password: true },
+        { key: "WECOM_GROUP_POLICY", required: false, is_set: true, redacted_value: "pairing", prompt: "群聊策略", description: "企业微信群聊访问策略", advanced: false, is_password: false },
       ],
     },
     {
@@ -228,7 +232,27 @@ export function createDemoCronImAnalytics(nowMs: number): DemoCronImAnalyticsSee
       gateway_running: true,
       state: "disabled",
       env_vars: [
-        { key: "QQ_DM_POLICY", required: false, is_set: false, redacted_value: null, prompt: "私聊策略", description: "QQ 私聊访问策略", advanced: false, is_password: false },
+        { key: "QQ_APP_ID", required: true, is_set: false, redacted_value: null, prompt: "App ID", description: "QQ 开放平台机器人 App ID", advanced: false, is_password: false },
+        { key: "QQ_CLIENT_SECRET", required: true, is_set: false, redacted_value: null, prompt: "Client Secret", description: "QQ 开放平台机器人密钥", advanced: false, is_password: true },
+        { key: "QQ_DM_POLICY", required: false, is_set: true, redacted_value: "pairing", prompt: "私聊策略", description: "QQ 私聊访问策略", advanced: false, is_password: false },
+      ],
+    },
+    {
+      id: "telegram",
+      name: "Telegram",
+      description: "通过 @BotFather 获取 Bot Token，支持白名单私聊、群组 @ 触发与代理出站",
+      docs_url: "https://hermesagent.org.cn/docs/im/telegram",
+      enabled: true,
+      configured: true,
+      gateway_running: true,
+      state: "connected",
+      error_code: null,
+      error_message: null,
+      updated_at: nowIso,
+      home_channel: { chat_id: "100861001", name: "产品研发通知", platform: "telegram" },
+      env_vars: [
+        { key: "TELEGRAM_BOT_TOKEN", required: true, is_set: true, redacted_value: "8041...TgDemo", prompt: "Bot Token", description: "Telegram Bot Token", advanced: false, is_password: true },
+        { key: "TELEGRAM_ALLOWED_USERS", required: false, is_set: true, redacted_value: "100861001", value: "100861001", prompt: "允许用户 ID", description: "允许私聊的 Telegram 数字用户 ID", advanced: false, is_password: false } as MessagingPlatformInfo["env_vars"][number],
       ],
     },
   ];
@@ -297,7 +321,7 @@ export function createDemoCronImAnalytics(nowMs: number): DemoCronImAnalyticsSee
       { session_id: "demo-dev-feature", title: "桌面端新增快捷键面板与对话导出优化", model: "deepseek-v3.2", provider: "deepseek", started_at: nowSec - 115 * 60, ended_at: nowSec - 25 * 60, input_tokens: 10_960, output_tokens: 2_820, cache_read_tokens: 7_680, cache_write_tokens: 1_200, reasoning_tokens: 640, api_calls: 8 },
       { session_id: "demo-visual-cover", title: "活动海报版式诊断与新版本封面配图生成", model: "qwen3.5-plus", provider: "dashscope", started_at: nowSec - 76 * 60, ended_at: nowSec - 70 * 60, input_tokens: 4_120, output_tokens: 1_310, cache_read_tokens: 2_340, cache_write_tokens: 510, reasoning_tokens: 0, api_calls: 3 },
       { session_id: "demo-office-meeting", title: "周一例会纪要整理、周报看板与待办拆解", model: "qwen3.5-plus", provider: "dashscope", started_at: nowSec - 165 * 60, ended_at: nowSec - 155 * 60, input_tokens: 3_420, output_tokens: 1_460, cache_read_tokens: 2_010, cache_write_tokens: 420, reasoning_tokens: 0, api_calls: 3 },
-      { session_id: "demo-office-copy", title: "v1.0.10 发版宣发文案三版本润色", model: "qwen3.5-plus", provider: "dashscope", started_at: nowSec - 98 * 60, ended_at: nowSec - 95 * 60, input_tokens: 2_650, output_tokens: 1_120, cache_read_tokens: 1_480, cache_write_tokens: 320, reasoning_tokens: 0, api_calls: 2 },
+      { session_id: "demo-office-copy", title: "v1.1.1 发版宣发文案三版本润色", model: "qwen3.5-plus", provider: "dashscope", started_at: nowSec - 98 * 60, ended_at: nowSec - 95 * 60, input_tokens: 2_650, output_tokens: 1_120, cache_read_tokens: 1_480, cache_write_tokens: 320, reasoning_tokens: 0, api_calls: 2 },
     ],
     skills: {
       summary: { total_skill_loads: 102, total_skill_edits: 6, total_skill_actions: 108, distinct_skills_used: 8 },

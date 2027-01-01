@@ -345,6 +345,7 @@ export function PreviewRail({
       ref={shellRef}
       className={shellStyles.shell}
       data-testid="preview-rail-shell"
+      data-tour="chat-right-rail"
       data-state={activeMotion.phase}
       data-overlay={layout.isOverlay ? "true" : undefined}
       data-snap={snap ? "true" : undefined}

@@ -1,5 +1,11 @@
 import type { AttachmentUploadResult } from "@hermes/protocol";
-import { emitDemoNotice, type DemoParser, type DemoTransportHooks } from "./flag";
+import {
+  emitDemoNotice,
+  isDemoEmbedMode,
+  isWebDemoBuild,
+  type DemoParser,
+  type DemoTransportHooks,
+} from "./flag";
 import { DEMO_WORKSPACE_ROOT } from "./fixtures/media";
 import { toMessagesResponse } from "./fixtures/sessions";
 import type { DemoKanbanEventBus } from "./kanban-events";
@@ -9,7 +15,46 @@ import {
   handleDashboardPluginsRoute,
   handleKanbanRoute,
 } from "./rest-domains";
+import { handleV111DomainRoute } from "./rest-v111-domains";
+import { handleWanderWikiRoute } from "./rest-wander-wiki";
 import type { DemoStore } from "./store";
+
+export interface DemoUnhandledRouteHit {
+  readonly method: string;
+  readonly pathname: string;
+  readonly ts: number;
+}
+
+declare global {
+  interface Window {
+    __HERMES_DEMO_UNHANDLED__?: DemoUnhandledRouteHit[];
+  }
+}
+
+export const MAX_UNHANDLED_DEMO_HITS = 200;
+
+function recordUnhandledDemoRoute(method: string, pathname: string): void {
+  if (typeof window === "undefined") return;
+  const hit: DemoUnhandledRouteHit = { method, pathname, ts: Date.now() };
+  if (!Array.isArray(window.__HERMES_DEMO_UNHANDLED__)) {
+    window.__HERMES_DEMO_UNHANDLED__ = [];
+  }
+  const list = window.__HERMES_DEMO_UNHANDLED__;
+  while (list.length >= MAX_UNHANDLED_DEMO_HITS) {
+    list.shift();
+  }
+  list.push(hit);
+  if (window.parent !== window && (isDemoEmbedMode() || isWebDemoBuild())) {
+    try {
+      window.parent.postMessage(
+        { type: "hermes-demo:unhandled", method, pathname },
+        window.location.origin,
+      );
+    } catch {
+      // Ignore cross-origin parent frame restrictions.
+    }
+  }
+}
 
 function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
   if (typeof body !== "string" || !body.trim()) return {};
@@ -59,6 +104,19 @@ export function createDemoTransportHooks(
       pathname.startsWith("/api/dashboard/agent-plugins/")
     ) {
       return handleDashboardPluginsRoute(pathname, method, body);
+    }
+
+    // WanderMemory (/knowledge) plugin routes
+    const wikiResult = handleWanderWikiRoute(store, pathname, method, url, body);
+    if (wikiResult.handled) {
+      return wikiResult.data;
+    }
+
+    // v1.1.1 domain routes (Doubao voice, MCP per-tool filter, Official Skills Hub,
+    // Computer Use, Global Proxy, Health Config Issues, 6-platform IM & pairing)
+    const v111Result = handleV111DomainRoute(store, pathname, method, url, body);
+    if (v111Result.handled) {
+      return v111Result.data;
     }
 
     // Kanban plugin
@@ -245,12 +303,6 @@ export function createDemoTransportHooks(
       }
       return clone(store.config);
     }
-    if (pathname === "/api/config/schema") {
-      return { fields: {}, category_order: [] };
-    }
-    if (pathname === "/api/config/raw") {
-      return { yaml: "model:\n  default: deepseek-v3.2\n  provider: deepseek\n" };
-    }
     if (pathname === "/api/model/info") {
       return clone(store.modelInfo);
     }
@@ -374,9 +426,6 @@ export function createDemoTransportHooks(
       if (skill) skill.locked = Boolean(body.locked);
       return { ok: true, name, locked: Boolean(skill?.locked) };
     }
-    if (pathname === "/api/skills/hub/official") {
-      return { skills: [] };
-    }
 
     // MCP
     if (pathname === "/api/mcp-servers" && method === "GET") {
@@ -470,23 +519,6 @@ export function createDemoTransportHooks(
         remaining: store.pendingMemory.length,
       };
     }
-    const memProvStatusMatch = pathname.match(/^\/api\/memory\/providers\/([^/]+)\/status$/);
-    if (memProvStatusMatch) {
-      const provider = decodeURIComponent(memProvStatusMatch[1]!);
-      return {
-        provider,
-        active: store.memoryProviders.active === provider,
-        configured: provider === "openviking",
-        reachable: provider === "openviking",
-        healthy: provider === "openviking",
-        endpoint: "http://127.0.0.1:18400 (demo)",
-        console_url: "",
-        version: "demo-1.0",
-        checked_at: new Date().toISOString(),
-        error: "",
-        details: provider === "openviking" ? { kind: "openviking", auth_mode: "local", ready_checks: { storage: true } } : null,
-      };
-    }
 
     // Cron
     if (pathname.startsWith("/api/cron/")) {
@@ -570,14 +602,15 @@ export function createDemoTransportHooks(
     if (imTestMatch && method === "POST") {
       const id = decodeURIComponent(imTestMatch[1]!);
       const found = store.messagingPlatforms.find((p) => p.id === id);
+      const ok = Boolean(found?.configured && found?.enabled);
       return {
-        ok: Boolean(found?.configured),
-        message: found?.configured ? `${found.name} 演示通道连通正常（模拟延迟 24ms）` : `${found?.name ?? id} 尚未在演示中启用`,
+        ok,
+        message: ok
+          ? `${found!.name} 演示通道连通正常（模拟延迟 24ms）`
+          : `${found?.name ?? id} 尚未在演示中保存凭据，可先填写配置并启用`,
         state: found?.state ?? "disabled",
+        ...(id === "telegram" && ok ? { auth_posture: "allowlist" } : {}),
       };
-    }
-    if (pathname === "/api/pairing") {
-      return { pending: [], approved: [{ platform: "feishu", user_id: "ou_demo_ops_01", user_name: "Enzo（演示）" }] };
     }
 
     // Analytics
@@ -597,24 +630,22 @@ export function createDemoTransportHooks(
       return { path: DEMO_WORKSPACE_ROOT, parent: "/demo/workspace", home: "/demo", entries };
     }
 
-    // Logs & Webapp access & Dashboard themes
+    // Logs & Dashboard themes
     if (pathname === "/api/logs") {
       return {
         file: "/demo/.hermes/logs/gateway.log",
         lines: [
           "[INFO] Hermes Demo Sandbox initialized (pure memory, 0 disk writes)",
-          "[INFO] Loaded 4 everyday scenarios, 3 decoupled agents, 2 group rooms, 8 kanban tasks",
+          "[INFO] Loaded WanderMemory star-map (28 nodes), Doubao voice, 6 IM channels, Official Skills Hub",
         ],
       };
-    }
-    if (pathname === "/api/webapp-access/status") {
-      return { running: false, supported: true, urls: [] };
     }
     if (pathname === "/api/dashboard/themes") {
       return { themes: [{ name: "default", label: "默认主题" }], active: "default" };
     }
 
-    // Catch-all safe fallback for any other auxiliary read/write
+    // Catch-all safe fallback for any other auxiliary read/write — emit unhandled telemetry
+    recordUnhandledDemoRoute(method, pathname);
     return { ok: true };
   }
 

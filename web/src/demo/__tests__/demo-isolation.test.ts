@@ -184,7 +184,7 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
 
     // REST reads & writes stay in memory
     const status = await fetchJSON<{ ok?: boolean; version: string }>("/api/status");
-    expect(status.version).toContain("demo");
+    expect(status.version).toBe("1.0.3-cn.19");
 
     await postJSON("/api/plugins/kanban/tasks", {
       board: "weekly-ops-release",
@@ -411,7 +411,7 @@ describe("Demo Mode 6-seam isolation, reset & exit restoration", () => {
     const imgUrl = resolveArtifactFileUrl(null, {
       slug: "launch-cover-poster",
       version: 1,
-      path: "launch-cover-v1010.png",
+      path: "launch-cover-v111.png",
     });
     expect(imgUrl.startsWith("data:image/png;base64,")).toBe(true);
     expect(imgUrl).not.toContain("/api/artifacts/");

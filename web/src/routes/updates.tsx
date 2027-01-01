@@ -267,7 +267,7 @@ export function UpdatesRoute({ showHubTabs = true }: { showHubTabs?: boolean } =
       sub={shellSub}
       tabs={showHubTabs ? <UpdatesAboutTabs active="updates" /> : undefined}
     >
-      <section className={s.page}>
+      <section className={s.page} data-tour="updates-panel">
         <ContentActionStrip
           lead="获取最新的功能和修复，完整桌面更新会自动同步配套内置内核。"
           actions={(

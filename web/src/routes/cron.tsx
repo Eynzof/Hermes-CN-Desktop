@@ -696,7 +696,7 @@ export function CronRoute() {
           />
         </div>
       ) : (
-        <div className={s.listCard}>
+        <div className={s.listCard} data-tour="cron-job-list">
           <div className={s.listHeader} aria-hidden="true">
             <span>任务</span>
             <span>计划</span>

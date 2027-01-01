@@ -322,7 +322,7 @@ export function VoiceSettingsView({
           onToggleUnified={handleToggleDoubaoUnified}
         />
 
-        <section className={s.card} id="voice-sec-stt">
+        <section className={s.card} id="voice-sec-stt" data-tour="voice-stt-section">
           <div className={s.cardHead}>
             <div>
               <div className={s.cardTitle}>
@@ -507,7 +507,7 @@ export function VoiceSettingsView({
           </div>
         </section>
 
-        <section className={s.card} id="voice-sec-tts">
+        <section className={s.card} id="voice-sec-tts" data-tour="voice-tts-section">
           <div className={s.cardHead}>
             <div>
               <div className={s.cardTitle}>

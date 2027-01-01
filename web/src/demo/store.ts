@@ -38,6 +38,8 @@ import {
   DEMO_WORKSPACE_ROOT,
 } from "./fixtures/media";
 import { createDemoSessions, type DemoSessionRecord } from "./fixtures/sessions";
+import { createDemoV111State, type DemoV111State } from "./fixtures/v111-demo";
+import { createDemoWanderWikiState, type DemoWanderWikiState } from "./fixtures/wander-wiki";
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -84,6 +86,8 @@ export class DemoStore {
   imFeishuGroupPolicy = "disabled";
   imFeishuAllowAllUsers = false;
   imFeishuAllowedUsers = "";
+  wanderWiki: DemoWanderWikiState;
+  v111: DemoV111State;
   private seqCounter = 100;
 
   constructor(nowMs = Date.now()) {
@@ -125,6 +129,8 @@ export class DemoStore {
     this.gitReviewFiles = clone(DEMO_GIT_REVIEW_FILES);
     this.gitDiffs = { ...DEMO_GIT_DIFFS };
     this.mediaFiles = new Map(Object.entries(DEMO_MEDIA_FILES));
+    this.wanderWiki = createDemoWanderWikiState(nowMs);
+    this.v111 = createDemoV111State();
   }
 
   nextId(prefix: string): string {

@@ -20,6 +20,7 @@ export interface PageTabsProps<Value extends string> {
   variant?: PageTabsVariant;
   end?: ReactNode;
   className?: string;
+  "data-tour"?: string;
 }
 
 export function PageTabs<Value extends string>({
@@ -30,6 +31,7 @@ export function PageTabs<Value extends string>({
   variant = "segmented",
   end,
   className,
+  "data-tour": dataTour,
 }: PageTabsProps<Value>) {
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -57,7 +59,7 @@ export function PageTabs<Value extends string>({
   }
 
   return (
-    <div className={cn(s.root, className)} data-variant={variant}>
+    <div className={cn(s.root, className)} data-variant={variant} data-tour={dataTour}>
       <div className={s.inner}>
         <div
           className={s.list}

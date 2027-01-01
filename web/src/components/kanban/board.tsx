@@ -1014,7 +1014,7 @@ export function KanbanBoardPage() {
   const errorMessage = error ? errText(error) : null;
 
   return (
-    <main className={s.page}>
+    <main className={s.page} data-tour="kanban-board">
       <TopBar
         title={K.title}
         sub={<span className={s.count}>{total}</span>}

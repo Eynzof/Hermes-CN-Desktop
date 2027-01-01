@@ -247,6 +247,7 @@ export function NetworkProxySection() {
       ref={sectionRef}
       className={s.section}
       data-testid="network-proxy-section"
+      data-tour="connection-network-proxy"
       data-highlighted={highlighted ? "true" : undefined}
       aria-label="网络代理"
     >

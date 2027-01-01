@@ -59,7 +59,7 @@ export function createDemoGroups(nowSec: number): DemoGroupRoomState[] {
       authority_epoch: 1,
       payload: {
         thread_id: "evt-launch-1",
-        text: "这周五准备发 Hermes 中文社区桌面版 v1.0.10，请三位按顺序过一遍「新版本上线检查清单」：研发验收、宣发文案配图、以及需要拍板的发布窗口。",
+        text: "这周五准备发 Hermes 中文社区桌面版 v1.1.1，请三位按顺序过一遍「新版本上线检查清单」：研发验收、宣发文案配图、以及需要拍板的发布窗口。",
       },
       created_at: t(52),
     },
@@ -101,7 +101,7 @@ export function createDemoGroups(nowSec: number): DemoGroupRoomState[] {
       payload: {
         thread_id: "evt-launch-1",
         member_id: "office-ops",
-        text: "宣发与办公素材已全部备齐：\n- 三版本文案已按平实短句风格润色并入库：[v1.0.10 发版宣发文案（三版本）](/artifacts?slug=release-copy-pack)；\n- 16:9 暗色高对比封面图已完成初稿诊断并重绘输出：[v1.0.10 发版宣传封面配图](/artifacts?slug=launch-cover-poster)；\n- 社群 FAQ 里已明确写清当前仅支持读图与生图、不做虚假视频生成宣传。",
+        text: "宣发与办公素材已全部备齐：\n- 三版本文案已按平实短句风格润色并入库：[v1.1.1 发版宣发文案（三版本）](/artifacts?slug=release-copy-pack)；\n- 16:9 暗色高对比封面图已完成初稿诊断并重绘输出：[v1.1.1 发版宣传封面配图](/artifacts?slug=launch-cover-poster)；\n- 社群 FAQ 里已明确写清当前仅支持读图与生图、不做虚假视频生成宣传。",
       },
       created_at: t(31),
     },
@@ -236,7 +236,7 @@ export function createDemoGroups(nowSec: number): DemoGroupRoomState[] {
     {
       room: launchRoom,
       context: {
-        purpose: "围绕 Hermes 中文社区桌面版 v1.0.10 完成上线前研发、文案、视觉三方核对。",
+        purpose: "围绕 Hermes 中文社区桌面版 v1.1.1 完成上线前研发、文案、视觉三方核对。",
         notes: "发版口径严格诚实：图片理解与图片生成能力已就绪，视频生成不虚构。",
         routing: "lead",
         lead_member_id: "default",

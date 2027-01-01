@@ -161,7 +161,7 @@ export function ImHeroBand({
 
   return (
     <div className={s.heroStack}>
-      <section className={s.heroBand} aria-label={`${label}状态概览`}>
+      <section className={s.heroBand} aria-label={`${label}状态概览`} data-tour="im-hero-status">
         <div className={s.heroLeft}>
           <span className={s.heroIconBox} aria-hidden="true">
             <ImPlatformIcon platform={platform} size={24} />

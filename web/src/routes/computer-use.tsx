@@ -634,7 +634,7 @@ export function ComputerUseRoute() {
   );
 
   const macPermsCardNode = canGrant ? (
-    <section className={dimmedClass} aria-label="系统权限" data-testid="computer-use-mac-perms-card">
+    <section className={dimmedClass} aria-label="系统权限" data-testid="computer-use-mac-perms-card" data-tour="computer-use-permissions">
       <div className={s.cardHead}>
         <div className={s.cardTitleGroup}>
           <h2 className={s.cardTitle}>系统权限</h2>
@@ -717,7 +717,7 @@ export function ComputerUseRoute() {
         <LoadingState variant="page" label="正在读取电脑操控状态…" />
       ) : (
         <div className={s.page} data-testid="computer-use-page">
-          <section className={s.card} aria-label="电脑操控总览">
+          <section className={s.card} aria-label="电脑操控总览" data-tour="computer-use-status">
             <div className={s.row}>
               <div className={s.rowText}>
                 <div className={s.rowLabel}>

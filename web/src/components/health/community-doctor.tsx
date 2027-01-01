@@ -300,7 +300,7 @@ export function CommunityDoctor() {
   const canOpenLocalDir = runtime.platform !== "web" && !runtime.isRemote();
 
   return (
-    <div className={s.root} data-testid="community-doctor">
+    <div className={s.root} data-testid="community-doctor" data-tour="health-doctor-panel">
       <DoctorHero
         model={model}
         activeProfile={doctor.activeProfile}

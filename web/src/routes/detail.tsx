@@ -1318,7 +1318,7 @@ export function DetailRoute() {
           </AssistantIdentityContext.Provider>
           <div ref={composerDockRef} className={s.composerDock} data-part="composer-dock">
             <div className={s.composerBackdrop} data-part="composer-backdrop" aria-hidden="true" />
-            <div className={s.composerArea} data-part="composer-area">
+            <div className={s.composerArea} data-part="composer-area" data-tour="chat-composer">
               <DetailComposerBanners
                 visibleRouteConflict={visibleRouteConflict}
                 activeModel={model ?? authoritativeRoute?.model ?? ""}

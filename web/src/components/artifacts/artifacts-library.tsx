@@ -518,7 +518,7 @@ export function ArtifactsLibrary() {
   const isReindexing = reindexSingleMutation.isPending || reindexAll.isPending;
 
   return (
-    <div className={s.page} data-testid="artifacts-library-page">
+    <div className={s.page} data-testid="artifacts-library-page" data-tour="artifacts-library">
       <TopBar
         title="产物库"
         sub={

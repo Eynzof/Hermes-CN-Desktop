@@ -386,6 +386,7 @@ export function SkillDetail({
                 <button
                   type="button"
                   className={s.btn}
+                  data-tour="skills-lock-control"
                   disabled={lockPending || deleting}
                   aria-busy={lockPending || undefined}
                   onClick={() =>

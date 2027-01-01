@@ -605,7 +605,7 @@ function McpRouteInner({ profile }: { profile: string }) {
             : "还没有 MCP 服务。点上方“添加服务”。"}
         </div>
       ) : (
-        <div className={s.list}>
+        <div className={s.list} data-tour="mcp-server-list">
           {servers.map((server) => (
             <McpServerCard
               key={`${profile}:${server.name}`}
