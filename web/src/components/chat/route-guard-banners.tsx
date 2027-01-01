@@ -1,4 +1,4 @@
-import { CtrlCloseIcon, SysWarnIcon } from "@hermes/icons";
+import { Alert, Button, CloseButton } from "@hermes/shared-ui";
 import type { RouteConflictView } from "@hermes/protocol";
 import { effectiveRouteTargetOf, sameRouteProvider, sameRouteTarget } from "@/lib/session-route";
 import type { ActiveRouteMismatch } from "@/stores/session-route";
@@ -17,26 +17,27 @@ export function RouteConflictBanner({
 }: RouteConflictBannerProps) {
   const providerSuffix = conflict.dropped_provider ? `（${conflict.dropped_provider}）` : "";
   return (
-    <div className={s.banner} role="status" data-testid="route-conflict-banner">
-      <div className={s.textWrap}>
-        <SysWarnIcon size={16} className={s.icon} aria-hidden="true" />
-        <span>
-          原选模型 {conflict.dropped_model}
-          {providerSuffix} 不可自动沿用（{conflict.reason}），当前会话使用 {activeModel}。
-        </span>
-      </div>
-      <div className={s.actions}>
-        <button
-          type="button"
-          className={s.dismissBtn}
+    <Alert
+      tone="warning"
+      size="sm"
+      layout="inline"
+      role="status"
+      className={s.banner}
+      data-testid="route-conflict-banner"
+      actions={
+        <CloseButton
+          size="sm"
           onClick={onDismiss}
           aria-label="关闭模型冲突提示"
           title="关闭"
-        >
-          <CtrlCloseIcon size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+        />
+      }
+    >
+      <span>
+        原选模型 {conflict.dropped_model}
+        {providerSuffix} 不可自动沿用（{conflict.reason}），当前会话使用 {activeModel}。
+      </span>
+    </Alert>
   );
 }
 
@@ -103,51 +104,56 @@ export function RouteMismatchBanner({
   const targetDescriptor = target?.isPending ? `待生效模型 ${actualLabel}` : actualLabel;
 
   return (
-    <div className={s.banner} role="alert" data-testid="route-mismatch-banner">
-      <div className={s.textWrap}>
-        <SysWarnIcon size={16} className={s.icon} aria-hidden="true" />
-        <span>
-          当前会话实际模型已变为 {targetDescriptor}
-          {expectedLabel ? `（界面原显示 ${expectedLabel}）` : ""}，消息未发送。
-          {awaitingConfirm ? " 待切换模型尚需确认，请先完成确认后再发送。" : ""}
-          {!canReplay ? " 无法自动定位原请求内容，请确认输入框后手动重发。" : ""}
-          {error ? ` ${error}` : ""}
-        </span>
-      </div>
-      <div className={s.actions}>
-        {canSwitchBack ? (
-          <button
-            type="button"
-            className={s.primaryBtn}
+    <Alert
+      tone="warning"
+      size="sm"
+      layout="inline"
+      role="alert"
+      className={s.banner}
+      data-testid="route-mismatch-banner"
+      actions={
+        <div className={s.actions}>
+          {canSwitchBack ? (
+            <Button
+              variant="solid"
+              tone="accent"
+              size="sm"
+              loading={busy}
+              data-testid="route-mismatch-switch-btn"
+              onClick={onSwitchAndSend}
+            >
+              {busy ? "切换中…" : `切换为 ${expectedLabel} 并发送`}
+            </Button>
+          ) : null}
+          {canReplay ? (
+            <Button
+              variant={canSwitchBack ? "outline" : "solid"}
+              tone={canSwitchBack ? "neutral" : "accent"}
+              size="sm"
+              disabled={busy || awaitingConfirm}
+              data-testid="route-mismatch-actual-btn"
+              onClick={onUseActualAndSend}
+            >
+              {`改用 ${actualLabel} 发送`}
+            </Button>
+          ) : null}
+          <CloseButton
+            size="sm"
             disabled={busy}
-            data-testid="route-mismatch-switch-btn"
-            onClick={onSwitchAndSend}
-          >
-            {busy ? "切换中…" : `切换为 ${expectedLabel} 并发送`}
-          </button>
-        ) : null}
-        {canReplay ? (
-          <button
-            type="button"
-            className={canSwitchBack ? s.secondaryBtn : s.primaryBtn}
-            disabled={busy || awaitingConfirm}
-            data-testid="route-mismatch-actual-btn"
-            onClick={onUseActualAndSend}
-          >
-            改用 {actualLabel} 发送
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className={s.dismissBtn}
-          disabled={busy}
-          onClick={onDismiss}
-          aria-label="关闭模型不一致提示"
-          title="关闭"
-        >
-          <CtrlCloseIcon size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+            onClick={onDismiss}
+            aria-label="关闭模型不一致提示"
+            title="关闭"
+          />
+        </div>
+      }
+    >
+      <span>
+        当前会话实际模型已变为 {targetDescriptor}
+        {expectedLabel ? `（界面原显示 ${expectedLabel}）` : ""}，消息未发送。
+        {awaitingConfirm ? " 待切换模型尚需确认，请先完成确认后再发送。" : ""}
+        {!canReplay ? " 无法自动定位原请求内容，请确认输入框后手动重发。" : ""}
+        {error ? ` ${error}` : ""}
+      </span>
+    </Alert>
   );
 }

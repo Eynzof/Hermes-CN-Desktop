@@ -71,59 +71,61 @@ export function DemoModeBanner() {
       </div>
 
       <div className={s.actions}>
-        <button
-          type="button"
-          className={s.btn}
+        <Button
+          variant="outline"
+          size="sm"
+          active={snapshot.tourOpen}
+          leadingIcon={<NavGuideIcon size={12} aria-hidden="true" />}
           data-testid="demo-banner-tour-btn"
           onClick={() => setDemoTourOpen(!snapshot.tourOpen)}
         >
-          <NavGuideIcon size={12} aria-hidden="true" />
           {snapshot.tourOpen ? "收起导览" : "导览"}
-        </button>
+        </Button>
 
-        <button
-          type="button"
-          className={s.btn}
+        <Button
+          variant="outline"
+          size="sm"
+          leadingIcon={<ImRefreshIcon size={12} aria-hidden="true" />}
           data-testid="demo-banner-reset-btn"
           onClick={handleReset}
         >
-          <ImRefreshIcon size={12} aria-hidden="true" />
           重置演示
-        </button>
+        </Button>
 
         {showConfigureCta ? (
-          <button
-            type="button"
-            className={s.btn}
+          <Button
+            variant="outline"
+            size="sm"
             data-testid="demo-banner-configure-btn"
             onClick={handleConfigureModel}
           >
             去配置模型
-          </button>
+          </Button>
         ) : null}
 
-        <button
-          type="button"
-          className={`${s.btn} ${s.btnPrimary}`}
+        <Button
+          variant="solid"
+          tone="accent"
+          size="sm"
           data-testid="demo-banner-exit-btn"
           onClick={handleExit}
         >
           退出演示
-        </button>
+        </Button>
       </div>
 
       {snapshot.notice ? (
         <div className={s.noticeRow} role="status" data-testid="demo-mode-notice">
           <span className={s.noticeText}>{snapshot.notice.message}</span>
-          <button
-            type="button"
-            className={s.noticeDismiss}
+          <Button
+            variant="outline"
+            size="xs"
+            leadingIcon={<CtrlCloseIcon size={12} aria-hidden="true" />}
             onClick={clearDemoNotice}
             aria-label="关闭提示"
           >
-            <CtrlCloseIcon size={12} aria-hidden="true" />
             知道了
-          </button>
+          </Button>
         </div>
       ) : null}
     </div>

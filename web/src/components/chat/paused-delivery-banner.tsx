@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Alert, Button } from "@hermes/shared-ui";
 import type { OutboxNotice } from "@hermes/gateway-client";
 import s from "./route-guard-banners.module.css";
 
@@ -13,15 +14,31 @@ export function PausedDeliveryBanner({ notice, onDismiss }: { notice: OutboxNoti
         ? "原会话已保留为分支，后续操作未完成。请先核对会话记录。"
         : "无法确认上次操作的结果，请先核对会话记录。";
   return (
-    <div className={s.banner} role="alert">
-      <span className={s.textWrap}>{message}{failed && " 清除失败，请重试。"}</span>
-      <button type="button" className={s.secondaryBtn} disabled={busy} onClick={async () => {
-        setBusy(true);
-        setFailed(false);
-        try { await onDismiss(); }
-        catch { setFailed(true); }
-        finally { setBusy(false); }
-      }}>已核对，清除本地记录</button>
-    </div>
+    <Alert
+      tone="warning"
+      size="sm"
+      layout="inline"
+      role="alert"
+      className={s.banner}
+      data-testid="paused-delivery-banner"
+      actions={
+        <Button
+          variant="outline"
+          size="sm"
+          loading={busy}
+          onClick={async () => {
+            setBusy(true);
+            setFailed(false);
+            try { await onDismiss(); }
+            catch { setFailed(true); }
+            finally { setBusy(false); }
+          }}
+        >
+          已核对，清除本地记录
+        </Button>
+      }
+    >
+      <span>{message}{failed && " 清除失败，请重试。"}</span>
+    </Alert>
   );
 }

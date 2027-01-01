@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
-import { CtrlCloseIcon, NavExternalIcon, SysShieldAlertIcon } from "@hermes/icons";
+import { NavExternalIcon, SysShieldAlertIcon } from "@hermes/icons";
+import { Button, CloseButton } from "@hermes/shared-ui";
 import type { OfficialAnnouncement } from "@/lib/announcements-feed";
 import { openExternalUrl } from "@/lib/external-links";
 import { redactNotificationCopy, useNotificationControls } from "@/lib/notification-dnd";
@@ -59,21 +60,23 @@ export function CriticalAnnouncementBanner({
       </div>
 
       <div className={s.actions}>
-        <button type="button" className={s.ctaBtn} onClick={handleAction}>
-          <span>{action.label}</span>
-          {action.type === "external" && <NavExternalIcon size={12} aria-hidden="true" />}
-        </button>
+        <Button
+          variant="outline"
+          tone="danger"
+          size="sm"
+          trailingIcon={action.type === "external" ? <NavExternalIcon size={12} aria-hidden="true" /> : undefined}
+          onClick={handleAction}
+        >
+          {action.label}
+        </Button>
 
-        <button
-          type="button"
-          className={s.dismissBtn}
+        <CloseButton
+          size="sm"
           data-testid="critical-banner-dismiss"
           onClick={onDismiss}
           aria-label="暂不提示此紧急通知"
           title="暂不提示"
-        >
-          <CtrlCloseIcon size={12} aria-hidden="true" />
-        </button>
+        />
       </div>
     </div>
   );
