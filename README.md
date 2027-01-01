@@ -45,51 +45,55 @@ Hermes Agent CN Desktop 由 Hermes Agent 中文社区维护。你可以访问 [H
 
 ### 界面截图
 
-下面的截图采集自 `v1.0.6` 正式版（新版白底透视金字塔标志与彩色小团子默认头像），覆盖工作台、多 Agent 群聊、原生看板、Bot 模式智能体名册、归档主题、对话与 LaTeX/Markdown 渲染、任务控制台、飞书接入、`/analytics` 用量统计、健康状态、Skills、Memory、模型服务商配置、运行时诊断和日志等页面。
+下面的截图采集自 `v1.1.1` 正式版（内置 `runtime-v1.0.3-cn.19` 与 `WanderMemory v0.2.1`），覆盖全新三区左侧栏浅深双主题工作台、个人记忆星图（WanderMemory）、对话与右侧统一预览器、轻量改动 Git Diff、内置命令行、产物库画廊、电脑操控、Telegram / 飞书消息接入、多 Agent 群聊、原生看板、智能体名册、能力总览、强绑定软件更新、LaTeX/Markdown 渲染、用量统计、系统健康与后台服务等页面。
 
 | 工作台（深色主题） | 工作台（浅色主题） |
 | --- | --- |
 | <img src="./docs/assets/demo/screenshots/workbench-dark.png" alt="Hermes Agent 中文社区桌面版深色主题工作台" width="100%"> | <img src="./docs/assets/demo/screenshots/workbench-light.png" alt="Hermes Agent 中文社区桌面版浅色主题工作台" width="100%"> |
 
+| 个人记忆星图（WanderMemory） | 对话与右侧统一预览器 |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/wander-memory.png" alt="个人记忆星图 WanderMemory 互动观测台" width="100%"> | <img src="./docs/assets/demo/screenshots/chat-response.png" alt="对话工作流与右侧统一预览器" width="100%"> |
+
+| 轻量改动（Git Diff）与安全交付 | 内置命令行终端 |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/git-changes.png" alt="轻量改动 Git Diff 审阅与安全交付面板" width="100%"> | <img src="./docs/assets/demo/screenshots/console.png" alt="内置命令行终端与快捷命令栏" width="100%"> |
+
+| 产物库画廊 | 电脑操控（Computer Use） |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/artifacts.png" alt="产物库跨档案缩略图画廊" width="100%"> | <img src="./docs/assets/demo/screenshots/computer-use.png" alt="电脑操控驱动与权限配置页面" width="100%"> |
+
 | 多 Agent 群聊协作 | 原生看板任务流转 |
 | --- | --- |
 | <img src="./docs/assets/demo/screenshots/group-chat.png" alt="多 Agent 群聊协作页面" width="100%"> | <img src="./docs/assets/demo/screenshots/kanban.png" alt="原生看板任务流转页面" width="100%"> |
 
-| Bot 模式与多智能体名册 | 软件更新 |
+| Bot 模式与多智能体名册 | 软件更新（桌面与内核强绑定） |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/bots.png" alt="Bot 模式与多智能体名册页面" width="100%"> | <img src="./docs/assets/demo/screenshots/software-updates.png" alt="软件更新页面" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/bots.png" alt="Bot 模式与多智能体名册页面" width="100%"> | <img src="./docs/assets/demo/screenshots/software-updates.png" alt="桌面与内核强绑定软件更新页面" width="100%"> |
 
-| 归档工作台（深色主题） | 归档工作台（浅色主题） |
+| 飞书平台接入 | Telegram 平台接入 |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/dark-archive.png" alt="深色主题归档工作台" width="100%"> | <img src="./docs/assets/demo/screenshots/light-archive.png" alt="浅色主题归档工作台" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/feishu.png" alt="飞书平台接入配置" width="100%"> | <img src="./docs/assets/demo/screenshots/telegram.png" alt="Telegram 平台接入配置" width="100%"> |
 
-| 聊天回复工作流 | 对话历史 |
+| LaTeX 与 Markdown 渲染 | 对话历史 |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/chat-response.png" alt="聊天回复工作流" width="100%"> | <img src="./docs/assets/demo/screenshots/chat-history.png" alt="对话历史页面" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/latex.png" alt="LaTeX 与 Markdown 渲染效果" width="100%"> | <img src="./docs/assets/demo/screenshots/chat-history.png" alt="对话历史页面" width="100%"> |
 
-| LaTeX 与 Markdown 渲染 | 任务控制台输出 |
+| 能力总览 | 模型服务商配置 |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/latex.png" alt="LaTeX 与 Markdown 渲染效果" width="100%"> | <img src="./docs/assets/demo/screenshots/console.png" alt="任务控制台输出页面" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/config.png" alt="能力总览页面" width="100%"> | <img src="./docs/assets/demo/screenshots/model-provider-setup.png" alt="模型服务商配置页面" width="100%"> |
 
-| 飞书平台接入 | 用量统计与图表 |
+| 记忆管理 | 内置 Skills |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/feishu.png" alt="飞书平台接入配置" width="100%"> | <img src="./docs/assets/demo/screenshots/stats.png" alt="用量统计与图表页面" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/memory-panel.png" alt="记忆管理页面" width="100%"> | <img src="./docs/assets/demo/screenshots/skills-library.png" alt="内置 Skills 管理页面" width="100%"> |
 
-| 系统健康状态 | 内置 Skills |
+| 用量统计与图表 | 系统健康检查 |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/health.png" alt="系统健康状态面板" width="100%"> | <img src="./docs/assets/demo/screenshots/skills-library.png" alt="内置 Skills 管理页面" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/stats.png" alt="用量统计与图表页面" width="100%"> | <img src="./docs/assets/demo/screenshots/health.png" alt="系统健康检查面板" width="100%"> |
 
-| 记忆管理 | 模型服务商配置 |
+| 后台服务与常驻网关 | 运行日志 |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/memory-panel.png" alt="记忆管理页面" width="100%"> | <img src="./docs/assets/demo/screenshots/model-provider-setup.png" alt="模型服务商配置页面" width="100%"> |
-
-| 配置总览 | 运行时诊断 |
-| --- | --- |
-| <img src="./docs/assets/demo/screenshots/config.png" alt="配置总览页面" width="100%"> | <img src="./docs/assets/demo/screenshots/runtime.png" alt="运行时诊断页面" width="100%"> |
-
-| 日志查看 | 项目 Review 工作流 |
-| --- | --- |
-| <img src="./docs/assets/demo/screenshots/log.png" alt="日志查看页面" width="100%"> | <img src="./docs/assets/demo/screenshots/project-review.png" alt="项目 Review 聊天工作流" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/runtime.png" alt="后台服务与常驻网关页面" width="100%"> | <img src="./docs/assets/demo/screenshots/log.png" alt="运行日志查看页面" width="100%"> |
 
 ## 项目定位
 
