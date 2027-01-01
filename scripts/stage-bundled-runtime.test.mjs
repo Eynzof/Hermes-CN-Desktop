@@ -28,8 +28,9 @@ test("staging a signed local runtime and selecting the release download URLs", a
   writeFileSync(zip, bytes);
   writeFileSync(json, JSON.stringify(manifest));
   const env = { HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT: publicKey.export({ format: "pem", type: "spki" }) };
-  const local = (...args) => spawnSync(process.execPath, [script, "--out", out, "--local-manifest", json,
-    "--local-artifact", zip, ...args], { env, encoding: "utf8" });
+  const stage = (overrides, ...args) => spawnSync(process.execPath, [script, "--out", out, "--local-manifest", json,
+    "--local-artifact", zip, ...args], { env: { ...env, ...overrides }, encoding: "utf8" });
+  const local = (...args) => stage({}, ...args);
 
   await t.test("uses the original default release URLs", () => {
     const urls = join(dir, "urls");
@@ -53,6 +54,50 @@ test("staging a signed local runtime and selecting the release download URLs", a
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(readFileSync(join(out, "stable-win32-x64.json")), readFileSync(json));
     assert.deepEqual(readFileSync(join(out, "hermes-agent-cn-runtime-win32-x64.zip")), bytes);
+  });
+  await t.test("accepts rotated keys and isolates single-key PEM and file overrides", (t) => {
+    t.after(() => writeFileSync(json, JSON.stringify(manifest)));
+    const primary = env.HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT;
+    const legacy = generateKeyPairSync("ed25519");
+    const legacyPem = legacy.publicKey.export({ format: "pem", type: "spki" });
+    const both = primary + legacyPem;
+    const payload = { ...manifest };
+    delete payload.signature;
+    function signWith(key) {
+      const signature = sign(null, Buffer.from(Object.values(payload).join("\n")), key).toString("base64");
+      writeFileSync(json, JSON.stringify({ ...payload, signature }));
+    }
+    const rotated = { HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT: both };
+    assert.equal(stage(rotated).status, 0);
+    signWith(legacy.privateKey);
+    assert.equal(stage(rotated).status, 0);
+    assert.equal(stage({ HERMES_DESKTOP_RUNTIME_LEGACY_PUBLIC_KEY_PEM: legacyPem }).status, 0);
+    assert.match(local().stderr, /invalid local runtime signature/);
+    const path = join(dir, "keys.pem");
+    const fromFile = { ...rotated, HERMES_RUNTIME_UPDATE_PUBLIC_KEY_FILE: path };
+    writeFileSync(path, both);
+    assert.equal(stage(fromFile).status, 0);
+    assert.match(stage({ ...fromFile, HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM: primary }).stderr, /invalid local runtime signature/);
+    writeFileSync(path, primary);
+    assert.match(stage(fromFile).stderr, /invalid local runtime signature/);
+    assert.equal(stage({ ...fromFile, HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM: both.replaceAll("\n", "\\n") }).status, 0);
+    signWith(generateKeyPairSync("ed25519").privateKey);
+    assert.match(stage(rotated).stderr, /invalid local runtime signature/);
+    writeFileSync(json, JSON.stringify({ ...manifest, sourceCommit: "b".repeat(40) }));
+    assert.match(stage(rotated).stderr, /invalid local runtime signature/);
+  });
+  await t.test("rejects non-Ed25519 and malformed blocks even after a matching key", () => {
+    const other = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const primary = env.HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT;
+    const mixed = primary + other.publicKey.export({ format: "pem", type: "spki" });
+    assert.match(stage({ HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM: mixed }).stderr, /expected Ed25519/);
+    for (const bad of ["", primary + "junk", primary + "-----BEGIN PUBLIC KEY-----"]) {
+      assert.match(stage({ HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM: bad }).stderr, /invalid local runtime public key/);
+    }
+  });
+  await t.test("binds a valid signature to the requested repo and tag", () => {
+    assert.match(local("--repo", "other/repo").stderr, /repository or tag/);
+    assert.match(local("--tag", "runtime-v0.21.0-cn.20").stderr, /repository or tag/);
   });
   await t.test("rejects a tampered artifact", () => {
     writeFileSync(zip, "changed");

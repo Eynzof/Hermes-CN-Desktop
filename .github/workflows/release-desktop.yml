@@ -274,7 +274,7 @@ jobs:
         with:
           workspaces: ". -> target"
           prefix-key: "desktop-release-v2-${{ matrix.target }}"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
       - run: pnpm install --frozen-lockfile
 
       - name: Resolve pinned runtime manifest

@@ -1,4 +1,6 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { buffer } from "node:stream/consumers";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,7 +57,10 @@ test("syncReleaseToCnb creates release, uploads new assets without sending auth 
       if (method === "PUT" && target === "https://storage.cnb.cool/presigned-put-target") {
         assert.equal(init.headers.Authorization, undefined);
         assert.equal(init.headers.authorization, undefined);
-        uploadedLengths.set("Hermes_1.0.7_aarch64.dmg", init.body.length);
+        assert.equal(init.duplex, "half");
+        const bytes = await buffer(init.body);
+        assert.deepEqual(bytes, bytesA);
+        uploadedLengths.set("Hermes_1.0.7_aarch64.dmg", bytes.length);
         return new Response(null, { status: 200 });
       }
       // 5. POST confirmation with Bearer token and ttl query param
@@ -87,9 +92,57 @@ test("syncReleaseToCnb creates release, uploads new assets without sending auth 
     assert.equal(summary.uploaded.length, 1);
     assert.equal(summary.uploaded[0].assetName, "Hermes_1.0.7_aarch64.dmg");
     assert.equal(summary.uploaded[0].size, bytesA.length);
+    assert.equal(summary.uploaded[0].sha256, createHash("sha256").update(bytesA).digest("hex"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("CNB transfers at most four assets, verifies each HEAD and drains active uploads on failure", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "hermes-cnb-concurrency-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const names = Array.from({ length: 9 }, (_, index) => `file-${index}.zip`);
+  for (const name of names) writeFileSync(path.join(dir, name), name);
+  const opts = parseArgs(["--cnb-repo", "example/desktop", "--tag", "v1.0.7", "--assets-dir", dir]);
+  let active = 0;
+  let peak = 0;
+  let fail = false;
+  const started = [];
+  const checked = [];
+  const fetchImpl = async (url, init) => {
+    if (init.method === "GET") return Response.json({ id: "rel", assets: [{ name: names[8] }] });
+    if (url.endsWith("/asset-upload-url")) {
+      const { asset_name: name } = JSON.parse(init.body);
+      started.push(name);
+      peak = Math.max(peak, ++active);
+      return Response.json({ upload_url: `https://storage.example/${name}`, verify_url: `https://api.example/${name}` });
+    }
+    const name = path.basename(url);
+    if (init.method === "PUT") {
+      if (fail && name === names[0]) {
+        active--;
+        return new Response("failed", { status: 500 });
+      }
+      assert.equal((await buffer(init.body)).toString(), name);
+      if (name === names[0]) await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (init.method === "HEAD") {
+      checked.push(name);
+      active--;
+      return new Response(null, { headers: { "Content-Length": String(name.length) } });
+    }
+    return new Response(null);
+  };
+  const summary = await syncReleaseToCnb(opts, "test", { fetchImpl });
+  assert.equal(peak, 4);
+  assert.deepEqual(summary.uploaded.map(({ assetName }) => assetName), names.slice(0, 8));
+  assert.deepEqual(summary.skipped, names.slice(8));
+  assert.deepEqual(checked.sort(), names.slice(0, 8));
+  fail = true;
+  started.length = 0;
+  await assert.rejects(syncReleaseToCnb(opts, "test", { fetchImpl }), /asset PUT failed/);
+  assert.equal(active, 0);
+  assert.deepEqual(started, names.slice(0, 4));
 });
 
 test("validateOptions rejects missing token, invalid repo slugs, out-of-range ttl, and invalid tags", () => {

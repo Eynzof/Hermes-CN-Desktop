@@ -1400,21 +1400,25 @@ pub(crate) fn configured_manifest_url() -> Option<String> {
 /// A user-selected download source must never select its own signing key.
 /// Only process environment overrides and the build identity are trusted.
 pub(crate) fn configured_public_key() -> Option<String> {
-    // 1. PEM via runtime env (highest precedence)
-    if let Ok(direct) = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM") {
-        let pem = direct.trim().replace("\\n", "\n");
-        if !pem.is_empty() {
-            return Some(pem);
+    // Each override replaces the entire trust set. Missing files and invalid
+    // overrides must never silently restore the built-in keys.
+    let pem = if let Some(direct) = std::env::var_os("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM") {
+        direct.into_string().ok()?
+    } else if let Some(path) = std::env::var_os("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_FILE") {
+        let path = Path::new(&path);
+        if !path.is_file() {
+            return None;
         }
-    }
-    // 2. PEM from a file path via runtime env
-    if let Ok(file) = std::env::var("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_FILE") {
-        if Path::new(&file).is_file() {
-            return fs::read_to_string(&file).ok();
-        }
-    }
-    let key = crate::identity::APP_IDENTITY.runtime_public_key_pem;
-    (!key.is_empty()).then(|| key.replace("\\n", "\n"))
+        fs::read_to_string(path).ok()?
+    } else {
+        let app = crate::identity::APP_IDENTITY;
+        format!(
+            "{}\n{}",
+            app.runtime_public_key_pem, app.runtime_legacy_public_key_pem
+        )
+    };
+    let pem = pem.replace("\\n", "\n");
+    (!pem.trim().is_empty()).then(|| pem.trim().to_owned())
 }
 
 /// Startup only needs the install decision. Full diagnostics also calculate
@@ -2406,20 +2410,35 @@ fn verify_signature(manifest: &RuntimeUpdateManifest) -> Result<(), String> {
     verify_signature_with_key(manifest, &public_key_pem)
 }
 
-/// Verify an Ed25519 signature over an arbitrary payload with a PEM-encoded
-/// public key. Shared by the kernel manifest (12-field payload) and the UI
-/// manifest (10-field payload) so both tracks trust the same baked key.
+/// UI and remote configuration have their own single-key trust domains.
 pub(crate) fn verify_payload_signature(
     payload: &[u8],
     signature_b64: &str,
     public_key_pem: &str,
 ) -> Result<(), String> {
+    verify_payload_with_keys(payload, signature_b64, std::iter::once(public_key_pem))
+}
+
+fn verify_payload_with_keys<'a>(
+    payload: &[u8],
+    signature_b64: &str,
+    pems: impl Iterator<Item = &'a str>,
+) -> Result<(), String> {
     use base64::Engine;
     use ed25519_dalek::pkcs8::DecodePublicKey;
     use ed25519_dalek::{Signature, VerifyingKey};
 
-    let key = VerifyingKey::from_public_key_pem(public_key_pem.trim())
-        .map_err(|e| logged_error("更新签名公钥格式无效", e))?;
+    // Parse the entire set first so malformed trailing blocks cannot be ignored.
+    let keys = pems
+        .map(|pem| {
+            let pem = pem.trim();
+            if !pem.starts_with("-----BEGIN PUBLIC KEY-----") {
+                return Err("更新签名公钥格式无效".to_string());
+            }
+            VerifyingKey::from_public_key_pem(pem)
+                .map_err(|e| logged_error("更新签名公钥格式无效", e))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(signature_b64)
@@ -2428,16 +2447,27 @@ pub(crate) fn verify_payload_signature(
     let signature =
         Signature::from_slice(&sig_bytes).map_err(|e| logged_error("更新签名格式无效", e))?;
 
-    key.verify_strict(payload, &signature)
-        .map_err(|_| "更新包签名校验失败".to_string())
+    if keys
+        .iter()
+        .any(|key| key.verify_strict(payload, &signature).is_ok())
+    {
+        Ok(())
+    } else {
+        Err("更新包签名校验失败".to_string())
+    }
 }
 
 fn verify_signature_with_key(
     manifest: &RuntimeUpdateManifest,
     public_key_pem: &str,
 ) -> Result<(), String> {
-    let payload = signature_payload(manifest);
-    verify_payload_signature(&payload, &manifest.signature, public_key_pem)
+    verify_payload_with_keys(
+        &signature_payload(manifest),
+        &manifest.signature,
+        public_key_pem
+            .trim()
+            .split_inclusive("-----END PUBLIC KEY-----"),
+    )
 }
 
 pub(crate) fn safe_version_segment(version: &str) -> Result<String, String> {
@@ -3339,9 +3369,15 @@ async fn validate_rollback_record(
     {
         return Err("回退目标不在内核安装目录内".into());
     }
-    if let Some(manifest) =
-        read_json_file::<RuntimeUpdateManifest>(&Path::new(&record.path).join(MANIFEST_FILE))
+    // Old local installs may lack a manifest. An unreadable or malformed
+    // manifest must not be treated as a manifest-free installation.
+    let manifest_path = Path::new(&record.path).join(MANIFEST_FILE);
+    if manifest_path
+        .try_exists()
+        .map_err(|e| logged_error("无法读取回退版本的内核清单", e))?
     {
+        let manifest = read_json_file::<RuntimeUpdateManifest>(&manifest_path)
+            .ok_or("无法解析回退版本的内核清单")?;
         validate_manifest_for_current_platform(&manifest)?;
         validate_manifest_for_desktop_compatibility(&manifest)?;
         verify_signature(&manifest)?;
@@ -4169,6 +4205,17 @@ mod tests {
             .to_public_key_pem(ed25519_dalek::pkcs8::spki::der::pem::LineEnding::LF)
             .unwrap();
         (signing_key, pem)
+    }
+
+    fn ephemeral_keypair() -> (SigningKey, String) {
+        let mut seed = [0; 32];
+        getrandom::fill(&mut seed).unwrap();
+        let key = SigningKey::from_bytes(&seed);
+        let pem = key
+            .verifying_key()
+            .to_public_key_pem(Default::default())
+            .unwrap();
+        (key, pem)
     }
 
     /// The last 0.9 shell, for the rule a 0.9.x Desktop still ships with.
@@ -7222,11 +7269,62 @@ esac
         sign_manifest(&key, &mut manifest);
         verify_signature_with_key(&manifest, &pem).unwrap();
         assert!(verify_signature(&manifest).is_err());
-        let baked = crate::identity::APP_IDENTITY.runtime_public_key_pem;
-        assert_eq!(
-            configured_public_key(),
-            (!baked.is_empty()).then(|| baked.replace("\\n", "\n"))
-        );
+        let app = crate::identity::APP_IDENTITY;
+        let expected = [
+            app.runtime_public_key_pem,
+            app.runtime_legacy_public_key_pem,
+        ]
+        .map(|key| key.trim().replace("\\n", "\n"))
+        .into_iter()
+        .filter(|key| !key.is_empty())
+        .collect::<Vec<_>>();
+        let configured = configured_public_key().unwrap_or_default();
+        let actual = configured
+            .split_inclusive("-----END PUBLIC KEY-----")
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn runtime_key_rotation_accepts_both_signers_and_isolates_overrides() {
+        let (v2, primary) = ephemeral_keypair();
+        let (v1, legacy) = ephemeral_keypair();
+        let (unknown, _) = ephemeral_keypair();
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("keys.pem");
+        let _direct = UpdateTestEnv::unset("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM");
+        let _file = UpdateTestEnv::set("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_FILE", &path);
+        assert!(configured_public_key().is_none());
+        let both = format!("{primary}{legacy}");
+        fs::write(&path, &both).unwrap();
+        let mut manifest = fixture_manifest();
+        for key in [&v2, &v1] {
+            sign_manifest(key, &mut manifest);
+            verify_signature(&manifest).unwrap();
+            let mut tampered = manifest.clone();
+            tampered.source_commit.push('0');
+            assert!(verify_signature(&tampered).is_err());
+        }
+        sign_manifest(&unknown, &mut manifest);
+        assert!(verify_signature(&manifest).is_err());
+        sign_manifest(&v1, &mut manifest);
+        {
+            let _pem = UpdateTestEnv::set(
+                "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM",
+                both.replace('\n', "\\n"),
+            );
+            verify_signature(&manifest).unwrap();
+        }
+        fs::write(&path, &primary).unwrap();
+        assert!(verify_signature(&manifest).is_err());
+        fs::write(&path, &both).unwrap();
+        for value in [primary.as_str(), "", "invalid"] {
+            let _pem = UpdateTestEnv::set("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", value);
+            assert!(verify_signature(&manifest).is_err());
+        }
+        assert!(verify_signature_with_key(&manifest, &format!("{both}junk")).is_err());
     }
 
     #[test]
@@ -7328,6 +7426,48 @@ esac
         };
         write_json_file(&root.join(CURRENT_FILE), &record).unwrap();
         record
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn rollback_reverifies_legacy_manifest_with_the_current_runtime_keys() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(RUNTIME_ROOT_ENV, root.path());
+        let (_, primary) = ephemeral_keypair();
+        let (v1, legacy) = ephemeral_keypair();
+        let _keys = UpdateTestEnv::set(
+            "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM",
+            format!("{primary}{legacy}"),
+        );
+        let previous = seed_test_version_on_disk(root.path(), "1.0.3-cn.16", None);
+        fs::write(&previous.executable_path, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&previous.executable_path, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut manifest = fixture_manifest();
+        manifest.platform = current_platform().into();
+        manifest.arch = current_arch().into();
+        manifest.runtime_version = previous.runtime_version.clone();
+        manifest.runtime_revision = previous.runtime_revision;
+        manifest.kernel_version = previous.kernel_version.clone();
+        sign_manifest(&v1, &mut manifest);
+        let path = Path::new(&previous.path).join(MANIFEST_FILE);
+        write_json_file(&path, &manifest).unwrap();
+        seed_test_version_on_disk(root.path(), "1.0.3-cn.17", Some(&previous.runtime_version));
+        assert_eq!(
+            stage_rollback().await.unwrap().runtime_version,
+            previous.runtime_version
+        );
+        {
+            let _only_v2 = UpdateTestEnv::set("HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM", primary);
+            assert!(stage_rollback().await.unwrap_err().contains("签名校验失败"));
+        }
+        manifest.sha256.push('0');
+        write_json_file(&path, &manifest).unwrap();
+        assert!(stage_rollback().await.unwrap_err().contains("签名校验失败"));
+        fs::write(&path, "{").unwrap();
+        assert!(stage_rollback().await.unwrap_err().contains("无法解析"));
     }
 
     #[cfg(unix)]

@@ -26,12 +26,12 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { mapReleaseAssets } from "./release-concurrency.mjs";
 
 const SAFE_CNB_REPO = /^[0-9A-Za-z][0-9A-Za-z._-]*(?:\/[0-9A-Za-z][0-9A-Za-z._-]*)+$/;
 const SAFE_TAG = /^(?:runtime-|ui-)?v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -209,14 +209,22 @@ export async function uploadAssetToCnb(opts, token, releaseId, filePath, fetchIm
   assert(uploadUrl && verifyUrl, `CNB asset-upload-url response missing upload_url/verify_url for ${assetName}`);
 
   // Step 3: PUT raw binary directly to object storage (NO Authorization header).
-  const bytes = readFileSync(filePath);
+  // Hash the exact bytes sent without buffering four full installers in memory.
+  const hash = createHash("sha256");
+  async function* bytes() {
+    for await (const chunk of createReadStream(filePath)) {
+      hash.update(chunk);
+      yield chunk;
+    }
+  }
   const putResp = await fetchImpl(uploadUrl, {
     method: "PUT",
     headers: {
       "Content-Type": "application/octet-stream",
       "Content-Length": String(size),
     },
-    body: bytes,
+    body: bytes(),
+    duplex: "half",
   });
   if (!putResp.ok) {
     const errText = await putResp.text();
@@ -252,7 +260,7 @@ export async function uploadAssetToCnb(opts, token, releaseId, filePath, fetchIm
     );
   }
 
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const sha256 = hash.digest("hex");
   return { assetName, size, sha256, publicUrl };
 }
 
@@ -311,16 +319,10 @@ export async function syncReleaseToCnb(
     assert(release?.id, `CNB release response missing id for ${resolved.tag}`);
     const existingNames = new Set((release.assets || []).map((a) => a.name));
 
-    const uploaded = [];
-    const skipped = [];
-    for (const name of entries) {
-      if (!resolved.overwrite && existingNames.has(name)) {
-        skipped.push(name);
-        continue;
-      }
-      const res = await uploadAssetToCnb(resolved, token, String(release.id), path.join(dir, name), fetchImpl);
-      uploaded.push(res);
-    }
+    const skipped = entries.filter((name) => !resolved.overwrite && existingNames.has(name));
+    const pending = entries.filter((name) => resolved.overwrite || !existingNames.has(name));
+    const uploaded = await mapReleaseAssets(pending, (name) =>
+      uploadAssetToCnb(resolved, token, String(release.id), path.join(dir, name), fetchImpl));
 
     return {
       cnbRepo: resolved.cnbRepo,

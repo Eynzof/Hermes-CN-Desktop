@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { mapReleaseAssets } from "./release-concurrency.mjs";
 
 const CHANNELS = ["stable", "canary", "beta", "prototype"];
 const MAX_UPDATER_BYTES = 480 * 1024 * 1024;
@@ -149,22 +150,26 @@ export async function fetchHash(url, expected, { mirror = false, fetchImpl = fet
   assert.equal(hash.digest("hex"), expected, `${url} 下载 SHA256 不一致`);
 }
 
-async function verifyDownloads(root, env) {
+export async function verifyDownloads(root, env, fetchImpl = fetch) {
   const record = await verifyCandidate(root, env);
   const files = parseChecksums(readFileSync(path.join(root, "checksums.txt"), "utf8"));
   const mirror = record.releasePolicy.mirrorOrigin;
-  for (const [name, hash] of files) {
-    const suffix = `${encodeURIComponent(record.githubReleaseTag)}/${encodeURIComponent(name)}`;
-    await fetchHash(`https://github.com/${env.GITHUB_REPOSITORY}/releases/download/${suffix}`, hash);
-    await fetchHash(`${mirror}/${suffix}`, hash, { mirror: true });
-  }
-  for (const asset of record.assets) {
-    const url = `${mirror}/${encodeURIComponent(record.githubReleaseTag)}/${encodeURIComponent(asset.fileName)}`;
-    const response = await fetch(url, { headers: { Range: "bytes=0-1023" }, signal: AbortSignal.timeout(60000) });
-    assert.equal(response.status, 206, "镜像必须支持 Range 206");
+  const tag = encodeURIComponent(record.githubReleaseTag);
+  const github = `https://github.com/${env.GITHUB_REPOSITORY}/releases/download`;
+  const origins = [github, mirror];
+  const downloads = [...files].flatMap(([name, hash]) => origins.map((origin) => ({
+    url: `${origin}/${tag}/${encodeURIComponent(name)}`, hash, mirror: origin === mirror,
+  })));
+  await mapReleaseAssets(downloads, ({ url, hash, mirror }) => fetchHash(url, hash, { mirror, fetchImpl }));
+
+  const ranges = record.assets.flatMap(({ fileName }) => origins.map((origin) =>
+    `${origin}/${tag}/${encodeURIComponent(fileName)}`));
+  await mapReleaseAssets(ranges, async (url) => {
+    const response = await fetchImpl(url, { headers: { Range: "bytes=0-1023" }, signal: AbortSignal.timeout(60000) });
+    assert.equal(response.status, 206, `${url} 必须支持 Range 206`);
     assert.match(response.headers.get("content-range") || "", /^bytes 0-1023\/\d+$/);
-    assert.equal((await response.arrayBuffer()).byteLength, 1024, "Range 内容大小错误");
-  }
+    assert.equal((await response.arrayBuffer()).byteLength, 1024, `${url} Range 内容大小错误`);
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

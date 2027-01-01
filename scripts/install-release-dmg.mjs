@@ -4,20 +4,23 @@
  * mounted volume. Verifies bundled runtime metadata before copying.
  *
  * Usage:
- *   node scripts/install-release-dmg.mjs --tag v0.3.3-beta.2
- *   node scripts/install-release-dmg.mjs --dmg /path/to/Hermes.Agent.CN.Desktop_0.3.2_aarch64.dmg
+ *   node scripts/install-release-dmg.mjs --tag v1.2.3-beta.2
+ *   node scripts/install-release-dmg.mjs --dmg /path/to/installer.dmg
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { arch, platform } from "node:os";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { safeReleaseAssetName } from "./release-artifact-name.mjs";
+
+const defaultTag = "v0.3.3-beta.2";
 
 function usage() {
   console.log(`Usage: node scripts/install-release-dmg.mjs [options]
 
 Options:
-  --tag <tag>          GitHub release tag (default: v0.3.3-beta.2)
+  --tag <tag>          GitHub release tag (default: ${defaultTag})
   --dmg <path>         Local .dmg path (skips download)
   --expected-runtime <ver>  Expected bundled runtimeVersion (optional check)
   --help`);
@@ -43,11 +46,22 @@ function run(cmd, args) {
   return result.stdout.trim();
 }
 
-function dmgAssetName() {
+function dmgAssetName(tag) {
   if (platform() !== "darwin") throw new Error("install-release-dmg currently supports macOS only");
-  return arch() === "arm64"
-    ? "Hermes.Agent.CN.Desktop_0.3.2_aarch64.dmg"
-    : "Hermes.Agent.CN.Desktop_0.3.2_x64.dmg";
+  const version = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(tag)?.[1];
+  if (!version) throw new Error(`Invalid desktop release tag: ${tag}`);
+  const cpu = arch() === "arm64" ? "aarch64" : "x64";
+  if (tag === defaultTag) {
+    // The historical default predates normalized filenames and its published
+    // DMG version differs from the tag. Resolve that one release by metadata.
+    const url = `https://api.github.com/repos/Eynzof/Hermes-CN-Desktop/releases/tags/${tag}`;
+    const { assets } = JSON.parse(run("curl", ["--fail", "-sSL", url]));
+    const names = assets.map(({ name }) => name).filter((name) =>
+      /^[\w.-]+$/.test(name) && name.endsWith(`_${cpu}.dmg`));
+    if (names.length !== 1) throw new Error(`Expected one ${cpu} DMG in ${tag}`);
+    return names[0];
+  }
+  return safeReleaseAssetName(`Hermes Agent CN Desktop_${version}_${cpu}.dmg`);
 }
 
 function detachHermesVolumes() {
@@ -79,14 +93,15 @@ if (hasFlag("--help") || hasFlag("-h")) {
   process.exit(0);
 }
 
-const tag = argValue("--tag", "v0.3.3-beta.2");
+const tag = argValue("--tag", defaultTag);
 const expectedRuntime = argValue("--expected-runtime");
 let dmgPath = argValue("--dmg");
 
 if (!dmgPath) {
+  const asset = dmgAssetName(tag);
   const tmp = mkdtempSync(join(tmpdir(), "hermes-release-dmg-"));
-  dmgPath = join(tmp, dmgAssetName());
-  const url = `https://github.com/Eynzof/Hermes-CN-Desktop/releases/download/${encodeURIComponent(tag)}/${dmgAssetName()}`;
+  dmgPath = join(tmp, asset);
+  const url = `https://github.com/Eynzof/Hermes-CN-Desktop/releases/download/${encodeURIComponent(tag)}/${asset}`;
   console.log(`download: ${url}`);
   run("curl", ["-L", "--fail", "-o", dmgPath, url]);
 }

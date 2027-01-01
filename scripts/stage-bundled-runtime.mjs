@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveAppIdentity } from "./app-identity.mjs";
 
 function usage() {
   console.log(`Usage: node scripts/stage-bundled-runtime.mjs [options]
@@ -29,8 +30,9 @@ Options:
   --out <dir>             Output dir (default: static/bundled-runtime)
   --local-manifest <file> Signed local manifest (HERMES_RUNTIME_LOCAL_MANIFEST)
   --local-artifact <file> Matching local zip (HERMES_RUNTIME_LOCAL_ARTIFACT)
-                          Set HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT to the
-                          public key also built into the local candidate shell.
+                          Uses the shell identity keys unless overridden by
+                          HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM or _FILE.
+                          PEM overrides may contain multiple Ed25519 keys.
   --expand-artifact       Extract the zip into a runtime tree and do not stage the zip
   --keep-existing         Do not delete old staged runtime files first
 `);
@@ -185,19 +187,43 @@ function expandRuntimeZip(zipBytes) {
   return expandedRuntimeDir;
 }
 
+function localRuntimeKeys() {
+  const direct = process.env.HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM;
+  const file = process.env.HERMES_RUNTIME_UPDATE_PUBLIC_KEY_FILE;
+  let pem;
+  if (direct !== undefined) {
+    pem = direct;
+  } else if (file !== undefined) {
+    pem = readFileSync(file, "utf8");
+  } else {
+    const app = resolveAppIdentity();
+    pem = [app.runtime_public_key_pem, app.runtime_legacy_public_key_pem].join("\n");
+  }
+  // createPublicKey alone reads just the first block and accepts private keys.
+  const blocks = pem.replaceAll("\\n", "\n").replaceAll("\r\n", "\n").trim().split(/(?=-----BEGIN PUBLIC KEY-----)/);
+  return blocks.map((block) => {
+    const text = block.trim();
+    if (!/^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+\n-----END PUBLIC KEY-----$/.test(text)) {
+      throw new Error("invalid local runtime public key PEM");
+    }
+    const key = createPublicKey(text);
+    if (key.asymmetricKeyType !== "ed25519") throw new Error("expected Ed25519 runtime public key");
+    return key;
+  });
+}
+
 // Match the schema-v2 payload in Core's sign_runtime_manifest.py and the
 // desktop runtime verifier. The installed app verifies these same bytes again.
 function verifyLocalManifest(manifest) {
-  const pem = process.env.HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT;
-  if (!pem) throw new Error("local staging requires the candidate shell's public key");
-  const key = createPublicKey(pem);
+  const keys = localRuntimeKeys();
   const fields = [
     "schemaVersion", "channel", "runtimeVersion", "kernelVersion", "runtimeFlavor",
     "runtimeRevision", "platform", "arch", "artifactUrl", "sha256", "sourceRepo", "sourceCommit",
   ];
   const payload = Buffer.from(fields.map((name) => manifest[name]).join("\n"));
-  if (key.asymmetricKeyType !== "ed25519"
-      || !verify(null, payload, key, Buffer.from(manifest.signature, "base64"))) {
+  const signature = Buffer.from(manifest.signature, "base64");
+  if (signature.toString("base64") !== manifest.signature
+      || !keys.some((key) => verify(null, payload, key, signature))) {
     throw new Error("invalid local runtime signature");
   }
   if (manifest.sourceRepo !== repo || (tag !== "latest" && tag !== `runtime-v${manifest.runtimeVersion}`)) {

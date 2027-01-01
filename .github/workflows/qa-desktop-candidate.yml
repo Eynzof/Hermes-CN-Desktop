@@ -165,7 +165,7 @@ jobs:
         with:
           workspaces: ". -> target"
           prefix-key: "qa-desktop-fast-v1-${{ matrix.target }}"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
 
       - run: pnpm install --frozen-lockfile
 
@@ -258,17 +258,7 @@ jobs:
             --arch "${{ matrix.runtime_arch }}"
           )
           if [[ -n "${LOCAL_MANIFEST:-}" && -n "${LOCAL_ARTIFACT:-}" ]]; then
-            # Reuse the baked public key from src/identity/defaults.json for local Ed25519 verification.
-            pub_pem="$(node -e '
-              const fs = require("node:fs");
-              const defaults = JSON.parse(fs.readFileSync("src/identity/defaults.json", "utf8"));
-              const pem = typeof defaults.runtime_public_key_pem === "string" ? defaults.runtime_public_key_pem.trim() : "";
-              if (!pem.includes("-----BEGIN PUBLIC KEY-----") || !pem.includes("-----END PUBLIC KEY-----")) {
-                throw new Error("baked public key not found");
-              }
-              process.stdout.write(pem + "\n");
-            ')"
-            export HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT="$pub_pem"
+            # Let the stager resolve the same primary and legacy keys as the shell.
             stage_args+=(--local-manifest "$LOCAL_MANIFEST" --local-artifact "$LOCAL_ARTIFACT")
           fi
           node scripts/stage-bundled-runtime.mjs "${stage_args[@]}"

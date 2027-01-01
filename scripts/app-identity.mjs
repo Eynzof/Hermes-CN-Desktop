@@ -23,6 +23,7 @@ const updateFields = [
   ...sourceFields,
   "updater_pubkey",
   "runtime_public_key_pem",
+  "runtime_legacy_public_key_pem",
   "ui_public_key_pem",
   "remote_config_public_key_pem",
 ];
@@ -153,6 +154,11 @@ export function resolveAppIdentity(env = process.env) {
   for (const field of updateFields) {
     identity[field] = input[field] ?? (separate ? "" : community[field]);
   }
+  // An explicit runtime key set replaces both community keys, including for staging.
+  if (input.runtime_public_key_pem || input.runtime_legacy_public_key_pem) {
+    identity.runtime_public_key_pem = input.runtime_public_key_pem ?? "";
+    identity.runtime_legacy_public_key_pem = input.runtime_legacy_public_key_pem ?? "";
+  }
   // Validate raw PEM env input before isolation clearing so malformed env values still fail fast.
   if (input.remote_config_public_key_pem) {
     check(!PEM_CONTROL_CHARS.test(input.remote_config_public_key_pem), "remote_config_public_key_pem");
@@ -185,7 +191,9 @@ export function resolveAppIdentity(env = process.env) {
     );
   }
   check(!CONTROL_CHARS.test(identity.updater_pubkey), "updater_pubkey");
-  check(!PEM_CONTROL_CHARS.test(identity.runtime_public_key_pem), "runtime_public_key_pem");
+  for (const field of ["runtime_public_key_pem", "runtime_legacy_public_key_pem"]) {
+    check(!PEM_CONTROL_CHARS.test(identity[field]), field);
+  }
   check(!PEM_CONTROL_CHARS.test(identity.ui_public_key_pem), "ui_public_key_pem");
   check(!PEM_CONTROL_CHARS.test(identity.remote_config_public_key_pem), "remote_config_public_key_pem");
   return identity;
