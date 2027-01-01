@@ -111,14 +111,13 @@ export interface Page {
   slot: number;
   orbit: number;
   angle: number;
-  material: number;
+  births: Birth[];
   tilt: number;
 }
 export interface System extends Page {
   affinity: Map<System, number>;
   recent: number;
   mass: number;
-  hue: RGB;
   group?: number;
   pitch: number;
   span: number;

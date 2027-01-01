@@ -172,19 +172,7 @@ out vec4 color;
 uniform vec2 vp;
 uniform vec4 center;
 uniform float time,lightMode,fade;
-uniform vec3 hue;
-uniform sampler2D gas,granule,stone;
-#define PI 3.14159265
-#define TAU 6.28318531
-#define WHITE vec3(1)
-#define SAT(x) clamp(x,0.,1.)
-float sq(float x){return x*x;}
 float rand(vec2 p){ vec3 a=fract(p.xyx*vec3(.1031,.11369,.13787));a+=dot(a,a.yzx+19.19);return fract((a.x+a.y)*a.z); }
-vec2 uv(vec3 p,float rot){
- return vec2(.5+atan(p.x,p.z)/TAU+rot,.5-asin(clamp(p.y,-1.,1.))/PI);
-}
-mat2 spin(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
-float depth(float z){return clamp(.5-(center.z+z*center.w)/120000.,0.,1.);}
 `;
 export const background =
   shared +
@@ -196,216 +184,9 @@ void main(){
  // No photographic sky or painted cloud mask.
  float vignette=1.-.31*smoothstep(.37,1.3,length(q));
  vec3 c=vec3(.014,.026,.058)*vignette+vec3(.002,.004,.008);
- color=vec4(c+(rand(gl_FragCoord.xy)-.5)*.006,1);
+ vec3 base=vec3(4.,6.,10.)/255.;
+ color=vec4(mix(base,c+(rand(gl_FragCoord.xy)-.5)*.006,macro),1);
 }`;
-export const starHalo =
-  shared +
-  `
-uniform float seed;
-float field(vec2 p){
- return texture(granule,p).r;
-}
-void main(){
- float r=length(q),d=max(0.,r-1.);
- if(r<.985||r>5.95)discard;
- vec2 n=q/r;
- float a=atan(n.y,n.x);
- float t=time*.045+seed;
- float f=field(.5+.224*n+vec2(t*.052,.09+.013*d));
- float ray=field(.5+n*.46+vec2(t*.01,.04+.013*d));
- float lines=.43+.35*sin(21.*a+sin(11.*a+t)*3.)+.21*cos(55.*a+sin(6.*a-t)*7.4);
- float arc=exp(-35.*d);
- float streamer=pow(max(.05,1.5*ray+.22*f+.23*lines-.15),2.6);
- float shafts=(.11*pow(max(0.,cos(a*4.+.16)),58.)+.14*pow(abs(cos(a*2.+.16)),180.))*exp(-d*.82);
- float core=(.87*exp(-d*6.8)+.31*exp(-d*2.1)+.168*exp(-d*1.04)+.041*exp(-d*.5));
- float facula=exp(-d*(10.-4.*f))*(.16+.78*streamer);
- float bloom=core*(.63+.225*streamer)+facula+shafts+arc;
- // Blades of light and noisy loop prominences edge the photosphere.
- float l=0.;
- if(d<.57){
-   float b=abs(fract((a+.08*sin(a*9.))*1.91+.13)-.5);
-   float h=(.06+.108*sq(sin(4.*a+1.6+t))+.034*lines)*sqrt(max(0.,1.-sq(b*2.)));
-   l=exp(-abs(d-h+(.51-ray)*.09)*128.)*.55*sq(f)*smoothstep(.35,.63,ray);
- }
- vec3 hot=mix(hue*hue,hue,.24+.67*exp(-d*2.));
- vec3 c=hot*(bloom+1.75*l)+hue*vec3(1.,.83,.65)*arc*.26;
- if(lightMode>.5){
-  float st=exp(-d*4.2)*(.24+.73*streamer)*(.62+.38*cos(a*184.));
-  c=(vec3(.65)-.52*hue)*(.48*st+.44*l+.23*exp(-d*1.4));
- }
- float edge=1.-smoothstep(4.8,5.95,r);
- color=vec4(c*fade*edge,1);
-}`;
-export const starDisk =
-  shared +
-  `
-uniform float seed;
-void main(){
- float r=length(q),aa=max(.001,fwidth(r));
- if(r>1.+aa)discard;
- float z=sqrt(max(.0,1.-r*r));
- vec3 n=normalize(vec3(q,z));
- vec2 u=uv(n,seed+time*.003);
- float a=texture(granule,u).r;
- float b=texture(granule,u*vec2(2.,1.2)+vec2(.007*time,0)).r;
- float c=texture(granule,u*.58+.16).r;
- float w=(a-.49)*1.46+.51*(b-.5)+.57*(c-.48);
- float gran=(rand(gl_FragCoord.xy)-.5)*.08;
- float h=SAT(.34+.31*z+w+gran);
- vec3 s=mix(hue*hue*.53,hue*1.06,smoothstep(.0,.42,h));
- s=mix(s,WHITE*1.035,smoothstep(.365,1.09,h));
- s+=vec3(.15,.086,.021)*smoothstep(.7,1.,h)+hue*(.08+.11*z);
- s+=WHITE*.72*exp(-z*10.);
- if(lightMode>.5){
-  vec3 copper=mix(hue*.71,vec3(.21,.33,.53),.24);
-  float tint=.24+.66*SAT(.29+.56*z+w);
-  float line=pow(.5+.5*cos((q.y-.4*q.x+.01*w)*center.w*3.5),5.);
-  s=mix(copper*.73,mix(hue,WHITE,.77),tint)-.13*line*(1.-z);
-  s=mix(s,copper,.84*exp(-z*7.));
- }
- color=vec4(s,fade*(1.-smoothstep(1.-aa*.72,1.+aa*.72,r)));
- gl_FragDepth=depth(z);
-}`;
-const surfaceCommon =
-  shared +
-  `
-uniform vec3 sun;
-uniform float tilt,opening,rotation;
-uniform int kind,rings;
-vec3 axis(){return vec3(-sin(tilt),cos(tilt),0.)*sqrt(1.-opening*opening)+vec3(0,0,opening);}
-float rand1(float x){return fract(39.16731*fract(x*.1031)*fract(x*.143901+17.37));}
-float strip(float t,float f) {
- float k=floor(t*f);
- return mix(rand1(k),rand1(k+1.),smoothstep(.0,1.,fract(t*f)));
-}
-float layer(float r,float lo,float hi,float aa){return smoothstep(lo-aa,lo+aa,r)*(1.-smoothstep(hi-aa,hi+aa,r));}
-vec2 ringsAt(float r,float pix) {
- // A translucent inner sheet, bright dense middle, gaps, colder outer ice.
- float t=(r-1.23)/.94;
- float w=max(.00064,pix*.56);
- float grains=strip(r,138.)*.44+strip(r,64.)*.26+strip(r,440.)*.30;
- float d=.22*layer(t,.0,.205,w)+.57*layer(t,.21,.288,w);
- d+=.88*layer(t,.289,.639,w)+.16*layer(t,.64,.704,w);
- d+=.64*layer(t,.707,.943,w)+.49*layer(t,.953,.987,w)+.74*layer(t,.997,1.,w);
- d+=.39*layer(t,.11,.12,w)+.28*layer(t,.192,.2,w)+.2*layer(t,.585,.64,w);
- if(rings<3)d*=1.-.93*smoothstep(.65,.722,t);
- if(rings<2)d*=1.-.91*smoothstep(.374,.397,t);
- float detail=1.-smoothstep(.003,.028,pix);
- float bands=.88+.22*sin(76.*t)+detail*(.16*sin(t*314.)+.18*sin(t*710.)+.1*sin(t*1509.));
- float fine=mix(.54,grains,detail);
- float opacity=(d*(.57+.81*fine)*(.86+.14*bands));
- return vec2(SAT(opacity),.69+.43*fine+.12*bands);
-}
-`;
-export const planet =
-  surfaceCommon +
-  `
-// Crater relief in two frequency bands. Evaluate in the local rotating moon chart.
-float maria(vec2 st,vec3 n,vec3 light) {
- vec2 cell=floor(st),u=fract(st)-.5;
- vec2 centered=u-.34*(vec2(rand(cell-2.),rand(cell+7.))-.5);
- float r=length(centered)/(.095+.228*rand(cell+.481));
- float bowl=(smoothstep(.44,.91,r)-smoothstep(.91,1.22,r));
- float lip=exp(-sq((r-1.)*6.));
- float facing=dot(normalize(centered+1.e-5),vec2(light.x,-light.y));
- return (-bowl*.47+lip*.35)*facing*(.45+.55*n.z)+.105*lip-.114*(1.-smoothstep(.55,.95,r));
-}
-
-void main(){
- float r=length(q),pixel=max(.0001,fwidth(r));
- if(r>1.122+pixel)discard;
- float z=sqrt(max(0.,1.-r*r));
- vec3 n=normalize(vec3(q,z));
- vec3 ax=axis();
- vec3 local=vec3(spin(-tilt)*n.xy,n.z);
- local.yz=mat2(sqrt(1.-opening*opening),-opening,opening,sqrt(1.-opening*opening))*local.yz;
- vec2 coords=uv(local,rotation);
- vec3 g=texture(gas,coords).rgb;
- vec3 s=texture(stone,coords).rgb;
- float rocky=s.r+.19*(s.b-.5);
- float clouds=smoothstep(.405,.872,s.g);
- vec3 albedo=g;
- float ocean=0.;
- if(kind==1) {
-   ocean=1.-smoothstep(.423,.445,rocky);
-   albedo=mix(vec3(.028,.193,.34),vec3(.1,.787,.79),smoothstep(.22,.46,rocky));
-   albedo=mix(mix(vec3(.08,.28,.21),vec3(.78,.755,.533),SAT(rocky*1.5-.57)),albedo,ocean);
-   albedo=mix(albedo,vec3(.955,.99,1.),pow(clouds,1.73)*.89);
- } else if(kind==2) {
-   albedo=mix(vec3(.302,.086,.045),vec3(1.,.68,.419),SAT(.21*clouds+rocky*.96+(s.b-.4)*.37));
-   albedo=mix(albedo,vec3(1.,.89,.813),smoothstep(.68,.97,s.r));
- } else if(kind==3||kind==5) {
-   albedo=mix(vec3(.176,.197,.246),vec3(.98,.97,.916),SAT(rocky+.12*clouds+.49*(s.b-.445)));
- } else if(kind==4) {
-   albedo=mix(vec3(.25,.22,.56),vec3(.88,.82,.97),SAT(g.r*.63+rocky*.47+.17*clouds));
- }
- if(kind==5){
-    vec2 st=coords*vec2(34.,17.);
-    float relief=maria(st,n,sun)+.62*maria(st*2.27,n,sun);
-    albedo=clamp(albedo+relief+(.14*rand(floor(st*22.))-.07),.08,1.);
- }
- float intensity=dot(n,sun);
- float bump=(kind==0||kind==4)?0.:.24;
- float grad=texture(stone,coords+vec2(.0015,-.0016)).r-s.r;
- float diff=clamp(intensity+bump*grad,-1.,1.);
- float pen=smoothstep(-.125,.115,diff);
- float lambert=pow(max(0.,diff+.077),.56)*pen;
- // Ring shadow on the globe by intersecting a ray from the surface toward the star.
- float elevation=dot(ax,sun);
- float t=-dot(ax,n)/(abs(elevation)<.001?.001:elevation);
- float ringShadow=0.;
- if(t>0.&&rings>0) ringShadow=.8*ringsAt(length(n+sun*t),.004).x;
- vec3 atmospheric=kind==2?vec3(.99,.49,.21):kind==1?vec3(.16,.87,.99):kind==4?vec3(.62,.61,.99):vec3(.242,.594,.98);
- float rim=pow(1.-z,3.55);
- float fres=pow(1.-z,1.92);
- float side=SAT(intensity*.72+.415);
- float air=kind==3||kind==5?.23:1.;
- float sheen=pow(max(0.,dot(n,normalize(sun+vec3(0,0,1)))),38.)*ocean;
- vec3 night=vec3(.009,.016,.035)+albedo*vec3(.036,.071,.127)*(.7+.63*max(0.,-intensity));
- vec3 bounced=atmospheric*(.036+.052*fres)*(1.-pen);
- vec3 lit=albedo*vec3(1.14,1.108,1.074)*lambert*(1.-ringShadow);
- vec3 radiance=lit+night+bounced+atmospheric*air*(.31*fres+.45*rim)*(.11+1.68*side)+sheen*.6;
- radiance+=vec3(.85,.945,1.)*smoothstep(.77,1.,rim)*side;
- float aa=1.-smoothstep(1.-pixel*.7,1.+pixel*.7,r);
- float halo=air*exp(-max(0.,r-1.)*51.)*sq(side);
- if(lightMode>.5){
-   float lines=pow(.5+.5*sin(center.w*(q.x+q.y*.58)*3.31+1.9*rocky),5.);
-   vec3 pigment=mix(albedo*vec3(.77,.83,.89),WHITE,.27);
-   radiance=pigment*(.57+.50*lambert)*(1.-.43*ringShadow)+.055+.095*side+sheen*.24;
-   radiance+=.12*rim;
-   radiance-=mix(.04,.125,1.-pen)*lines*(.66+.34*z);
-   radiance=mix(radiance,mix(atmospheric,vec3(.04,.1,.2),.7),.72*exp(-z*8.));
-   halo=0.;
- }
- color=vec4(r>1.?mix(radiance,atmospheric,.78):radiance,fade*max(aa,.75*halo));
- gl_FragDepth=r>1.?0.999:depth(z);
-}`;
-export const ring =
-  surfaceCommon +
-  `
-void main(){
- vec3 ax=axis();
- vec3 p=vec3(q,-dot(q,ax.xy)/ax.z);
- float r=length(p);
- float w=fwidth(r);
- if(r<1.193||r>2.21)discard;
- vec2 band=ringsAt(r,w);
- if(band.x<.001)discard;
- // Incoming parallel rays make a soft shadow behind the planet.
- float dp=dot(p,sun);
- float impact=sqrt(max(0.,r*r-dp*dp));
- float obscured=(1.-smoothstep(.932,1.056,impact))*(1.-step(0.,dp));
- float shade=1.-.91*obscured;
- float edge=pow(max(0.,1.-abs(p.z)/r),3.);
- float glint=.036*rand(gl_FragCoord.xy)+.069*edge;
- vec3 ice=mix(vec3(.558,.736,.885),vec3(1.,.856,.664),.43+.28*cos(r*8.4)+.19*sin(r*37.8));
- ice=mix(ice,vec3(.925,.946,.995),.23+.17*sin(r*22.3));
- vec3 b=ice*(band.y+glint)*(1.0+.123*max(0.,-dp/r))*shade;
- if(lightMode>.5)b=mix(vec3(.062,.128,.272),ice,.34*band.y)*(.84+.16*shade);
- color=vec4(b,fade*band.x*(lightMode>.5?.86:.98));
- gl_FragDepth=depth(p.z);
-}`;
-
 export const pointVertex = `#version 300 es
 precision highp float;
 uniform vec2 vp,drift;
@@ -419,18 +200,21 @@ void main(){
  float z=datum.z;
  float d=datum.w;
  ink=tint;
- type=sky>0.?sky:(ink.a>1.?3.:0.);
+ // Negative sizes select the batched diamond cut at very low magnification.
+ type=d<0.?4.:sky>0.?sky:(ink.a>1.?3.:0.);
  if(sky>0.){
    vec2 u=fract(p+drift*vec2(1.,vp.x/vp.y)*(.14+.86*z));
    p=u*vp;
    ink.a*=(.935+.065*sin(clock*1.02+datum.y*294.))*mix(1.,sky>1.?.03:.09,skyMix);
    ink.a*=1.-skyMix*smoothstep(.35,.67,z);
+   ink.rgb=mix(vec3(.77,.84,.94),ink.rgb,skyMix);
+   ink.a*=mix(sky>1.?.29:.44,1.,skyMix);
    if(white>.5){ ink=vec4(.16,.32,.53,ink.a*(sky>1.?.62:.23)); }
    z=-45000.;
  }
  if(type==3.)ink.a-=1.;
  gl_Position=vec4((p/vp*2.-1.)*vec2(1,-1),-z/60000.,1.);
- gl_PointSize=max(1.,d*dpr);
+ gl_PointSize=max(1.,abs(d)*dpr);
 }`;
 export const pointFrag = `#version 300 es
 precision highp float;
@@ -439,6 +223,13 @@ in float type;
 out vec4 color;
 void main(){
  vec2 p=gl_PointCoord*2.-1.;
+ if(type>3.5){
+    float cut=abs(p.x)*1.3+abs(p.y);
+    float alpha=1.-smoothstep(.78,1.,cut);
+    float facet=.55+.24*step(0.,p.x)+.21*step(0.,p.y);
+    color=vec4(ink.rgb,ink.a*alpha*facet);
+    return;
+ }
  float d=dot(p,p);
  float f=exp(-d*3.6);
  if(type>1.5) {

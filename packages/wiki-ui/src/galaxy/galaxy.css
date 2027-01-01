@@ -156,3 +156,26 @@
     right: 16px;
   }
 }
+
+.wk-galaxy-label[data-cut="topic"],
+.wk-galaxy-label[data-cut="hub"] {
+  font-size: var(--h-font-size-xs);
+  font-weight: 500;
+  --glass-label-paper: var(--h-bg-canvas, #ffffff);
+  text-shadow:
+    0 0 2px var(--glass-label-paper),
+    0 0 4px var(--glass-label-paper);
+  background: radial-gradient(ellipse closest-side, var(--glass-label-paper) 60%, transparent 110%);
+}
+
+[data-theme^="dark"] .wk-galaxy-label[data-cut] {
+  --glass-label-paper: #04060a;
+}
+
+.wk-galaxy-label[data-cut="hub"] {
+  font-weight: 650;
+}
+
+.wk-galaxy-label[data-cut]:hover {
+  background: color-mix(in srgb, var(--h-bg-pane) 88%, transparent);
+}

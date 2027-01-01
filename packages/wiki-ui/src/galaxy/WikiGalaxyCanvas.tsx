@@ -156,7 +156,7 @@ export function WikiGalaxyCanvas({ controls, controllerRef, nav, exportRef, ...p
             {nav.planet && (
               <>
                 <span aria-hidden="true">›</span>
-                <span>{props.privacyMasked ? "行星" : nav.planet}</span>
+                <span>{props.privacyMasked ? "主题" : nav.planet}</span>
               </>
             )}
           </nav>
