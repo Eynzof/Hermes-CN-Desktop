@@ -5,10 +5,12 @@ import type { PluginCatalogEntry } from "@hermes/protocol";
 import { CatalogPanel } from "@/components/plugins/catalog-panel";
 import { PluginCard } from "@/components/plugins/plugin-card";
 import type { InstalledPluginView } from "@/components/plugins/plugin-model";
+import { CATALOG_ASSET_ICONS } from "./catalog-asset-icons";
 import {
   CatalogItemIcon,
   isSafeCatalogImageUrl,
   resolveCatalogIcon,
+  stripDisclosureBoilerplate,
 } from "./index";
 
 afterEach(() => {
@@ -153,12 +155,170 @@ describe("resolveCatalogIcon", () => {
     expect(new Set(resolvedIds).size).toBe(categories.length);
   });
 
+  it("prevents false-positive brand hijacking on generic English words and plugin Disclosure boilerplate", () => {
+    // 1. Tightened generic words (parallel, maps, teams, vertex, container, hue, atom)
+    expect(
+      resolveCatalogIcon({
+        name: "simplify-code",
+        title: "代码精简重构",
+        description: "Parallel 4-agent cleanup to simplify recent diffs",
+        category: "software-development",
+      }).id,
+    ).toBe("cat-code");
+
+    expect(
+      resolveCatalogIcon({
+        name: "mind-map-generator",
+        title: "思维导图生成",
+        description: "Generate structured mind maps from notes",
+        category: "productivity",
+      }).id,
+    ).toBe("cat-productivity");
+
+    expect(
+      resolveCatalogIcon({
+        name: "aegis-gate",
+        title: "Aegis Gate",
+        description: "Policy engine that maps spending rules to approval gates",
+        category: "security",
+      }).id,
+    ).toBe("cat-security");
+
+    expect(
+      resolveCatalogIcon({
+        name: "code-map",
+        title: "防漏改代码地图",
+        description: "按代码路径维护一起改、踩过的雷与验证命令",
+        category: "software-development",
+      }).id,
+    ).toBe("cat-code");
+
+    expect(
+      resolveCatalogIcon({
+        name: "agent-teams",
+        title: "Agent Teams",
+        description: "Coordinate multi-agent teams on complex projects",
+        category: "autonomous-ai-agents",
+      }).id,
+    ).toBe("cat-agents");
+
+    expect(
+      resolveCatalogIcon({
+        name: "linear-regression",
+        title: "Linear Regression",
+        description: "Fit ordinary least squares linear regression models",
+        category: "data-science",
+      }).id,
+    ).toBe("cat-data");
+
+    expect(
+      resolveCatalogIcon({
+        name: "excel-at-interviews",
+        title: "Excel at Interviews",
+        description: "Practice behavioral questions so you excel at technical interviews",
+        category: "communication",
+      }).id,
+    ).toBe("cat-communication");
+
+    expect(
+      resolveCatalogIcon({
+        name: "pagination-helper",
+        title: "Pagination Helper",
+        description: "Implement cursor-based pagination for REST endpoints",
+        category: "web-development",
+      }).id,
+    ).toBe("cat-web");
+
+    expect(
+      resolveCatalogIcon({
+        name: "css-container-helper",
+        title: "CSS Container Queries",
+        description: "Author responsive layout rules with CSS container queries",
+        category: "web-development",
+      }).id,
+    ).toBe("cat-web");
+
+    expect(
+      resolveCatalogIcon({
+        name: "color-palette",
+        title: "Color Palette",
+        description: "Generate accessible color ramps by adjusting hue and luminance",
+        category: "creative",
+      }).id,
+    ).toBe("cat-creative");
+
+    expect(
+      resolveCatalogIcon({
+        name: "vertex-shader",
+        title: "Vertex Shader Helper",
+        description: "Write GLSL vertex and fragment shaders",
+        category: "creative",
+      }).id,
+    ).toBe("cat-creative");
+
+    expect(
+      resolveCatalogIcon({
+        name: "jotai-atom-helper",
+        title: "State Atom Helper",
+        description: "Organize reactive state atoms and meta-programming hooks",
+        category: "software-development",
+      }).id,
+    ).toBe("cat-code");
+
+    // 2. Disclosure boilerplate & runtime mentions must NEVER mis-brand unrelated plugins
+    const disclosuredDescription =
+      "Automated weekly summary helper. Disclosure — Requires Node.js 18+, git, gh CLI from GitHub release archive built by Nous Research.";
+    expect(stripDisclosureBoilerplate(disclosuredDescription)).toBe(
+      "Automated weekly summary helper.",
+    );
+    const pluginIcon = resolveCatalogIcon({
+      name: "team-pulse-digest",
+      title: "Team Pulse Digest",
+      description: disclosuredDescription,
+      category: "automation",
+      tags: ["pulse_digest"],
+    });
+    expect(pluginIcon.id).toBe("cat-automation");
+    expect(["nodejs", "git", "github", "nous", "python", "teams"]).not.toContain(
+      pluginIcon.id,
+    );
+
+    // Also strips "Disclosure:" colon variant even with proper-noun brands inside the disclaimer
+    const colonDisclosureIcon = resolveCatalogIcon({
+      name: "custom-audit-helper",
+      description:
+        "Audits local workspace policies. Disclosure: Distributed via GitHub, optionally interoperates with Docker or Stripe webhooks.",
+      category: "security",
+    });
+    expect(colonDisclosureIcon.id).toBe("cat-security");
+  });
+
+  it("marks dark-ink / currentColor bundled SVG assets as mono so dark mode inverts cleanly", () => {
+    expect(CATALOG_ASSET_ICONS.bailian.mono).toBe(true);
+    expect(CATALOG_ASSET_ICONS["xiaomi-mimo"].mono).toBe(true);
+    expect(CATALOG_ASSET_ICONS.opencode.mono).toBe(true);
+  });
+
   it("validates safe catalog image URLs strictly", () => {
     expect(isSafeCatalogImageUrl("https://raw.githubusercontent.com/org/repo/main/icon.png")).toBe(true);
     expect(isSafeCatalogImageUrl("data:image/png;base64,iVBORw0KGgo=")).toBe(true);
+    expect(isSafeCatalogImageUrl("data:image/webp;base64,UklGRh4AAABXRUJQ")).toBe(true);
     expect(isSafeCatalogImageUrl("")).toBe(false);
     expect(isSafeCatalogImageUrl("javascript:alert(1)")).toBe(false);
     expect(isSafeCatalogImageUrl("http://insecure.example.com/icon.png")).toBe(false);
+    // Reject SVG data URLs & malformed data URLs
+    expect(isSafeCatalogImageUrl("data:image/svg+xml,<svg onload=alert(1)/>")).toBe(false);
+    expect(isSafeCatalogImageUrl("data:image/svg+xml;base64,PHN2Zy8+")).toBe(false);
+    expect(isSafeCatalogImageUrl("data:image/png,not-base64")).toBe(false);
+    expect(isSafeCatalogImageUrl("data:image/png;base64,")).toBe(false);
+    // Reject embedded credentials, dotless hosts, loopback, and link-local literals
+    expect(isSafeCatalogImageUrl("https://user:pass@example.com/icon.png")).toBe(false);
+    expect(isSafeCatalogImageUrl("https://user@example.com/icon.png")).toBe(false);
+    expect(isSafeCatalogImageUrl("https://localhost/icon.png")).toBe(false);
+    expect(isSafeCatalogImageUrl("https://intranet/icon.png")).toBe(false);
+    expect(isSafeCatalogImageUrl("https://169.254.169.254/latest/meta-data")).toBe(false);
+    expect(isSafeCatalogImageUrl("https://[fe80::1]/icon.png")).toBe(false);
+    expect(isSafeCatalogImageUrl("https://127.0.0.1/icon.png")).toBe(false);
   });
 });
 
@@ -197,6 +357,7 @@ describe("CatalogItemIcon component", () => {
       "https://raw.githubusercontent.com/acme/gmail-sync/main/logo.png",
     );
     expect(img.getAttribute("loading")).toBe("lazy");
+    expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
 
     // Simulate broken remote image -> cleanly falls back to colorful Gmail SVG with zero broken <img>
     fireEvent.error(img);

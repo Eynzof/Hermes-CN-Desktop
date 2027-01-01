@@ -69,6 +69,7 @@ export function CatalogItemIcon({
           alt=""
           loading="lazy"
           decoding="async"
+          referrerPolicy="no-referrer"
           className={s.remoteImg}
           onError={() => setFailedSrc(safeImageUrl)}
         />

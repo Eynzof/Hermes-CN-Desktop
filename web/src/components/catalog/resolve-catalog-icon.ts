@@ -350,6 +350,10 @@ const EXACT_SLUG_MAP: Readonly<Record<string, CatalogResolvedIcon>> = {
   evm: ICONS.ethereum,
   grok: ICONS.grok,
   "parallel-cli": ICONS.parallel,
+  "web-parallel": ICONS.parallel,
+  "vertex-provider": ICONS.googleWorkspace,
+  "meta-ai-image-gen": ICONS.meta,
+  "meta-ai-provider": ICONS.meta,
   wander_wiki: ICONS.wanderMemory,
   "wander-wiki": ICONS.wanderMemory,
   "feishu-bridge": ICONS.feishu,
@@ -369,33 +373,45 @@ const EXACT_SLUG_MAP: Readonly<Record<string, CatalogResolvedIcon>> = {
 interface KeywordRule {
   pattern: RegExp;
   icon: CatalogResolvedIcon;
+  /**
+   * When true, only matches primary identity fields (`name`, `slug`, `title`,
+   * and explicit `tags`), never prose `description`. Prevents generic English
+   * or runtime/tooling terms from hijacking unrelated skills and plugins.
+   */
+  primaryOnly?: boolean;
 }
 
 /**
  * Ordered brand & tool keyword matchers.
- * Applied first to `name + title`, then to `description + tags` so direct titles/slugs
- * always take precedence over incidental mentions in descriptions.
+ * Pass 1 tests all rules against `name + slug + title + tags`.
+ * Pass 2 tests only unambiguous proper-noun rules (`!primaryOnly`) against
+ * the disclosure-stripped description.
  */
 const KEYWORD_RULES: readonly KeywordRule[] = [
   // Google & Email (Gmail first!)
   { pattern: /\bgmail\b|google[\s_-]?mail/i, icon: ICONS.gmail },
   { pattern: /google[\s_-]?calendar|gcal\b/i, icon: ICONS.googleCalendar },
   { pattern: /google[\s_-]?drive|gdrive\b/i, icon: ICONS.googleDrive },
-  { pattern: /google[\s_-]?(?:workspace|chat|docs|sheets|cloud)|vertex/i, icon: ICONS.googleWorkspace },
+  { pattern: /google[\s_-]?(?:workspace|chat|docs|sheets|cloud)|\bvertex[\s_-]?ai\b/i, icon: ICONS.googleWorkspace },
   { pattern: /\bagentmail\b|\bhimalaya\b|\bimap\b|\bsmtp\b|电子邮箱|收件箱/i, icon: ICONS.email },
 
   // Productivity & Notes & Docs
   { pattern: /\bsiyuan\b|思源笔记/i, icon: ICONS.siyuan },
   { pattern: /\bobsidian\b/i, icon: ICONS.obsidian },
   { pattern: /\bnotion\b/i, icon: ICONS.notion },
-  { pattern: /\blinear\b/i, icon: ICONS.linear },
+  {
+    pattern: /(?<!non[\s_-]?)(?<!multi[\s_-]?)\blinear(?![\s_-]?(?:regression|algebra|model|programming|search|equation|time|scale|gradient|interpolat))\b/i,
+    icon: ICONS.linear,
+    primaryOnly: true,
+  },
   { pattern: /\bjira\b/i, icon: ICONS.jira },
   { pattern: /\bairtable\b/i, icon: ICONS.airtable },
   { pattern: /\bfigma\b/i, icon: ICONS.figma },
-  { pattern: /\bsketch\b/i, icon: ICONS.sketch },
+  { pattern: /\bsketch\b/i, icon: ICONS.sketch, primaryOnly: true },
   { pattern: /\bexcalidraw\b/i, icon: ICONS.excalidraw },
   { pattern: /\btldraw\b/i, icon: ICONS.tldraw },
-  { pattern: /\bexcel\b|\bxlsx\b|\bopenpyxl\b|\bspreadsheet/i, icon: ICONS.excel },
+  { pattern: /\bxlsx\b|\bopenpyxl\b|\bspreadsheet|microsoft[\s_-]?excel|\bms[\s_-]?excel\b/i, icon: ICONS.excel },
+  { pattern: /\bexcel(?![\s_-]+(?:at|in|with)\b)\b/i, icon: ICONS.excel, primaryOnly: true },
   { pattern: /\bpowerpoint\b|\bpptx?\b|演示文稿|幻灯片/i, icon: ICONS.powerpoint },
   { pattern: /\bmicrosoft[\s_-]?office\b|\bdocx\b/i, icon: ICONS.office },
   { pattern: /\bpdf\b/i, icon: ICONS.pdf },
@@ -403,7 +419,7 @@ const KEYWORD_RULES: readonly KeywordRule[] = [
   { pattern: /\bstripe\b/i, icon: ICONS.stripe },
   { pattern: /\btwilio\b/i, icon: ICONS.twilio },
   { pattern: /release[\s_-]?notes|\bchangelog\b|更新日志/i, icon: topicSvg("cat-notes", "#D97706") },
-  { pattern: /\bkanban\b|看板/i, icon: ICONS.kanban },
+  { pattern: /\bkanban\b|看板/i, icon: ICONS.kanban, primaryOnly: true },
   { pattern: /wander[\s_-]?memory|wander[\s_-]?wiki|记忆星图/i, icon: ICONS.wanderMemory },
 
   // IM & Social & Communication
@@ -416,11 +432,11 @@ const KEYWORD_RULES: readonly KeywordRule[] = [
   { pattern: /\bslack\b/i, icon: ICONS.slack },
   { pattern: /\bdiscord\b/i, icon: ICONS.discord },
   { pattern: /\bwhatsapp\b/i, icon: ICONS.whatsapp },
-  { pattern: /\bteams\b|microsoft\s+teams/i, icon: ICONS.teams },
+  { pattern: /microsoft[\s_-]?teams|\bms[\s_-]?teams\b/i, icon: ICONS.teams },
   { pattern: /\bimessage\b|\bbluebubbles\b/i, icon: ICONS.imessage },
   { pattern: /apple[\s_-]?notes/i, icon: ICONS.appleNotes },
   { pattern: /apple[\s_-]?reminders/i, icon: ICONS.appleReminders },
-  { pattern: /\bapple\b|\bmacos\b|\bfindmy\b/i, icon: ICONS.apple },
+  { pattern: /\bapple\b|\bfindmy\b/i, icon: ICONS.apple, primaryOnly: true },
 
   // Media & Content & Social
   { pattern: /\byoutube\b/i, icon: ICONS.youtube },
@@ -429,24 +445,28 @@ const KEYWORD_RULES: readonly KeywordRule[] = [
   { pattern: /\breddit\b/i, icon: ICONS.reddit },
   { pattern: /\bxitter\b|\bxurl\b|\btwitter\b|\bx\s*\/\s*twitter\b/i, icon: ICONS.xSocial },
   { pattern: /\bblogwatcher\b/i, icon: ICONS.blogwatcher },
-  { pattern: /\brss\b|\batom\b|订阅源/i, icon: ICONS.rssFeeds },
+  { pattern: /\brss\b|\batom[\s_-]?feed\b|rss\s*\/\s*atom|订阅源/i, icon: ICONS.rssFeeds },
   { pattern: /\bsongsee\b|频谱/i, icon: ICONS.audioSpectrum },
   { pattern: /\barxiv\b/i, icon: ICONS.arxiv },
   { pattern: /\bminecraft\b/i, icon: ICONS.minecraft },
-  { pattern: /\bopenhue\b|\bhue\b|智能家居/i, icon: ICONS.smartHome },
-  { pattern: /\bmaps?\b|openstreetmap|地图/i, icon: ICONS.maps },
+  { pattern: /\bopenhue\b|philips[\s_-]?hue|智能家居/i, icon: ICONS.smartHome },
+  { pattern: /google[\s_-]?maps|\bopenstreetmap\b|\bmapbox\b|地图查询|路径规划|谷歌地图|高德地图/i, icon: ICONS.maps },
   { pattern: /\bcomic\b|漫画/i, icon: ICONS.comic },
   { pattern: /pixel[\s_-]?art|像素画/i, icon: ICONS.pixelArt },
 
   // Dev & Cloud & Data & Databases & Crypto
-  { pattern: /\bgithub\b|\bgh[\s_-]?cli\b/i, icon: ICONS.github },
+  { pattern: /\bgithub\b|\bgh[\s_-]?cli\b/i, icon: ICONS.github, primaryOnly: true },
   { pattern: /\bpr[\s_-]?lens\b|\bpr[\s_-]?diff\b/i, icon: ICONS.prLens },
-  { pattern: /\bgit\b/i, icon: ICONS.git },
-  { pattern: /\bdocker\b|\bcontainer/i, icon: ICONS.docker },
+  { pattern: /\bgit\b/i, icon: ICONS.git, primaryOnly: true },
+  { pattern: /\bdocker\b|\bdockerfile\b|\bdocker[\s_-]?compose\b/i, icon: ICONS.docker },
   { pattern: /\bkubernetes\b|\bk8s\b/i, icon: ICONS.kubernetes },
   { pattern: /\bjupyter\b|\bipynb\b/i, icon: ICONS.jupyter },
   { pattern: /\bvs[\s_-]?code\b|\bvscode\b/i, icon: ICONS.vscode },
-  { pattern: /\bcursor\b/i, icon: ICONS.cursor },
+  {
+    pattern: /\bcursor(?![\s_-]?(?:based|paginat|position|blink|move|style|pointer|hover))\b/i,
+    icon: ICONS.cursor,
+    primaryOnly: true,
+  },
   { pattern: /\bantigravity\b|\bagy\b/i, icon: ICONS.antigravity },
   { pattern: /\bopencode\b/i, icon: ICONS.opencode },
   { pattern: /\bcomfyui\b/i, icon: ICONS.comfyui },
@@ -460,20 +480,25 @@ const KEYWORD_RULES: readonly KeywordRule[] = [
   { pattern: /\bcloudflare\b|\bwrangler\b/i, icon: ICONS.cloudflare },
   { pattern: /\baws\b|\bbedrock\b/i, icon: ICONS.aws },
   { pattern: /\bvercel\b|\bnext\.?js\b/i, icon: ICONS.vercel },
-  { pattern: /\breact\b/i, icon: ICONS.react },
-  { pattern: /\bnode\.?js\b|\bnode[\s_-]?inspect\b/i, icon: ICONS.nodejs },
-  { pattern: /\bpython\b|\bfastapi\b|\bdebugpy\b/i, icon: ICONS.python },
+  {
+    pattern: /\breact(?![\s_-]+(?:to|on|with|when)\b)\b/i,
+    icon: ICONS.react,
+    primaryOnly: true,
+  },
+  { pattern: /\bnode\.?js\b|\bnode[\s_-]?inspect\b/i, icon: ICONS.nodejs, primaryOnly: true },
+  { pattern: /\bpython\b|\bfastapi\b|\bdebugpy\b/i, icon: ICONS.python, primaryOnly: true },
   { pattern: /\bsolana\b/i, icon: ICONS.solana },
   { pattern: /\bethereum\b|\bevm\b|\bsolidity\b/i, icon: ICONS.ethereum },
   { pattern: /\bpolymarket\b/i, icon: ICONS.polymarket },
   { pattern: /\bwebhook/i, icon: ICONS.webhook },
   { pattern: /\bmcp\b|\bmcporter\b|\bfastmcp\b/i, icon: ICONS.mcp },
-  { pattern: /\bbox\b.*(?:云盘|drive|file|storage)|^box$/i, icon: ICONS.box },
+  { pattern: /\bbox\b.*(?:云盘|drive|file|storage)|^box$/i, icon: ICONS.box, primaryOnly: true },
 
   // Search / Browser / Web capability brands (existing bundled colorful assets)
   { pattern: /\bfirecrawl\b/i, icon: ICONS.firecrawl },
   { pattern: /\btavily\b/i, icon: ICONS.tavily },
-  { pattern: /\bbrave\b/i, icon: ICONS.brave },
+  { pattern: /\bbrave[\s_-]?(?:search|browser|api)\b/i, icon: ICONS.brave },
+  { pattern: /\bbrave\b/i, icon: ICONS.brave, primaryOnly: true },
   { pattern: /\bexa\b/i, icon: ICONS.exa },
   { pattern: /\bperplexity\b/i, icon: ICONS.perplexity },
   { pattern: /\bduckduckgo\b|\bddgs\b/i, icon: ICONS.duckduckgo },
@@ -482,24 +507,24 @@ const KEYWORD_RULES: readonly KeywordRule[] = [
   { pattern: /browser[\s_-]?use\b/i, icon: ICONS.browseruse },
   { pattern: /\blightpanda\b/i, icon: ICONS.lightpanda },
   { pattern: /\bchrome\b|\bchromium\b|\bbrowser[\s_-]?(?:agent|automation|control|mcp|plugin|tool)\b/i, icon: ICONS.chromium },
-  { pattern: /\bedge\b.*(?:browser|tts|语音)|^edge$/i, icon: ICONS.edge },
+  { pattern: /\bedge\b.*(?:browser|tts|语音)|^edge$/i, icon: ICONS.edge, primaryOnly: true },
   { pattern: /\belevenlabs\b/i, icon: ICONS.elevenlabs },
   { pattern: /\bfal(?:\.ai)?\b/i, icon: ICONS.fal },
   { pattern: /\bdeepinfra\b/i, icon: ICONS.deepinfra },
   { pattern: /\bkrea\b/i, icon: ICONS.krea },
   { pattern: /\bkeenable\b/i, icon: ICONS.keenable },
-  { pattern: /\bparallel\b/i, icon: ICONS.parallel },
+  { pattern: /parallel\.ai|\bparallel[\s_-]?(?:cli|search|web|api)\b|\bweb[\s_-]?parallel\b/i, icon: ICONS.parallel },
   { pattern: /\bgroq\b/i, icon: ICONS.groq },
   { pattern: /\bnvidia\b|\btensorrt\b/i, icon: ICONS.nvidia },
   { pattern: /\bopenrouter\b/i, icon: ICONS.openrouter },
-  { pattern: /\bnous\b/i, icon: ICONS.nous },
+  { pattern: /\bnous\b/i, icon: ICONS.nous, primaryOnly: true },
   { pattern: /\bsiliconflow\b|硅基流动/i, icon: ICONS.siliconflow },
   { pattern: /\bstepfun\b|阶跃星辰/i, icon: ICONS.stepfun },
   { pattern: /\bvolcengine\b|\bdoubao\b|火山方舟|豆包/i, icon: ICONS.doubao },
   { pattern: /\bxiaomi\b|\bmimo\b|小米/i, icon: ICONS.xiaomiMimo },
-  { pattern: /\bbailian\b|\bdashscope\b|\balibaba\b|阿里云|百炼/i, icon: ICONS.bailian },
-  { pattern: /\bhunyuan\b|\btencent\b|混元|腾讯/i, icon: ICONS.hunyuan },
-  { pattern: /\bbaidu\b|百度/i, icon: ICONS.baidu },
+  { pattern: /\bbailian\b|\bdashscope\b|\balibaba\b|阿里云|百炼/i, icon: ICONS.bailian, primaryOnly: true },
+  { pattern: /\bhunyuan\b|\btencent\b|混元|腾讯/i, icon: ICONS.hunyuan, primaryOnly: true },
+  { pattern: /\bbaidu\b|百度/i, icon: ICONS.baidu, primaryOnly: true },
 
   // AI Model families (@hermes/icons)
   { pattern: /\bgemini\b/i, icon: ICONS.gemini },
@@ -511,7 +536,7 @@ const KEYWORD_RULES: readonly KeywordRule[] = [
   { pattern: /\bzhipu\b|\bz\.ai\b|\bglm\b|智谱/i, icon: ICONS.glm },
   { pattern: /\bkimi\b|\bmoonshot\b|月之暗面/i, icon: ICONS.kimi },
   { pattern: /\bminimax\b/i, icon: ICONS.minimax },
-  { pattern: /\bmeta\b|\bllama\b/i, icon: ICONS.meta },
+  { pattern: /\bmeta[\s_-]?(?:ai|llama|model|cloud|ads|graph|business)\b|\bllama\b/i, icon: ICONS.meta, primaryOnly: true },
   { pattern: /\bmistral\b/i, icon: ICONS.mistral },
 ];
 
@@ -580,21 +605,49 @@ const DEFAULT_FALLBACK_ICON: CatalogResolvedIcon = topicSvg(
   "category",
 );
 
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=\s]+$/i;
+
 export function isSafeCatalogImageUrl(raw: string | null | undefined): boolean {
   const value = (raw ?? "").trim();
   if (!value) return false;
-  if (value.startsWith("data:image/")) return true;
+  if (value.toLowerCase().startsWith("data:")) {
+    return SAFE_DATA_IMAGE_RE.test(value);
+  }
   try {
     const parsed = new URL(value);
-    return parsed.protocol === "https:" && Boolean(parsed.hostname);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || !host.includes(".")) return false;
+    if (host.startsWith("[") || host.includes(":")) return false;
+    if (/^(?:169\.254\.|127\.)/.test(host) || host === "0.0.0.0") return false;
+    return true;
   } catch {
     return false;
   }
 }
 
-function matchKeywordRules(text: string): CatalogResolvedIcon | null {
+/**
+ * Strip plugin-catalog disclosure / runtime disclaimer boilerplate (e.g.
+ * `"Disclosure — Requires Node.js 18+, git, gh CLI from GitHub release archive"`)
+ * before running secondary prose brand matching.
+ */
+export function stripDisclosureBoilerplate(description: string): string {
+  const trimmed = description.trim();
+  if (!trimmed) return "";
+  return trimmed
+    .replace(/(?:^|[\s.(（])disclosure\s*(?:[—–:\-：]|--)\s*[\s\S]*$/i, "")
+    .trim();
+}
+
+function matchKeywordRules(
+  text: string,
+  includePrimaryOnly: boolean,
+): CatalogResolvedIcon | null {
   if (!text) return null;
   for (const rule of KEYWORD_RULES) {
+    if (!includePrimaryOnly && rule.primaryOnly) continue;
     if (rule.pattern.test(text)) {
       return rule.icon;
     }
@@ -619,19 +672,19 @@ export function resolveCatalogIcon(input: CatalogIconInput): CatalogResolvedIcon
     return EXACT_SLUG_MAP[leafSlug];
   }
 
-  const primaryText = [rawName, leafSlug, (input.title ?? "").trim()]
-    .filter(Boolean)
-    .join(" ");
-  const primaryHit = matchKeywordRules(primaryText);
-  if (primaryHit) return primaryHit;
-
-  const secondaryText = [
-    (input.description ?? "").trim(),
+  const primaryText = [
+    rawName,
+    leafSlug,
+    (input.title ?? "").trim(),
     ...(input.tags ?? []),
   ]
     .filter(Boolean)
     .join(" ");
-  const secondaryHit = matchKeywordRules(secondaryText);
+  const primaryHit = matchKeywordRules(primaryText, true);
+  if (primaryHit) return primaryHit;
+
+  const secondaryText = stripDisclosureBoilerplate(input.description ?? "");
+  const secondaryHit = matchKeywordRules(secondaryText, false);
   if (secondaryHit) return secondaryHit;
 
   const cat = (input.category ?? "").trim().toLowerCase();
