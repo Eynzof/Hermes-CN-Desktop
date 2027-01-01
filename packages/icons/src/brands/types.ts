@@ -44,6 +44,55 @@ export type ModelBrandId = (typeof MODEL_BRAND_IDS)[number];
 
 export type KnownModelBrandId = Exclude<ModelBrandId, "unknown">;
 
+export const CODING_AGENT_BRAND_IDS = [
+  "deepseek",
+  "openai",
+  "antigravity",
+  "claude",
+  "gemini",
+  "opencode",
+  "pi",
+  "zcode",
+  "qwen",
+  "kimi",
+  "qoder",
+  "codebuddy",
+  "trae",
+  "minimax",
+  "cursor",
+] as const;
+
+export type CodingAgentBrandId = (typeof CODING_AGENT_BRAND_IDS)[number];
+
+export type CodingAgentBrandInput =
+  | CodingAgentBrandId
+  | "dsh"
+  | "codex"
+  | "agy"
+  | "claude-code"
+  | "gemini-cli"
+  | "qwen-code"
+  | "kimi-code"
+  | "traecli"
+  | "mcode"
+  | "cursor-agent"
+  | "glm"
+  | (string & {});
+
+export interface CodingAgentBrandIconProps
+  extends Omit<SVGProps<SVGSVGElement>, "color" | "strokeWidth"> {
+  /** Coding agent brand or agent ID (e.g. "deepseek", "antigravity", "opencode", "pi", "zcode", "qoder", "codebuddy", "trae", "cursor"). */
+  brand: CodingAgentBrandInput | null | undefined;
+  /** Icon width and height in pixels (or CSS length). Defaults to 20. */
+  size?: number | string;
+  /** Color treatment: official brand palette ("color") or single-ink ("mono"). Defaults to "color". */
+  variant?: BrandIconVariant;
+  /** Optional explicit color override (applied to SVG currentColor). */
+  color?: string;
+  /** Optional stroke width forwarded to fallback duotone icon. */
+  strokeWidth?: number;
+}
+
 export interface ModelBrandResolveInput {
   model?: string | null;
   provider?: string | null;

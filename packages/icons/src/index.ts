@@ -10,6 +10,9 @@ export type {
   IconNodeTag,
 } from "./types";
 export {
+  CODING_AGENT_BRAND_IDS,
+  CODING_AGENT_BRAND_LABELS,
+  CodingAgentBrandIcon,
   IM_BRAND_LABELS,
   IM_PLATFORM_IDS,
   ImPlatformIcon,
@@ -17,9 +20,13 @@ export {
   MODEL_BRAND_LABELS,
   ModelBrandIcon,
   ModelFamilyIcon,
+  resolveCodingAgentBrand,
   resolveImPlatform,
   resolveModelBrand,
   type BrandIconVariant,
+  type CodingAgentBrandIconProps,
+  type CodingAgentBrandId,
+  type CodingAgentBrandInput,
   type ImPlatformBrandId,
   type ImPlatformIconProps,
   type ImPlatformInput,

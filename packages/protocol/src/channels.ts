@@ -208,12 +208,17 @@ export interface EnvironmentCheckResult {
   items: EnvironmentCheckItem[];
 }
 
-// 编码代理 CLI（Claude Code / Codex）深度检测（Rust coding_agents.rs，P-047）。
+// 编程 Agent CLI 深度检测（Rust coding_agents_registry.rs + coding_agents.rs）。
 export type CodingAgentLoginState = "logged_in" | "expired" | "not_logged_in" | "unknown";
+export type CodingAgentCategory = "featured" | "domestic" | "international";
 
 export interface CodingAgentStatus {
   id: string;
   label: string;
+  brandId?: string;
+  description?: string;
+  category?: CodingAgentCategory;
+  docsUrl?: string;
   installed: boolean;
   version?: string;
   path?: string;
