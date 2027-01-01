@@ -239,6 +239,16 @@ describe("ShellBrandHeader", () => {
     expect(appShellCss).toMatch(
       /\.sidebarTopStrip\s*\{[^}]*container:\s*sidebar-brand-strip\s*\/\s*inline-size/s,
     );
+
+    const headerRule = css.match(/(?:^|\n)\.header\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(headerRule).toContain("padding: 0 12px;");
+    expect(headerRule).not.toContain("padding-top:");
+    const macHeaderRule =
+      css.match(
+        /:global\(body\[data-hermes-host-os="macos"\]\[data-hermes-window-type="tauri"\]\)\s+\.header\s*\{[^}]*\}/,
+      )?.[0] ?? "";
+    expect(macHeaderRule).toContain("padding-top: 4px;");
+    expect(macHeaderRule).not.toContain("transform:");
   });
 
   it("renders RailBrandHeader and compact version tag states within 72px rail budget without losing full title/aria-label", () => {

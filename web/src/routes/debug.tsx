@@ -119,23 +119,33 @@ export function DebugRoute({ showHubTabs = true }: { showHubTabs?: boolean } = {
                 </div>
               )}
             </div>
-            <div className={s.debugHeroActions}>
-              {canGiveFeedback() && (
-                <Button variant="solid" tone="accent" onClick={() => openFeedback()}>应用内反馈与诊断上报</Button>
-              )}
-              <Button
-                variant={canGiveFeedback() ? "outline" : "solid"}
-                tone={canGiveFeedback() ? "neutral" : "accent"}
-                onClick={handleExport}
-                disabled={!canExport || exporting}
-              >
-                {exporting ? <LoadingIndicator size="xs" /> : <DocBundleIcon size={12} />}
-                导出诊断包
-              </Button>
-              <Button size="sm" variant="plain" onClick={() => void openExternalUrl(developerUrl)}>
-                开发者可前往 GitHub 提交问题 ↗
-              </Button>
-              <span><DocFolderOpenIcon size={12} /> 导出后自动打开所在文件夹</span>
+            <div className={s.debugHeroActions} data-debug-hero-actions="true">
+              <div className={s.debugHeroButtonRow}>
+                {canGiveFeedback() && (
+                  <Button variant="solid" tone="accent" onClick={() => openFeedback()}>应用内反馈与诊断上报</Button>
+                )}
+                <Button
+                  variant={canGiveFeedback() ? "outline" : "solid"}
+                  tone={canGiveFeedback() ? "neutral" : "accent"}
+                  onClick={handleExport}
+                  disabled={!canExport || exporting}
+                >
+                  {exporting ? <LoadingIndicator size="xs" /> : <DocBundleIcon size={12} />}
+                  导出诊断包
+                </Button>
+              </div>
+              <div className={s.debugHeroMetaRow}>
+                <Button
+                  variant="plain"
+                  className={s.debugHeroMetaLink}
+                  title="可将已脱敏的诊断信息交给你的 AI 助手，代为向 GitHub 仓库提交 Issue"
+                  onClick={() => void openExternalUrl(developerUrl)}
+                >
+                  让你的 AI 向 GitHub 仓库上报 Issue ↗
+                </Button>
+                <span className={s.debugHeroMetaDot} aria-hidden="true">·</span>
+                <span className={s.debugHeroMetaHint}><DocFolderOpenIcon size={12} /> 导出后自动打开文件夹</span>
+              </div>
             </div>
           </div>
           <DebugSection showHeading={false} fillHeight />
