@@ -29,7 +29,7 @@ export function CommunityWikiRailFallback({ onContextMenu }: CommunityWikiRailFa
         data-rail-item="knowledge"
         aria-label="记忆星图"
         aria-current={active ? "page" : undefined}
-        title="记忆星图（Wander Memory）"
+        title="记忆星图（WanderMemory）"
         onClick={() => navigate("/knowledge")}
         onContextMenu={onContextMenu}
         data-no-drag

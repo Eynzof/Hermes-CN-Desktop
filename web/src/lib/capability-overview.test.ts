@@ -115,7 +115,7 @@ describe("capability-overview targets and status mapping", () => {
     expect(res.find((c) => c.id === "external")).toEqual({
       id: "external",
       state: "configured",
-      detail: "个人记忆星图（Wander Memory）",
+      detail: "个人记忆星图（WanderMemory）",
     });
     expect(res.find((c) => c.id === "memory")).toEqual({
       id: "memory",

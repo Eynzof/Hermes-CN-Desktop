@@ -158,7 +158,7 @@ export const CORE_MODEL_ITEMS: readonly CapabilityItem[] = [
   { label: "能力总览", path: "/capabilities", icon: DocTreeIcon, shortcutId: "capabilities", title: "查看当前档案的核心能力就绪状态，点击直达对应配置页" },
   { label: "模型", path: "/models", icon: AiModelIcon, shortcutId: "models", title: "管理主模型、账号订阅、辅助模型、上下文压缩与多模型协作", matches: isModelsHubRoute, children: MODEL_SUB_ITEMS },
   { label: "记忆系统", path: "/memory", icon: AiMemoryIcon, shortcutId: "memory", title: "管理内置记忆、跨工具记忆与外置记忆后端", matches: isMemorySystemRoute, children: MEMORY_SUB_ITEMS },
-  { label: "记忆星图", path: "/wiki", icon: NavDocsIcon, title: "个人记忆星图（Wander Memory）：星盘观测、文档阅读与待决定事项" },
+  { label: "记忆星图", path: "/wiki", icon: NavDocsIcon, title: "个人记忆星图（WanderMemory）：星盘观测、文档阅读与待决定事项" },
 ];
 
 export const WEB_MULTIMODAL_ITEMS: readonly CapabilityItem[] = [

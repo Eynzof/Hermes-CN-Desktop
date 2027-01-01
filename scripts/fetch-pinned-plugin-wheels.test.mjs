@@ -150,7 +150,7 @@ function createStagedTree(root, manifestData, extraFiles = {}) {
   return { bundledDir, stagedDir, stagedManifest };
 }
 
-test("real pinned-plugin-wheels.json passes strict schema validation and pins Wander Memory v0.2.1", () => {
+test("real pinned-plugin-wheels.json passes strict schema validation and pins WanderMemory v0.2.1", () => {
   const manifest = loadPinnedManifest(DEFAULT_MANIFEST_PATH);
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.wheels.length, 1);
