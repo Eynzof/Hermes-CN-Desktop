@@ -30,6 +30,7 @@ pub struct AppIdentity {
     pub update_repository: &'static str,
     pub updater_pubkey: &'static str,
     pub runtime_public_key_pem: &'static str,
+    pub runtime_legacy_public_key_pem: &'static str,
     pub ui_public_key_pem: &'static str,
     pub model_catalog_url: &'static str,
     pub skills_registry_url: &'static str,
@@ -69,6 +70,7 @@ pub const IDENTITY_ENV_KEYS: &[&str] = &[
     "HERMES_DESKTOP_UPDATE_REPOSITORY",
     "HERMES_DESKTOP_UPDATER_PUBKEY",
     "HERMES_DESKTOP_RUNTIME_PUBLIC_KEY_PEM",
+    "HERMES_DESKTOP_RUNTIME_LEGACY_PUBLIC_KEY_PEM",
     "HERMES_DESKTOP_UI_PUBLIC_KEY_PEM",
     "HERMES_DESKTOP_MODEL_CATALOG_URL",
     "HERMES_DESKTOP_SKILLS_REGISTRY_URL",
@@ -180,9 +182,19 @@ mod tests {
         assert_eq!(app.download_hosts, "hot-update-download.hermesagent.org.cn,hot-update-download-staging.hermesagent.org.cn,dl-desktop.hermesagent.org.cn");
         assert_eq!(app.update_repository, "Eynzof/Hermes-CN-Desktop");
         assert_eq!(config["plugins"]["updater"]["pubkey"], app.updater_pubkey);
-        assert_eq!(app.runtime_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqPkLQ4o67G2GMTgkQQQZXWwDBZM/4hqq5thSZSNhoC0=\n-----END PUBLIC KEY-----\n");
+        assert_eq!(app.runtime_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAD/mGEQQRe/FI2t5TUVeIKHXZg2sqV7WiPxMW1I6aEAc=\n-----END PUBLIC KEY-----\n");
+        assert_eq!(app.runtime_legacy_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqPkLQ4o67G2GMTgkQQQZXWwDBZM/4hqq5thSZSNhoC0=\n-----END PUBLIC KEY-----\n");
         assert_eq!(app.ui_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAEUkmxnTu6AjZ9KtuxGYwK28Pn+/O0d8CQoeEiTQdCaY=\n-----END PUBLIC KEY-----\n");
         assert_eq!(app.remote_config_public_key_pem, "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEASwQjl5hVYVdpZQ2SimrlnFP4tZ1d9PX4F9e/GClHbX8=\n-----END PUBLIC KEY-----\n");
+    }
+
+    #[test]
+    fn community_runtime_keys_are_distinct_ed25519_keys() {
+        use ed25519_dalek::{pkcs8::DecodePublicKey, VerifyingKey};
+        let app = APP_IDENTITY;
+        let primary = VerifyingKey::from_public_key_pem(app.runtime_public_key_pem).unwrap();
+        let legacy = VerifyingKey::from_public_key_pem(app.runtime_legacy_public_key_pem).unwrap();
+        assert_ne!(primary, legacy);
     }
 
     #[tokio::test]
@@ -270,7 +282,10 @@ mod tests {
                 assert!(url.unwrap().starts_with(base.trim_end_matches('/')));
             }
         }
-        assert_eq!(runtime_key.is_none(), app.runtime_public_key_pem.is_empty());
+        assert_eq!(
+            runtime_key.is_none(),
+            app.runtime_public_key_pem.is_empty() && app.runtime_legacy_public_key_pem.is_empty()
+        );
         assert_eq!(ui_key.is_none(), app.ui_public_key_pem.is_empty());
         if let Some(id) = option_env!("HERMES_DESKTOP_APP_IDENTIFIER").filter(|s| !s.is_empty()) {
             assert_eq!(app.app_identifier, id.trim());

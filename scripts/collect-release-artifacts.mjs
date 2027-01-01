@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { safeReleaseAssetName } from "./release-artifact-name.mjs";
 
@@ -43,29 +43,43 @@ const suffixes = {
 if (!suffixes) throw new Error(`不支持 release platform：${platform}`);
 
 const bundleRoot = path.resolve("target", target, "release", "bundle");
-const candidates = filesUnder(bundleRoot).filter((file) => suffixes.some((suffix) => file.endsWith(suffix)));
 const portableRoot = path.resolve("target", "portable");
-try {
-  candidates.push(...filesUnder(portableRoot).filter((file) => file.endsWith(".zip")));
-} catch {
-  // Linux intentionally has no portable zip beyond AppImage.
+// Portable builds emit one top-level ZIP. The unpacked Windows staging
+// directory also contains the runtime ZIP, which is not a desktop installer.
+const portable = existsSync(portableRoot)
+  ? readdirSync(portableRoot, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".zip"))
+    .map((entry) => path.join(portableRoot, entry.name))
+  : [];
+const bundled = filesUnder(bundleRoot);
+const releaseSuffixes = [...suffixes, ".zip"];
+const candidates = [];
+for (const suffix of releaseSuffixes) {
+  const matches = suffix === ".zip" ? portable : bundled.filter((file) => file.endsWith(suffix));
+  if (matches.length > 1) {
+    throw new Error(`发现多个 ${suffix} 发布文件，请清理旧构建产物：${matches.join(", ")}`);
+  }
+  candidates.push(...matches);
 }
 
-mkdirSync(output, { recursive: true });
-const destinations = new Set();
+const sources = new Map();
 for (const source of candidates) {
   const sourceName = path.basename(source);
-  // Tauri names both Mac architectures <product>.app.tar.gz. Keep signed bytes
-  // intact while giving each archive/signature a distinct GitHub asset name.
-  const releaseName = platform === "darwin"
+  // Tauri uses <product>_<version>_<arch>... except for the unversioned
+  // <product>.app.tar.gz / .sig pair, which we label for each Mac architecture.
+  const macArchive = platform === "darwin" && /\.app\.tar\.gz(\.sig)?$/.test(sourceName);
+  const unversioned = macArchive && !/\d+\.\d+\.\d+/.test(sourceName);
+  const version = sourceName.split("_").at(-2);
+  if (!unversioned && (!version || version !== desktopPackage.version)) {
+    throw new Error(`发布文件版本不匹配，期望 ${desktopPackage.version}，请检查：${source}`);
+  }
+  const releaseName = unversioned
     ? sourceName.replace(/\.app\.tar\.gz(\.sig)?$/, `_${desktopPackage.version}_${arch}.app.tar.gz$1`)
     : sourceName;
   const fileName = safeReleaseAssetName(releaseName);
-  if (destinations.has(fileName)) throw new Error(`release asset 规范化后重名：${fileName}`);
-  destinations.add(fileName);
-  const destination = path.join(output, fileName);
+  if (sources.has(fileName)) throw new Error(`release asset 规范化后重名：${fileName}`);
   if (statSync(source).size <= 0) throw new Error(`release asset 为空：${source}`);
-  cpSync(source, destination);
+  sources.set(fileName, source);
 }
 
 const updaterFormats = {
@@ -77,10 +91,10 @@ const updaterFormats = {
   ],
 }[platform];
 const updaterArch = arch === "arm64" ? "aarch64" : "x86_64";
-const collectedNames = readdirSync(output);
+const collectedNames = [...sources.keys()];
 const assets = updaterFormats.map(({ suffix, target: updaterTarget, bundleType }) => {
   const updater = collectedNames.find((name) => name.endsWith(suffix));
-  if (!updater || !collectedNames.includes(`${updater}.sig`)) {
+  if (!updater || !sources.has(`${updater}.sig`)) {
     throw new Error(`缺少 ${platform}/${arch} ${bundleType} updater 包或 .sig`);
   }
   return {
@@ -92,6 +106,15 @@ const assets = updaterFormats.map(({ suffix, target: updaterTarget, bundleType }
     signatureFile: `${updater}.sig`,
   };
 });
+// Never let a signature or package left in the output satisfy this run.
+mkdirSync(output, { recursive: true });
+for (const name of readdirSync(output)) {
+  if (!sources.has(name) && releaseSuffixes.some((suffix) => name.endsWith(suffix))) {
+    throw new Error(`发布目录中有旧构建产物，请清理：${path.join(output, name)}`);
+  }
+}
+for (const [name, source] of sources) cpSync(source, path.join(output, name));
+
 const fragment = {
   schemaVersion: 1,
   desktopVersion: desktopPackage.version,

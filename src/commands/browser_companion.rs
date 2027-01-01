@@ -82,6 +82,7 @@ struct BrowserRuntimeConfig {
     managed_runtime_lifecycle_state: String,
     portable: bool,
     browser_companion: bool,
+    telemetry_disabled: bool,
 }
 
 const NATIVE_GATEWAY_COMPANION_DISABLED_MESSAGE: &str =
@@ -336,7 +337,7 @@ async fn handle_request(
                 cors_origin.as_ref(),
             ));
         }
-        let response = match runtime_config_response(&app, &token, port) {
+        let response = match runtime_config_response(&app.state::<AppState>(), &token, port) {
             Ok(response) => response,
             Err(error) => text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
         };
@@ -551,11 +552,10 @@ fn has_companion_token(request: &Request<Incoming>, expected: &str) -> bool {
 }
 
 fn runtime_config_response(
-    app: &tauri::AppHandle,
+    state: &AppState,
     token: &str,
     port: u16,
 ) -> Result<Response<CompanionBody>, AppError> {
-    let state = app.state::<AppState>();
     let inner = state.inner.lock()?;
     let control = crate::desktop_control::read();
     let installed = crate::process::runtime::read_current_record().is_some();
@@ -583,6 +583,7 @@ fn runtime_config_response(
         managed_runtime_lifecycle_state: lifecycle.to_string(),
         portable: crate::process::runtime::portable_mode_active(),
         browser_companion: true,
+        telemetry_disabled: super::gateway::telemetry_disabled_from_env(),
     };
     json_response(StatusCode::OK, &payload)
 }
@@ -963,6 +964,35 @@ fn with_cors(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn browser_runtime_serializes_process_telemetry_opt_out() {
+        use crate::update_config::UpdateTestEnv;
+        use pretty_assertions::assert_eq;
+
+        let root = tempfile::TempDir::new().unwrap();
+        let _root = UpdateTestEnv::set(crate::process::runtime::RUNTIME_ROOT_ENV, root.path());
+        let state = AppState::default();
+        let keys = ["HERMES_DISABLE_TELEMETRY", "HERMES_NO_ANALYTICS"];
+        let _restore = keys.map(UpdateTestEnv::unset);
+        for (left, right, expected) in [
+            (None, None, false),
+            (Some("1"), Some("0"), true),
+            (Some("false"), Some(" YES "), true),
+            (Some(" TrUe "), Some("off"), true),
+            (None, Some("on"), true),
+            (Some("0"), Some("false"), false),
+            (Some("no"), Some(""), false),
+        ] {
+            let _left = left.map(|v| UpdateTestEnv::set(keys[0], v));
+            let _right = right.map(|v| UpdateTestEnv::set(keys[1], v));
+            let response = runtime_config_response(&state, "test", PREFERRED_PORT).unwrap();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let config: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(config["telemetryDisabled"], expected);
+        }
+    }
 
     #[test]
     fn only_loopback_http_origins_are_allowed() {

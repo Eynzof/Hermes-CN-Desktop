@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fetchHash, releasePolicy, parseChecksums, verifyCandidate, verifyStage } from "./desktop-release-policy.mjs";
+import { fetchHash, releasePolicy, parseChecksums, verifyCandidate, verifyDownloads, verifyStage } from "./desktop-release-policy.mjs";
 
 const env = {
   RELEASE_ENVIRONMENT: "production", INPUT_CHANNEL: "stable", WINDOWS_SIGNING: "none",
@@ -59,6 +59,56 @@ test("candidate verification pins every downloaded byte and built environment to
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("download verification limits concurrency and checks full bytes and Range on both origins", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "hermes-downloads-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const assets = ["one.exe", "two.dmg", "three.deb"].map((fileName) => ({ fileName }));
+  const record = {
+    githubReleaseTag: env.RELEASE_TAG, desktopVersion: "0.9.0", desktopSha: "a".repeat(40),
+    releasePolicy: releasePolicy(env), assets,
+  };
+  const files = new Map(assets.map(({ fileName }) => [fileName, Buffer.alloc(2048, fileName)]));
+  files.set("release-record.json", Buffer.from(JSON.stringify(record)));
+  for (const [name, bytes] of files) writeFileSync(path.join(root, name), bytes);
+  const checksums = [...files].map(([name, bytes]) => `${hash(bytes)}  ${name}\n`).join("");
+  writeFileSync(path.join(root, "checksums.txt"), checksums);
+  const accepted = { ...env, GITHUB_REPOSITORY: "owner/desktop", CANDIDATE_SHA256: hash(checksums) };
+  const calls = [];
+  let active = 0;
+  let peak = 0;
+  let fault;
+  const fetchImpl = async (url, init) => {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+    const name = path.basename(url);
+    const bytes = files.get(name);
+    const mirror = url.startsWith(env.HOT_UPDATE_MIRROR_ORIGIN);
+    const range = init.headers?.Range;
+    calls.push([mirror, Boolean(range), name]);
+    if (range) {
+      assert.equal(range, "bytes=0-1023");
+      return new Response(bytes.subarray(0, 1024), {
+        status: fault === "range" && !mirror ? 200 : 206,
+        headers: { "content-range": `bytes 0-1023/${bytes.length}` },
+      });
+    }
+    const body = fault === "sha" && mirror ? bytes.subarray(0, -1) : bytes;
+    return new Response(body, { headers: mirror ? { "x-mirror-upstream": "github" } : {} });
+  };
+  await verifyDownloads(root, accepted, fetchImpl);
+  assert.equal(peak, 4);
+  for (const mirror of [false, true]) {
+    const names = (range) => calls.filter(([m, r]) => m === mirror && r === range).map(([, , name]) => name).sort();
+    assert.deepEqual(names(false), [...files.keys()].sort());
+    assert.deepEqual(names(true), assets.map((asset) => asset.fileName).sort());
+  }
+  fault = "sha";
+  await assert.rejects(verifyDownloads(root, accepted, fetchImpl), /SHA256/);
+  fault = "range";
+  await assert.rejects(verifyDownloads(root, accepted, fetchImpl), /Range 206/);
 });
 
 test("publishing accepts pinned drafts and promotion requires a public release", () => {

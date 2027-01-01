@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -33,8 +33,8 @@ test("collects the signed NSIS executable as the Windows updater asset", () => {
     mkdirSync(bundle, { recursive: true });
     mkdirSync(runtime, { recursive: true });
     writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "0.8.1-prototype.1" }));
-    writeFileSync(path.join(bundle, "Hermes Agent CN Desktop_0.8.1_x64-setup.exe"), "signed-nsis");
-    writeFileSync(path.join(bundle, "Hermes Agent CN Desktop_0.8.1_x64-setup.exe.sig"), "tauri-signature");
+    writeFileSync(path.join(bundle, "Hermes Agent CN Desktop_0.8.1-prototype.1_x64-setup.exe"), "signed-nsis");
+    writeFileSync(path.join(bundle, "Hermes Agent CN Desktop_0.8.1-prototype.1_x64-setup.exe.sig"), "tauri-signature");
     writeFileSync(path.join(runtime, "stable-win32-x64.json"), JSON.stringify({
       schemaVersion: 2,
       sourceCommit: "core-sha",
@@ -58,11 +58,84 @@ test("collects the signed NSIS executable as the Windows updater asset", () => {
       path.join(root, "release-assets", "release-fragment-win32-x64.json"),
       "utf8",
     ));
-    assert.equal(fragment.assets[0].fileName, "Hermes_Agent_CN_Desktop_0.8.1_x64-setup.exe");
-    assert.equal(fragment.assets[0].signatureFile, "Hermes_Agent_CN_Desktop_0.8.1_x64-setup.exe.sig");
+    assert.equal(fragment.assets[0].fileName, "Hermes_Agent_CN_Desktop_0.8.1-prototype.1_x64-setup.exe");
+    assert.equal(fragment.assets[0].signatureFile, "Hermes_Agent_CN_Desktop_0.8.1-prototype.1_x64-setup.exe.sig");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("rejects stale or ambiguous release inputs before copying a candidate", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "hermes-collect-warm-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bundle = path.join(root, "target", "test", "release", "bundle");
+  const portable = path.join(root, "target", "portable");
+  const runtime = path.join(root, "static", "bundled-runtime");
+  const output = path.join(root, "release-assets");
+  for (const dir of [bundle, portable, runtime, output]) mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: "1.2.3" }));
+  for (const platform of ["win32", "darwin"]) {
+    writeFileSync(path.join(runtime, `stable-${platform}-x64.json`), "{}");
+  }
+  const collect = (platform) => spawnSync(process.execPath, [
+    collector, "--platform", platform, "--arch", "x64", "--target", "test",
+    "--runtime-tag", "runtime-v1.0.3-cn.19", "--desktop-sha", "sha",
+  ], { cwd: root, encoding: "utf8" });
+  const exe = "Product_1.2.3_x64-setup.exe";
+  const dmg = "Product_1.2.3_x64.dmg";
+  const zip = "Product_1.2.3_x64-windows-portable.zip";
+  for (const name of [exe, exe + ".sig", dmg, "Product.app.tar.gz", "Product.app.tar.gz.sig"]) {
+    writeFileSync(path.join(bundle, name), "current");
+  }
+  writeFileSync(path.join(portable, zip), "portable");
+
+  for (const [platform, dir, name] of [
+    ["win32", bundle, "Other_1.2.3_x64-setup.exe"],
+    ["win32", bundle, "Old_1.2.2_x64-setup.exe.sig"],
+    ["darwin", bundle, "Old_1.2.2_x64.dmg"],
+    ["darwin", bundle, "Old.app.tar.gz"],
+    ["win32", portable, "Old_1.2.2_x64-windows-portable.zip"],
+  ]) {
+    const extra = path.join(dir, name);
+    writeFileSync(extra, "stale");
+    const result = collect(platform);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /发现多个/);
+    assert.ok(result.stderr.includes(name));
+    rmSync(extra);
+  }
+  for (const [platform, dir, name, version] of [
+    ["win32", bundle, exe, "1.2.30"],
+    ["win32", bundle, exe + ".sig", "1.2.3-rc.1"],
+    ["darwin", bundle, dmg, "11.2.3"],
+    ["win32", portable, zip, "1.2.2"],
+  ]) {
+    const current = path.join(dir, name);
+    const stale = path.join(dir, name.replace("1.2.3", version));
+    rmSync(current);
+    writeFileSync(stale, "stale");
+    const result = collect(platform);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /版本不匹配，期望 1\.2\.3/);
+    assert.ok(result.stderr.includes(path.basename(stale)));
+    rmSync(stale);
+    writeFileSync(current, "current");
+  }
+  assert.deepEqual(readdirSync(output), []);
+  const sig = exe + ".sig";
+  rmSync(path.join(bundle, sig));
+  writeFileSync(path.join(output, sig), "old signature");
+  assert.match(collect("win32").stderr, /缺少 .*updater/);
+  writeFileSync(path.join(bundle, sig), "new signature");
+  const staging = path.join(portable, "Product Portable", "bundled-runtime");
+  mkdirSync(staging, { recursive: true });
+  writeFileSync(path.join(staging, "runtime.zip"), "internal payload");
+  const clean = collect("win32");
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.deepEqual(readdirSync(output).sort(), [exe, sig, zip, "release-fragment-win32-x64.json"].sort());
+  assert.equal(readFileSync(path.join(output, sig), "utf8"), "new signature");
+  writeFileSync(path.join(output, "Other_1.2.2_x64-setup.exe"), "old installer");
+  assert.match(collect("win32").stderr, /发布目录中有旧构建产物/);
 });
 
 test("collects separate signed AppImage and Debian updater bytes", () => {
@@ -111,7 +184,7 @@ test("collects separate signed AppImage and Debian updater bytes", () => {
     assert.equal(readFileSync(path.join(output, deb.signatureFile), "utf8"), "tauri-deb-signature");
 
     for (const name of [fileName, debName]) {
-      rmSync(output, { recursive: true });
+      rmSync(output, { recursive: true, force: true });
       const signaturePath = path.join(bundle, `${name}.sig`);
       const signature = readFileSync(signaturePath);
       rmSync(signaturePath);

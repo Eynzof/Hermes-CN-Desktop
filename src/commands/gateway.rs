@@ -47,7 +47,7 @@ pub struct RuntimeConfig {
     pub telemetry_disabled: bool,
 }
 
-fn telemetry_disabled_from_env() -> bool {
+pub(super) fn telemetry_disabled_from_env() -> bool {
     ["HERMES_DISABLE_TELEMETRY", "HERMES_NO_ANALYTICS"]
         .iter()
         .any(|key| {

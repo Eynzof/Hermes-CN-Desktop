@@ -1,13 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createPublicKey } from "node:crypto";
 import { community, resolveAppIdentity, webIdentity } from "./app-identity.mjs";
 import { devRuntimeRoot, runtimeRootEnv } from "./dev-runtime-root.mjs";
 
 const example = { HERMES_DESKTOP_APP_IDENTIFIER: "org.example.reader" };
 const sources = ["site_base_url", "shell_update_endpoint", "release_manifest_url", "runtime_base_url", "ui_base_url",
   "download_url", "control_hosts", "download_hosts", "update_repository", "updater_pubkey",
-  "runtime_public_key_pem", "ui_public_key_pem", "remote_config_public_key_pem",
+  "runtime_public_key_pem", "runtime_legacy_public_key_pem", "ui_public_key_pem", "remote_config_public_key_pem",
   "model_catalog_url", "skills_registry_url", "skills_registry_root_key"];
+
+test("runtime defaults pin two distinct Ed25519 keys and overrides replace the full set", () => {
+  const { runtime_public_key_pem: primary, runtime_legacy_public_key_pem: legacy } = resolveAppIdentity({});
+  const keys = [primary, legacy].map((pem) => createPublicKey(pem));
+  for (const key of keys) assert.equal(key.asymmetricKeyType, "ed25519");
+  assert.equal(keys[0].equals(keys[1]), false);
+  for (const name of ["HERMES_DESKTOP_RUNTIME_PUBLIC_KEY_PEM", "HERMES_RUNTIME_UPDATE_PUBLIC_KEY_PEM_DEFAULT"]) {
+    const app = resolveAppIdentity({ [name]: "only-my-key" });
+    assert.equal(app.runtime_public_key_pem, "only-my-key");
+    assert.equal(app.runtime_legacy_public_key_pem, "");
+  }
+  assert.equal(resolveAppIdentity({ HERMES_DESKTOP_RUNTIME_LEGACY_PUBLIC_KEY_PEM: "custom" }).runtime_public_key_pem, "");
+});
 
 test("only official community builds keep the model catalog and both registry pins", () => {
   const pins = {
@@ -283,6 +297,7 @@ test("reject colliding names and unsafe path, scheme and script substitutions", 
     ["UPDATER_PUBKEY", "line1\nline2"],
     ["UPDATER_PUBKEY", "key\u0000bad"],
     ["RUNTIME_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\r\nAAAA\r\n-----END PUBLIC KEY-----"],
+    ["RUNTIME_LEGACY_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\u0000\n-----END PUBLIC KEY-----"],
     ["UI_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\u0000\n-----END PUBLIC KEY-----"],
     ["REMOTE_CONFIG_PUBLIC_KEY_PEM", "-----BEGIN PUBLIC KEY-----\u0000\n-----END PUBLIC KEY-----"],
     ["UPDATE_REPOSITORY", "../.."],

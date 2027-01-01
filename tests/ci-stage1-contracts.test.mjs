@@ -103,7 +103,7 @@ test("Rust CI test workflows disable debug symbols uniformly before rust-cache a
   }
 });
 
-test("QA and release desktop workflows keep distinct Rust cache prefixes and save only on main", () => {
+test("QA and release desktop workflows keep distinct Rust caches for main and release branches", () => {
   const qa = loadWorkflow("qa-desktop-candidate.yml");
   const rel = loadWorkflow("release-desktop.yml");
   const qaCache = qa.jobs.build.steps.find((s) => s.uses?.startsWith("Swatinem/rust-cache"));
@@ -111,8 +111,9 @@ test("QA and release desktop workflows keep distinct Rust cache prefixes and sav
 
   assert.ok(qaCache && relCache);
   assert.notEqual(qaCache.with?.["prefix-key"], relCache.with?.["prefix-key"]);
-  assert.equal(qaCache.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}");
-  assert.equal(relCache.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}");
+  const saveIf = "${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}";
+  assert.equal(qaCache.with?.["save-if"], saveIf);
+  assert.equal(relCache.with?.["save-if"], saveIf);
 });
 
 test("web-e2e runs fast core smoke on PR/main and full suite on release/dispatch, with read-only permissions and local-e2e dedupe", () => {
