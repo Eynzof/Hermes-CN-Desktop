@@ -1,0 +1,617 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2027-01-01",
+  "releases": [
+    {
+      "version": "1.1.1",
+      "date": "2027-01-01",
+      "summary": "Windows / macOS / Linux x64 全平台正式版（自 1.0.6 以来累计 380+ 项更新），内置 1.0.3-cn.19 与 WanderMemory v0.2.1。",
+      "kernelVersion": "1.0.3-cn.19",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Desktop/releases/tag/v1.1.1",
+      "items": [
+        {
+          "category": "feature",
+          "title": "开箱内置个人记忆星图 WanderMemory v0.2.1",
+          "description": "安装包默认内置个人版记忆引擎插件（遵循 PolyForm Noncommercial License 1.0.0），侧栏一级入口「记忆星图」支持浏览、筛选、搜索与编辑结构化记忆节点，提供时间轴热力回溯、离线高清星图名片导出与对话召回一键定位；对话内记忆工具卡片全面中文化并区分读取与写入标签，内核同步补齐插件热挂载刷新。"
+        },
+        {
+          "category": "feature",
+          "title": "火山引擎豆包语音服务全链路接入",
+          "description": "原生支持豆包实时语音对话、流式语音识别与 V3 语音合成；语音设置页提供一键开启识别与回复朗读、延迟连通性探测与音色试听，全部凭据保留在内核侧不回传前端，并严格执行自动朗读总开关与纯语音轮次过滤。"
+        },
+        {
+          "category": "feature",
+          "title": "长期目标与会话内循环控制（/goal、/loop、Heartbeat）",
+          "description": "新增 `/goal`、`/loop` 与 Heartbeat 会话内长期目标跟踪与循环调度视图，长程多步任务的执行阶段、轮次进度与随时中断更直观；同步恢复蜂群模式「关闭 / Swarm / Zerg」说明卡片与重试等待即时打断切模型。"
+        },
+        {
+          "category": "feature",
+          "title": "社区一键体检与配置文件行号定位",
+          "description": "新增社区桌面版一键体检，自动汇总本机环境、托管内核与服务连接状态，精确定位配置文件语法与字段错误所在行号，并支持一键脱敏导出排障信息。"
+        },
+        {
+          "category": "feature",
+          "title": "MCP 单工具精细开关、常驻直调与技能安全扫描",
+          "description": "支持按单个工具粒度勾选启用或禁用 MCP 工具，并将高频服务或单工具钉选为常驻直调；官方技能库安装前可直接预览技能包内脚本与文档源码并运行静态风险扫描。"
+        },
+        {
+          "category": "feature",
+          "title": "辅助模型一键测连通与私网代理旁路扩展",
+          "description": "辅助视觉、摘要等模型编辑卡片新增一键测试连接并严防跨主机凭据泄露；桌面全局代理旁路规则补齐 Tailscale `100.64.0.0/10` 与常见容器本地域名，并升级 macOS 电脑操控两步式权限引导与原生驱动打包。"
+        },
+        {
+          "category": "feature",
+          "title": "统一文件与图片预览器与冷启动离线 PE 自救",
+          "description": "退役旧版独立图片灯箱，全站图片与工作区产物统一接入受控预览模态与图像舞台（补齐精确端口 CSP、版本修订保存与跨档案护栏）；冷启动新增 5 步实时进度条，引擎启动异常可直通极简离线 PE 自救页并一键复制脱敏排障提示词。"
+        },
+        {
+          "category": "feature",
+          "title": "HEIC / HEIF 自动转图与手机局域网 Web 抽屉",
+          "description": "macOS 与 Windows 选图、拖拽和粘贴 HEIC/HEIF 照片自动转为标准 JPEG/PNG 并校正方向，快速拦截伪造扩展名文件；手机内网访问 Web 控制台时左侧双栏自动收起为滑出抽屉并隐藏右侧栏，同步重构远程中文登录页。"
+        },
+        {
+          "category": "improvement",
+          "title": "强绑定单步软件更新与一键恢复内置界面",
+          "description": "软件更新彻底收口为桌面版与内置社区内核强绑定单步同步升级，消除壳与内核版本错配；重做高级更新选项并新增一键恢复内置界面能力，旧版 0.9.x / 1.0.x / 1.1.0 均可无损升级。"
+        },
+        {
+          "category": "improvement",
+          "title": "全站中文清扫、跨平台快捷键归一与中性完全权限开关",
+          "description": "清扫前端、内核与原生壳层英文残留、原始错误堆栈与生硬 HTTP 报错；建立跨平台快捷键单一映射并完善输入法保护；输入框右侧新增中性灰阶单会话「完全权限」胶囊，统一全站共享按钮原语、确认弹窗与原生文件导出提示。"
+        },
+        {
+          "category": "improvement",
+          "title": "三栏硬分区左轨、原位双击归档与 120Hz 零抽动优化",
+          "description": "锁定左侧导航三栏硬分区与纯纵向拖拽，记忆星图页左轨对齐 `72px` 无断层竖线、顶栏按钮等高对齐；待归档倒计时条支持原位双击直接归档；优化滚动热路径、长对话阅读锚点与产物抽屉 GPU 滑动零跳列，智能体卡片支持按需展开会话列表。"
+        },
+        {
+          "category": "fix",
+          "title": "多档案彻底隔离、视觉三态识别与终端/历史关键修复",
+          "description": "修复非默认档案代理自检、右侧预览栏与终端归属、上下文 MCP 开关与消息接入切档串表单，左侧栏多档案常显紧凑徽章；修复三态主模型视觉提示、离线模型视觉误判与自定义主模型辅助视觉回退；修复 WebKit 终端输入法吞字、历史工具回合拆分、旧库脏标题与网关探针重试。"
+        }
+      ]
+    },
+    {
+      "version": "1.1.0",
+      "date": "2026-12-31",
+      "summary": "1.1 全平台架构大版本（内核 1.0.3-cn.18，Linux x64 回归）：Git 审阅、统一终端、全局代理、外部工具、电脑操控、Telegram、蜂群与离线演示沙箱。",
+      "kernelVersion": "1.0.3-cn.18",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Desktop/releases/tag/v1.1.0",
+      "items": [
+        {
+          "category": "feature",
+          "title": "轻量「改动（Git）」审阅与一键安全提交",
+          "description": "右侧预览栏扩展为 6 标签（文件 / 改动 / 轨迹 / 产物 / 终端 / 子 Agent），提供语法高亮 Diff 对比、回合修改文件摘要卡、AI 生成提交说明、敏感文件防误提交提醒、保留部分改动、推送与创建 PR。"
+        },
+        {
+          "category": "feature",
+          "title": "全局命令行与持久化右侧终端统一重构",
+          "description": "共用浅色纯白、深色黑底与「浅色下保持深色」三态视觉规范，支持持久化 PTY 会话、保序输出回放、自动色彩协商以及托管社区内核路径与环境变量自动注入。"
+        },
+        {
+          "category": "feature",
+          "title": "全局网络代理（HTTP / HTTPS / SOCKS5）与外部工具接入",
+          "description": "桌面端统一接管模型调用、技能源与搜索流量并严格隔离本机回环；新增「外部工具接入」页一站式管理 `hermes` 系统命令、默认只读 `hermes mcp serve`、ACP 编辑器与本地 OpenAI 兼容接口。"
+        },
+        {
+          "category": "feature",
+          "title": "电脑操控（Computer Use）与 Telegram 六大消息平台补齐",
+          "description": "新增电脑操控设置页与带 SHA-256 校验的原生驱动国内镜像加速安装；新增 Telegram 接入向导与侧栏入口，完整覆盖飞书、微信、钉钉、企业微信、QQ 机器人与 Telegram，并重做五平台日常管理与主页频道卡。"
+        },
+        {
+          "category": "feature",
+          "title": "蜂群模式（Swarm / Zerg）、子 Agent 续聊与缓存共享",
+          "description": "支持多智能体蜂群切换、批量中断、对话内联委派卡片、全保真子 Agent 下钻追踪、同源子 Agent 实时续聊以及分支前缀缓存共享，复杂多步并行任务更省 Token。"
+        },
+        {
+          "category": "feature",
+          "title": "中文社区技能商店、中文 MCP 目录与智能报错提示",
+          "description": "内置经 Ed25519 验签的中文社区技能商店、中文 MCP 服务目录、常见报错智能排查提示，并新增本机 MCP 自动扫描与勾选批量导入。"
+        },
+        {
+          "category": "feature",
+          "title": "全功能离线演示沙箱、插件管理中心与统一通知收件箱",
+          "description": "支持一键进入多角色离线虚拟沙箱零密钥体验全部核心界面；新增 `/plugins` 插件管理中心；新增应用内通知中心，汇聚任务完成提醒与签名官方公告并支持免打扰设置。"
+        },
+        {
+          "category": "feature",
+          "title": "可视化定时任务编排器、人格设定改版与跨渠道会话中枢",
+          "description": "定时任务升级为单画布列表加 640px 抽屉，支持可视化周期选择、未来 3 次预览、漏跑补跑策略与停止/暂停分离；整体改版 `/soul` 人格设定页；桌面端实时镜像消息平台与手机会话并支持一键本地分叉与批量归档。"
+        },
+        {
+          "category": "feature",
+          "title": "页内 SKILL.md 编辑器、离线技能包与工作区富文件画布",
+          "description": "支持在桌面端直接编辑技能文档并加防覆盖锁，随包集成离线官方可选技能与精选元技能；右侧预览新增工作区实时文件流、表格预览、原生快照与交互式富产物画布。"
+        },
+        {
+          "category": "feature",
+          "title": "模型回退链界面、应用内脱敏反馈与全文命令搜索",
+          "description": "新增模型回退链配置、自定义端点分层诊断与刷新后的服务商目录；内置反馈提单自动附带可审阅脱敏诊断与匿名回执；升级命令面板 FTS5 全文检索。"
+        },
+        {
+          "category": "improvement",
+          "title": "常驻内核连接重构、上海热配置主源与 CNB 国内加速",
+          "description": "切换至新一代常驻内核连接层与单档案托管网关隔离，补齐 WebView 自愈、内存看门狗与系统级文件粘贴；热配置默认切至上海主源并强制 Ed25519 验签，发版资产自动镜像至 CNB 国内源。"
+        },
+        {
+          "category": "improvement",
+          "title": "Linux x64 全平台回归、导航架构与稳定性全面加固",
+          "description": "Linux x64（`.deb` / `.AppImage`）正式回归 1.1 系列；实现内核异常自动回滚上次正常版本、双主题对比度门禁、窄窗全高覆层、回合精准用量归因、优雅退出关停网关与备份可读性校验。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.8",
+      "date": "2026-12-29",
+      "summary": "桌面三列壳层、产物库、CodeMirror 6、企微/QQ 接入、文件检查点、会话轨迹、局域网 Web 访问与 120Hz 高刷性能全面重构。",
+      "kernelVersion": "1.0.3-cn.16",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Desktop/releases/tag/v1.0.8",
+      "items": [
+        {
+          "category": "feature",
+          "title": "纯净全幅三列工作台、克制小圆角与双社区主题",
+          "description": "升级为左图标轨 + 412px 可调宽侧栏 + 主画布的纯净三列壳层，收敛为社区浅色与深色两套纯净冷灰白主题，全面采用克制小圆角语言，并引入置顶虚拟文件夹与一键 AI 整理会话。"
+        },
+        {
+          "category": "feature",
+          "title": "155 枚双色调图标库与官方品牌图标体系",
+          "description": "上线统一双色调精密图标库与模型/消息平台官方品牌图标，采用透明自适应金字塔标、Apple HIG 程序坞图标及 macOS / Windows 透视金字塔托盘图标。"
+        },
+        {
+          "category": "feature",
+          "title": "三界面产物库、对话内联产物卡与 CodeMirror 6 编辑器",
+          "description": "推出可视化产物缩略图画廊、幻灯片与多格式渲染、离线预览沙箱和超百条分页，对话流直出可点击内联产物卡片；右侧文件预览升级为支持主题自适应与安全护栏的 CodeMirror 6 编辑器。"
+        },
+        {
+          "category": "feature",
+          "title": "企业微信与 QQ 机器人图形化接入向导",
+          "description": "新增 `/im/wecom` 与 `/im/qq` 图形化配置向导，支持 AES-GCM 扫码绑定、实时连接状态回传与 Markdown 自动降级。"
+        },
+        {
+          "category": "feature",
+          "title": "图形化文件检查点回退与 5 标签会话轨迹检视",
+          "description": "可视化查看回合文件修改快照并支持联动撤销回退；右侧预览栏新增 5 标签会话轨迹视图（Trace）与宽幅分栏模式，复杂工具链执行一目了然。"
+        },
+        {
+          "category": "feature",
+          "title": "MoA 工作台、双栏档案编辑器与默认个人助理智能体",
+          "description": "重做 MoA 预设配置与回合展示面板、左选右编双栏档案工作台与双栏新建群聊向导；新增默认个人助理智能体并支持在对话列表内就地展开 Bot 会话。"
+        },
+        {
+          "category": "feature",
+          "title": "独立订阅分页、本地 AI 网关发现与改版模型选择器",
+          "description": "拆分独立订阅套餐页，支持零密钥状态发现本机已装 AI 工具网关，全面重做模型选择器并增加提供方筛选标签。"
+        },
+        {
+          "category": "feature",
+          "title": "局域网 Web 访问（Basic Auth）与后台守护服务",
+          "description": "支持同局域网设备通过带密码鉴权的浏览器安全访问本机工作台；上线独立「后台服务」页、动态托盘及 Windows 退出进程清理。"
+        },
+        {
+          "category": "feature",
+          "title": "重做 3 步首启引导、待审核记忆 Diff 与编码代理拓展",
+          "description": "重做 3 步首次运行引导（首步可直选统计开关）；记忆页支持待审核条目 Diff 确认/丢弃；内置 `dsh` 与 `gemini-cli` 编码代理委派技能与追踪卡并锁定 3 项核心必需技能。"
+        },
+        {
+          "category": "improvement",
+          "title": "120Hz 高刷平滑滚动、3px 极细悬浮滚条与弹簧动效",
+          "description": "解锁 macOS 120Hz 渲染与硬件区分鼠标滚轮无级平滑，移植 3px 零占位极细悬浮滚动条，统一折叠、侧栏与消息发送弹簧动效及小团子活球感微动效。"
+        },
+        {
+          "category": "improvement",
+          "title": "O(视口) 瞬切会话、平滑吐字与设置中枢收敛",
+          "description": "引入尾窗分页、会话保活池、内核免锁瞬开与自适应平滑流式渲染；新增流式重试逐秒倒计时与立即尝试、4 秒原位归档撤销、Lezer 代码高亮与多格式剪贴板贴图；14 项高级入口收敛为 5 个标签中枢。"
+        },
+        {
+          "category": "fix",
+          "title": "滚动撕裂、焦点黑线、切档闪屏与安装升级加固",
+          "description": "修复跨栏滚动撕裂、按 Esc 底部焦点黑线、切档或重启内核闪离线壳、Tooltip 裁切与悬停误改摘要；强化路由防串味、同源会话恢复防丢回合、鉴权本机停机与 Windows NSIS 升级数据保护。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.6",
+      "date": "2026-12-26",
+      "kernelVersion": "1.0.3-cn.13",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Desktop/releases/tag/v1.0.6",
+      "items": [
+        {
+          "category": "feature",
+          "title": "Bot 模式、多智能体名册与钉钉扫码接入",
+          "description": "支持多档案并行对话、自定义小团子头像、常驻后台网关与开机自启；「消息接入」新增钉钉扫码向导，完整覆盖飞书、微信与钉钉图形化配置。"
+        },
+        {
+          "category": "feature",
+          "title": "多 Agent 群聊协作与原生任务看板",
+          "description": "多角色智能体可在群聊中通过 `@` 自动接力讨论并收发文件附件；应用内原生看板支持自动认领推进任务，升级或重启前自动交回运行中任务。"
+        },
+        {
+          "category": "feature",
+          "title": "上下文占用分析器与内置技能一键开关",
+          "description": "在界面中按技能、工具集、MCP 与记忆拆解查看 Token 占用并与自动压缩阈值联动；支持按分类批量开关内置技能。"
+        },
+        {
+          "category": "improvement",
+          "title": "透视金字塔应用图标与数据分析统计",
+          "description": "应用图标更新为透视金字塔风格，完善 `/analytics` 页面的缓存命中与推理 Token 统计展示。"
+        },
+        {
+          "category": "fix",
+          "title": "聊天时间线回合对齐、OAuth 回环与网关关停",
+          "description": "修复长对话与首轮快发时的消息重复、乱序与拆条；修复 PKCE OAuth 浏览器授权自动回环轮询；Windows 与 macOS 退出、切档和升级前统一有序关停网关。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.5",
+      "date": "2026-12-23",
+      "kernelVersion": "1.0.3-cn.5",
+      "items": [
+        {
+          "category": "improvement",
+          "title": "高频聊天交互与多会话性能加固",
+          "description": "重构批量澄清提问、续发回复、剪贴板粘贴图片、小米 MiMo 型号适配与输入法回车体验；同一窗口开启大量对话时不再越用越慢。"
+        },
+        {
+          "category": "fix",
+          "title": "首轮重复回复、群聊重试代次与异常环境启动",
+          "description": "修复新对话首轮刚答完即追问导致的重复展示；「停止全部讨论」后的重试严格绑定成员与执行代次；修复 `PATH` 含空字符及无 BOM UTF-16 `.env` 导致的启动失败。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.4",
+      "date": "2026-12-21",
+      "kernelVersion": "1.0.3-cn.4",
+      "items": [
+        {
+          "category": "feature",
+          "title": "原生应用内看板与项目工作目录在线迁移",
+          "description": "看板升级为应用内原生视图并支持指针拖拽流转；项目文件夹支持在线修改路径，并可将已有对话迁移至其它项目。"
+        },
+        {
+          "category": "feature",
+          "title": "群聊附件排队发送与成员资料卡",
+          "description": "群聊输入框支持直接发送图片与文件，回答进行中发出的消息自动排队；支持选中复制消息、点击成员头像查看资料卡及话题延续。"
+        },
+        {
+          "category": "improvement",
+          "title": "默认小团子头像与统一选择器控件",
+          "description": "智能体与档案默认头像统一升级为内置彩色小团子；下拉框与表单控件统一为共享样式并对齐 4px 视觉栅格。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3",
+      "date": "2026-12-16",
+      "kernelVersion": "1.0.3-cn.3",
+      "items": [
+        {
+          "category": "feature",
+          "title": "桌面端 1.0 架构对齐与智能体传话协作",
+          "description": "桌面端版本与 `1.0.3` 社区内核正式对齐，推出智能体名册、常驻对话与跨智能体传话，并新增自定义模型上下文窗口配置。"
+        },
+        {
+          "category": "improvement",
+          "title": "审批默认策略与网关看门狗稳定性",
+          "description": "优化高风险命令默认审批模式；手动启动网关时自动清零看门狗重试额度，升级后自动停止旧版残留网关并切换至内置内核。"
+        },
+        {
+          "category": "fix",
+          "title": "接管内核自愈与 Windows 子进程清理",
+          "description": "修复接管内核异常退出后的自动拉起流程，确保启动未完成即退出时同步回收子进程与控制台窗口。"
+        }
+      ]
+    },
+    {
+      "version": "0.9.7",
+      "date": "2026-12-05",
+      "kernelVersion": "0.21.0-cn.27",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Desktop/releases/tag/v0.9.7",
+      "items": [
+        {
+          "category": "improvement",
+          "title": "晚到流式事件归并与高频输出渲染优化",
+          "description": "优化流式事件乱序到达时的时间线归并策略，降低连续工具调用期间的界面重绘频率与内存波动。"
+        },
+        {
+          "category": "fix",
+          "title": "社区入口离线缓存与休眠唤醒重连",
+          "description": "改进离线与代理环境下的社区二维码回退体验，修复系统休眠唤醒后的网关重连与状态栏同步。"
+        }
+      ]
+    },
+    {
+      "version": "0.9.5",
+      "date": "2026-12-02",
+      "kernelVersion": "0.21.0-cn.25",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Desktop/releases/tag/v0.9.5",
+      "items": [
+        {
+          "category": "improvement",
+          "title": "档案 ZIP 备份兼容性与内置资源完整替换",
+          "description": "强化全量档案备份导出的版本校验，覆盖升级时完整替换内置插件与运行时目录，避免跨版本残留文件引发冲突。"
+        },
+        {
+          "category": "fix",
+          "title": "备份序列号匹配与远程服务版本识别",
+          "description": "修复备份恢复时的版本序列误判，提升连接远程 Hermes CLI 实例时的版本探测与诊断提示准确度。"
+        }
+      ]
+    }
+  ],
+  "coreReleases": [
+    {
+      "version": "1.0.3-cn.19",
+      "date": "2027-01-01",
+      "summary": "补齐插件热挂载与回退围栏、豆包实时语音全链路、配置行号诊断、中文覆盖层、远程中文登录页及多档案模型探测与视觉能力关键修复。",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.19",
+      "items": [
+        {
+          "category": "feature",
+          "title": "插件宿主重放、热挂载刷新与辅助任务回退围栏",
+          "description": "补齐插件宿主重放机制、辅助任务回退安全围栏与热挂载刷新能力，让内置个人记忆星图 WanderMemory 等插件即装即用并与原有内置记忆互不干扰。"
+        },
+        {
+          "category": "feature",
+          "title": "火山引擎豆包实时通话、流式识别与 V3 语音合成",
+          "description": "内核原生接入豆包实时语音对话、流式语音识别与 V3 语音合成接口，配套延迟连通性探测与内核侧安全凭据管理，密钥绝不回传前端。"
+        },
+        {
+          "category": "feature",
+          "title": "配置文件行号定位诊断与官方技能包单文件源码预览",
+          "description": "新增配置文件语法与字段精确行号报错输出，支持安装前逐文件读取官方技能包内脚本与文档源码，并同步清理会话图片路径元数据。"
+        },
+        {
+          "category": "feature",
+          "title": "中文覆盖层、配置保存缓存即时刷新与结构化探测元数据",
+          "description": "补齐内核级中文 i18n 覆盖层，保存配置后即时重置内部缓存减少重启依赖，并输出结构化的路由守卫与消息通道连接测试元数据。"
+        },
+        {
+          "category": "feature",
+          "title": "远程网页工作台中文登录页与授权提示重构",
+          "description": "重写内核内置远程网页工作台登录与授权提示界面为简洁中文并优化移动端适配，提升局域网手机与远程浏览器接入体验。"
+        },
+        {
+          "category": "fix",
+          "title": "多档案模型探测与模型列表彻底作用域隔离",
+          "description": "修复多档案并发环境下 `provider.probe` 与 `provider.models` 越权串用默认档案配置或凭据的问题，确保每个档案独立探测与列举模型。"
+        },
+        {
+          "category": "fix",
+          "title": "剥离 UI 工作区包装标记防止会话标题异常落盘",
+          "description": "内核保存与提取会话标题前自动剥离工作区与图片包装标记，根治新会话标题误落盘为 `[Hermes UI Workspace]` 的问题。"
+        },
+        {
+          "category": "fix",
+          "title": "离线解析 Google AI Ultra 与中转模型视觉能力",
+          "description": "修复离线或弱网环境下 Google AI Ultra 与主流中转站模型视觉能力误判，以及命名自定义主模型辅助视觉回退链路失效的问题。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.18",
+      "date": "2026-12-31",
+      "summary": "合入蜂群协作、子 Agent 续聊与缓存共享、托管 SOCKS5 代理、只读 MCP 服务、签名中文技能源与权威每回合用量统计。",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.18",
+      "items": [
+        {
+          "category": "feature",
+          "title": "蜂群模式（Swarm / Zerg）协作合入稳定内核",
+          "description": "将 Swarm 与 Zerg 多智能体协作模式完整合入 1.0 稳定内核分支，支持单会话内多角色并行协作、结果汇聚与批量中止。"
+        },
+        {
+          "category": "feature",
+          "title": "子 Agent 实时续聊与分支前缀缓存共享",
+          "description": "支持对运行中或已完成的子 Agent 发起实时续聊，并开启分支前缀缓存共享，显著降低多子任务协作场景的重复上下文 Token 消耗。"
+        },
+        {
+          "category": "feature",
+          "title": "托管全局网络代理与冻结环境 SOCKS5 支持",
+          "description": "将托管网络代理（HTTP / HTTPS / SOCKS5）与打包冻结环境下的 SOCKS 依赖完整移植至 1.0 稳定内核，统一接管模型与工具外网流量。"
+        },
+        {
+          "category": "feature",
+          "title": "默认只读 `hermes mcp serve` 外部工具服务",
+          "description": "新增默认只读的 `hermes mcp serve` 命令，让外部编辑器与其他 AI 客户端安全接入本机 Hermes 上下文与查询能力。"
+        },
+        {
+          "category": "feature",
+          "title": "签名中文社区技能源与目录故障切换",
+          "description": "内置支持经签名验证的中文社区精选技能注册表，并提供目录源自动故障切换兜底，保障国内网络环境下稳定发现与安装技能。"
+        },
+        {
+          "category": "improvement",
+          "title": "权威每回合用量统计与缓存命中/截断口径对齐",
+          "description": "托管网关在每轮对话结束输出权威 `turn_usage` 统计数据，修正缓存命中率与截断轮次的计费统计偏差。"
+        },
+        {
+          "category": "improvement",
+          "title": "发布资产自动镜像至 CNB 国内源与会话标识透传",
+          "description": "打通运行时发布资产自动同步镜像至 CNB 国内公开源；推理请求透传 CommandCode 会话标识以提升服务端路由与缓存连续性。"
+        },
+        {
+          "category": "fix",
+          "title": "群聊开放误拒启、多档案网关平台隔离与回归修复",
+          "description": "修复群聊处于开放策略时误拒启动的问题，按档案严格隔离托管网关绑定的消息平台，并集中修复桌面端 1.1 联调阶段发现的五项核心回归。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.17",
+      "date": "2026-12-30",
+      "summary": "新增跨渠道实时会话监听与本地分叉、档案级主页频道接口、离线可选技能零网安装、刷新模型目录与移动交接支持。",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.17",
+      "items": [
+        {
+          "category": "feature",
+          "title": "会话活动监听、消息平台回合镜像与本地分叉",
+          "description": "支持实时监听跨渠道会话活动并将飞书、微信等消息平台回合镜像同步至桌面端，支持一键从消息会话本地分叉继续深度处理。"
+        },
+        {
+          "category": "feature",
+          "title": "档案级主页频道接口与飞书实时状态保留",
+          "description": "新增按档案隔离的主页频道查询与管理接口，保留飞书通道真实在线与连接状态，严格隔离主页频道与观察者投递边界。"
+        },
+        {
+          "category": "feature",
+          "title": "随包离线可选技能、零网络安装与档案安全卸载",
+          "description": "内核随包内置官方可选技能包，支持完全断网环境下即刻安装官方技能，并加固按档案安全删除技能接口（`DELETE /api/skills`）。"
+        },
+        {
+          "category": "improvement",
+          "title": "刷新内置模型目录与移动端会话交接支持",
+          "description": "同步刷新内核模型目录与主流服务商默认模型配置，新增移动端交接能力并修复联调期间多项兼容性回归。"
+        },
+        {
+          "category": "fix",
+          "title": "微信重试状态回传、网络围栏与 Windows CLI 识别",
+          "description": "如实上报微信通道重连状态，加固旧版与 CLI 守卫的无网约束，并正确识别 Windows 下 `.cmd` 与 `.exe` 外部命令行工具。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.16",
+      "date": "2026-12-29",
+      "summary": "补齐编码代理追踪、局域网 Basic Auth 网页访问、免锁极速页面加载、尾窗分页与 ETag、唤醒式重试倒计时与一键 AI 整理接口。",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.16",
+      "items": [
+        {
+          "category": "feature",
+          "title": "局域网 Basic Auth 网页访问与多实例共存隔离",
+          "description": "为远程网页工作台提供 Basic Auth 鉴权与实时吊销，按独立运行时目录隔离托管状态并支持多安装实例共存互不冲突。"
+        },
+        {
+          "category": "feature",
+          "title": "编码代理委派追踪与内置 `dsh` / `gemini-cli` 技能",
+          "description": "在统一网关接入命令行委派实时追踪器并解析参数标记，内置 `dsh` 与 `gemini-cli` 编码代理委派技能。"
+        },
+        {
+          "category": "feature",
+          "title": "单次调用发布产物、一键 AI 整理与 3 项核心技能锁定",
+          "description": "提供单步 `publish_artifact` 工具直出桌面产物卡片，新增只读 `POST /api/sessions/organize` 一键整理会话接口，锁定 3 项核心必需技能并随包内置 `python-telegram-bot`。"
+        },
+        {
+          "category": "improvement",
+          "title": "第一梯队免锁瞬开、尾窗分页与 ETag/304 缓存",
+          "description": "核心只读接口改为无锁读取并配齐会话消息尾窗分页、回合对齐与预读 `ETag / 304` 缓存，大幅降低切页与切会话延迟。"
+        },
+        {
+          "category": "improvement",
+          "title": "唤醒式重试倒计时、立即重试 RPC 与非阻塞切模型",
+          "description": "支持结构化重试倒计时元数据与 `session.retry_now` 立即唤醒重试；切换模型期间不再被慢速网络探测阻塞，并严格绑定输入框与执行路由。"
+        },
+        {
+          "category": "fix",
+          "title": "回环代理旁路、工作区预览清洗与定时脚本读取修复",
+          "description": "本机回环大模型接口自动绕过环境变量代理，修复冻结打包环境定时脚本读取、误报探索预算提示与子进程残留完全权限环境变量问题。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.14",
+      "date": "2026-12-27",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.14",
+      "items": [
+        {
+          "category": "feature",
+          "title": "产物库后端能力与报告导出",
+          "description": "新增产物库存储、管理接口与报告导出流程，支持自动提取产物摘要并解析已发布产物的本地文件路径。"
+        },
+        {
+          "category": "feature",
+          "title": "待审核记忆接口与回合检查点回退",
+          "description": "补齐 `/memory` 待审核条目确认与丢弃接口，完善高风险操作审批机制，并对齐会话回合检查点与撤销参数。"
+        },
+        {
+          "category": "improvement",
+          "title": "企微、QQBot 与钉钉插件配置加固",
+          "description": "补齐消息插件仪表盘元数据、环境变量校验、连接状态反馈与 Markdown 降级回退，支持读取内置插件清单。"
+        },
+        {
+          "category": "fix",
+          "title": "本机有序停机与网关唤醒防抖",
+          "description": "新增本机鉴权停机接口与防抖网关唤醒接口，减少切档、重启及系统休眠唤醒期间的进程冲突。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.13",
+      "date": "2026-12-26",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.13",
+      "items": [
+        {
+          "category": "feature",
+          "title": "前缀缓存稳态与火山方舟原生提供方",
+          "description": "上下文压缩窗口内冻结工具面以稳住前缀缓存命中率，新增火山方舟原生提供方、上下文占用明细接口与内置技能一键关闭。"
+        },
+        {
+          "category": "feature",
+          "title": "工具输出 Token 预算与按次智能选 Shell",
+          "description": "按 Token 预算控制长工具输出与探索委派额度，支持单次终端调用自动识别 Shell、中文工具搜索以及连接管理按需加载。"
+        },
+        {
+          "category": "improvement",
+          "title": "用量统计接口对齐与浏览器交互压缩",
+          "description": "对齐 `/api/analytics/usage` 的缓存与推理 Token 统计口径；精简浏览器页面定位器输出并优化桌面操控批量操作。"
+        },
+        {
+          "category": "fix",
+          "title": "Windows 路径误判、终端卡死与长回合截断",
+          "description": "修复 Windows 盘符路径误切 PowerShell、管道缓冲区拥塞导致前台命令卡死、工具回合超长续写截断及历史回合编号错位问题。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.5",
+      "date": "2026-12-23",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.5",
+      "items": [
+        {
+          "category": "feature",
+          "title": "钉钉富媒体收发与扫码免配对",
+          "description": "钉钉消息通道支持收发图片与文件，扫码授权用户免配对直连并上报真实连接状态，重连按连接时长退避并在凭证失效时停止空转。"
+        },
+        {
+          "category": "fix",
+          "title": "群聊托管切换容错与看板关停保护",
+          "description": "修复群聊切换托管方后旧话题失联与单条损坏讨论拖垮全群的问题；宿主关停打断的看板任务不再误计失败，并为插件目录下载增加总时限。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.4",
+      "date": "2026-12-19",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.4",
+      "items": [
+        {
+          "category": "improvement",
+          "title": "智谱 GLM 模型清单合并与离线补全",
+          "description": "在线探测结果与预设模型清单自动取并集，网络受限或离线环境下仍保留完整的 GLM 可选模型列表。"
+        },
+        {
+          "category": "fix",
+          "title": "会话回合超时看门狗与消息网关稳定性",
+          "description": "补回桌面端会话回合超时看门狗与连接卡片即时拒答；修复网关停止时的取消异常、微信文件上传凭证缺失及浏览超时阻塞。"
+        }
+      ]
+    },
+    {
+      "version": "1.0.3-cn.3",
+      "date": "2026-12-19",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.3",
+      "items": [
+        {
+          "category": "feature",
+          "title": "1.0 社区内核与浏览器国内镜像加速",
+          "description": "升级至 `1.0.3` 社区内核，内置浏览器运行环境支持国内镜像加速下载与冻结包自动初始化。"
+        },
+        {
+          "category": "improvement",
+          "title": "Windows 终端提示优化与默认访客开关收敛",
+          "description": "对齐 Windows 下 Git Bash 与 PowerShell 的终端执行提示，收敛中文环境下默认访客接入行为与多档案隔离边界。"
+        }
+      ]
+    }
+  ]
+}

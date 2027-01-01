@@ -187,7 +187,7 @@ async function buildSignedTestFixture(options: {
 
   const changelogPayload = {
     ...BUNDLED_CHANGELOG_FEED,
-    updatedAt: options.changelogUpdatedAt ?? "2026-12-31",
+    updatedAt: options.changelogUpdatedAt ?? "2027-01-02",
   };
 
   const communityPayload = {
@@ -2576,7 +2576,7 @@ describe("Shanghai Hub primary + Cloudflare automatic failover (D5)", () => {
       revision: "2026.12.30.1",
       providersVersion: "2026.12.30.1",
       aboutUpdatedAt: "2026-12-30",
-      changelogUpdatedAt: "2026-12-30",
+      changelogUpdatedAt: "2027-01-02",
       extraRemoteProvider: true,
       includeVoiceApplyPreset: true,
       criticalAnnouncement: true,
@@ -2585,7 +2585,7 @@ describe("Shanghai Hub primary + Cloudflare automatic failover (D5)", () => {
       revision: "2026.12.30.2",
       providersVersion: "2026.12.30.2",
       aboutUpdatedAt: "2026-12-31",
-      changelogUpdatedAt: "2026-12-31",
+      changelogUpdatedAt: "2027-01-03",
       extraRemoteProvider: false,
       includeVoiceApplyPreset: false,
       criticalAnnouncement: false,

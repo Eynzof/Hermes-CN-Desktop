@@ -25,15 +25,21 @@ beforeEach(() => {
 
 describe("changelog-feed", () => {
   it("ships structured bundled Chinese release history for both desktop and core tracks", () => {
-    expect(BUNDLED_CHANGELOG_FEED.releases.length).toBeGreaterThanOrEqual(5);
-    expect(BUNDLED_CHANGELOG_FEED.releases[0].version).toBe("1.0.6");
+    expect(BUNDLED_CHANGELOG_FEED.releases.length).toBeGreaterThanOrEqual(8);
+    expect(BUNDLED_CHANGELOG_FEED.releases[0].version).toBe("1.1.1");
+    expect(BUNDLED_CHANGELOG_FEED.releases[0].items.length).toBe(12);
+    expect(BUNDLED_CHANGELOG_FEED.releases.map((r) => r.version)).toEqual(
+      expect.arrayContaining(["1.1.1", "1.1.0", "1.0.8", "1.0.6"]),
+    );
     expect(BUNDLED_CHANGELOG_FEED.releases.every((r) => r.items.length > 0)).toBe(true);
 
-    expect(BUNDLED_CHANGELOG_FEED.coreReleases.length).toBeGreaterThanOrEqual(4);
-    expect(BUNDLED_CHANGELOG_FEED.coreReleases.map((r) => r.version)).toContain("1.0.3-cn.13");
-    expect(BUNDLED_CHANGELOG_FEED.coreReleases.map((r) => r.version)).toContain("1.0.3-cn.5");
-    expect(BUNDLED_CHANGELOG_FEED.coreReleases.map((r) => r.version)).toContain("1.0.3-cn.4");
+    expect(BUNDLED_CHANGELOG_FEED.coreReleases.length).toBeGreaterThanOrEqual(8);
+    expect(BUNDLED_CHANGELOG_FEED.coreReleases[0].version).toBe("1.0.3-cn.19");
+    expect(BUNDLED_CHANGELOG_FEED.coreReleases.map((r) => r.version)).toEqual(
+      expect.arrayContaining(["1.0.3-cn.19", "1.0.3-cn.18", "1.0.3-cn.17", "1.0.3-cn.16", "1.0.3-cn.13", "1.0.3-cn.5", "1.0.3-cn.4"]),
+    );
     expect(BUNDLED_CHANGELOG_FEED.coreReleases.every((r) => r.items.length > 0)).toBe(true);
+    expect(parseChangelogFeed(BUNDLED_CHANGELOG_FEED)).toEqual(BUNDLED_CHANGELOG_FEED);
 
     expect(CHANGELOG_RELEASES_URLS.desktop).toContain("Hermes-CN-Desktop/releases");
     expect(CHANGELOG_RELEASES_URLS.core).toContain("Hermes-CN-Core/releases");
@@ -127,7 +133,7 @@ describe("changelog-feed", () => {
   it("caches valid changelog feeds including core releases and ignores broken cache entries", () => {
     writeCachedChangelogFeed(BUNDLED_CHANGELOG_FEED);
     const cached = readCachedChangelogFeed();
-    expect(cached?.releases[0].version).toBe("1.0.6");
+    expect(cached?.releases[0].version).toBe("1.1.1");
     expect(cached?.coreReleases.length).toBe(BUNDLED_CHANGELOG_FEED.coreReleases.length);
 
     localStorage.setItem(CHANGELOG_FEED_CACHE_KEY, "not-json");
