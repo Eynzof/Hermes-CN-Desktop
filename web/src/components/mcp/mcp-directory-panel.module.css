@@ -3,6 +3,8 @@
   flex-direction: column;
   gap: 12px;
   margin-top: 24px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .sectionHead {
@@ -155,6 +157,8 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card {
@@ -167,6 +171,8 @@
   background: var(--h-bg-pane);
   box-shadow: var(--h-shadow-rest);
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .cardHead {
@@ -174,6 +180,8 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .cardIdentity {
@@ -181,6 +189,7 @@
   align-items: flex-start;
   gap: 12px;
   min-width: 0;
+  max-width: 100%;
   flex: 1;
 }
 
@@ -197,6 +206,8 @@
 
 .cardTitleWrap {
   min-width: 0;
+  max-width: 100%;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -207,6 +218,8 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .cardTitle {
@@ -215,6 +228,10 @@
   font-weight: 600;
   color: var(--h-text);
   line-height: 20px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .cardBadges {
@@ -222,6 +239,8 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .summary {
@@ -229,6 +248,10 @@
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--h-text-2);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .metaBox {
@@ -240,6 +263,8 @@
   border: 1px solid var(--h-line-soft);
   background: var(--h-bg-soft);
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .codeBlock {
@@ -254,6 +279,10 @@
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-all;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .hintLine {
@@ -261,6 +290,10 @@
   font-size: 11.5px;
   color: var(--h-text-2);
   line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .hintLine code {
@@ -270,6 +303,10 @@
   border-radius: var(--h-radius-xs);
   background: var(--h-bg-code);
   color: var(--h-text);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .mirrorTip {
@@ -277,6 +314,10 @@
   font-size: 11.5px;
   color: var(--h-color-info-fg);
   line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tagsRow {
@@ -349,8 +390,14 @@
   gap: 12px;
 }
 
+@container section-body (max-width: 760px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 960px) {
   .grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

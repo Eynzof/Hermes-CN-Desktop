@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createStore, Provider as JotaiProvider } from "jotai";
@@ -244,5 +247,52 @@ describe("McpDirectoryPanel", () => {
 
     expect(screen.getByTestId("mcp-directory-card-remote-img-blocked").querySelector("img")).toBeNull();
     expect(screen.getByTestId("mcp-directory-card-unsafe-svg-blocked").querySelector("img")).toBeNull();
+  });
+
+  it("H364: guards grid tracks, card/meta containment, long-token wrapping, and container-query collapse", () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(
+      resolve(dir, "mcp-directory-panel.module.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//g, "");
+    const sectionShellCss = readFileSync(
+      resolve(dir, "../../routes/section-shell.module.css"),
+      "utf8",
+    );
+
+    const ruleBody = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      expect(match, `missing CSS rule for ${selector}`).not.toBeNull();
+      return match![1]!;
+    };
+
+    expect(sectionShellCss).toMatch(/container:\s*section-body\s*\/\s*inline-size\s*;/);
+
+    const grid = ruleBody(".grid");
+    expect(grid).toMatch(/grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)\s*;/);
+    expect(grid).toMatch(/min-width:\s*0\s*;/);
+    expect(grid).toMatch(/max-width:\s*100%\s*;/);
+
+    for (const selector of [".section", ".card", ".cardHead", ".cardIdentity", ".cardTitleWrap", ".cardTitleRow", ".metaBox", ".codeBlock"]) {
+      const body = ruleBody(selector);
+      expect(body, `${selector} min-width`).toMatch(/min-width:\s*0\s*;/);
+      expect(body, `${selector} max-width`).toMatch(/max-width:\s*100%\s*;/);
+    }
+
+    for (const selector of [".mirrorTip", ".hintLine", ".hintLine code", ".summary", ".cardTitle"]) {
+      const body = ruleBody(selector);
+      expect(body, `${selector} min-width`).toMatch(/min-width:\s*0\s*;/);
+      expect(body, `${selector} max-width`).toMatch(/max-width:\s*100%\s*;/);
+      expect(body, `${selector} overflow-wrap`).toMatch(/overflow-wrap:\s*anywhere\s*;/);
+      expect(body, `${selector} word-break`).toMatch(/word-break:\s*break-word\s*;/);
+    }
+
+    expect(css).toMatch(
+      /@container\s+section-body\s+\(max-width:\s*760px\)\s*\{\s*\.grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*;/s,
+    );
+    expect(css).toMatch(
+      /@media\s+\(max-width:\s*960px\)\s*\{\s*\.grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*;/s,
+    );
   });
 });
