@@ -8,11 +8,11 @@
 [![License: PolyForm NC 1.0.0](https://img.shields.io/badge/License-PolyForm%20NC%201.0.0-orange.svg)](./LICENSE)
 [![Hermes Agent 中文社区](https://img.shields.io/badge/Hermes%20Agent-%E4%B8%AD%E6%96%87%E7%A4%BE%E5%8C%BA-7c3aed)](https://hermesagent.org.cn)
 
-Hermes Agent CN Desktop is a desktop client from the Hermes Agent Chinese community, with native support for Windows and macOS. It is built with [Tauri v2](https://v2.tauri.app/), Rust, React, and TypeScript, and includes the Chinese community-modified Hermes Agent core from [Hermes-CN-Core](https://github.com/Eynzof/Hermes-CN-Core).
+Hermes Agent CN Desktop is a desktop client from the Hermes Agent Chinese community with native support for Windows, macOS, and Linux x64. Built with [Tauri v2](https://v2.tauri.app/), Rust, React, and TypeScript, it bundles the Chinese community core [Hermes-CN-Core](https://github.com/Eynzof/Hermes-CN-Core) and the local long-term memory engine [WanderMemory](https://github.com/Eynzof/Wander-Memory).
 
 Official site and downloads: [desktop.hermesagent.org.cn](https://desktop.hermesagent.org.cn). The desktop app is part of the [Hermes Agent Chinese Community](https://hermesagent.org.cn) ecosystem, where the main site links to Chinese docs, practice guides, community entry points, and more ecosystem projects.
 
-> Current release: `v1.1.1`. The project is still moving quickly. APIs, packaging, runtime distribution, and UI details may continue to change.
+> Current release: `v1.1.1` (bundling `runtime-v1.0.3-cn.19` and built-in `WanderMemory v0.2.1`). See [v1.1.1 release notes](./docs/release/notes/v1.1.1.md).
 
 ## ❤️ Sponsor
 
@@ -99,11 +99,12 @@ This repository is the desktop shell. The agent runtime and Dashboard source liv
 
 ## Highlights
 
-- **One-click installation with a very low setup barrier**: adapted for Windows and macOS users, so you can install the app and start using it after configuring an API key or local model endpoint.
-- **Lightweight and cross-platform**: Tauri uses the system WebView instead of bundling Chromium, keeping the installer small while supporting Windows and macOS.
-- **Bot Mode & multi-profile agents**: manage an independent agent roster with customizable blob avatars, persistent background gateway, optional launch-at-login, and GUI onboarding for Feishu, WeChat, and DingTalk (QR).
-- **Multi-Agent Group Chat & Native Kanban**: bring multiple specialized agents into one group chat with `@`-mention handoffs and unified file/image sending; manage visual task columns with automatic agent claiming and graceful task handback before updates or restarts.
-- **Built-in 1.0 community core (`1.0.3-cn.16`)**: compaction-window tool-surface freezing for stable prompt caching, convergence gates and exploration/delegation budgets for faster token and reasoning efficiency, Context Usage Analyzer, one-click built-in skill toggles, plus Ed25519 signature verification, health checks, and rollback.
+- **One-click setup across 4 platforms**: native installers and portable builds for Windows x64, macOS 14+ (Apple Silicon & Intel, Apple notarized), and Linux x64 (`.deb` / `.AppImage`), powered by Tauri v2 system WebView without bundling Chromium.
+- **Built-in Personal Memory Observatory (`WanderMemory v0.2.1`)**: ships with the local zero-VRAM structured memory engine [WanderMemory](https://github.com/Eynzof/Wander-Memory) ([overview](https://hermesagent.org.cn/wander-memory)), featuring an interactive star-map canvas, fact evolution & conflict resolution, timeline playback, offline privacy-safe memory plates, and in-chat recall pills.
+- **Bot Mode, Multi-Profile Isolation & Messaging Platforms**: isolated multi-profile agents with per-profile session drilldown, customizable avatars, persistent background gateway, and guided setup for Feishu, WeChat, WeCom, DingTalk, QQ Bot, and Telegram.
+- **Multi-Agent Group Chat, Swarm/Zerg & Native Kanban**: multi-role group chats with `@` handoffs, Swarm/Zerg orchestration and subagent continuation, `/goal` & `/loop` automation, and a native Kanban board with automatic agent claiming.
+- **Computer Use, Global Proxy, Embedded Terminal & Unified Previewer**: one-click `cua-driver` computer use via domestic mirrors, stack-aware global network proxy, unified CLI & right-rail terminal, lightweight workspace Git diff/commit panel, unified image/artifact previewer, automatic HEIC/HEIF conversion, cold-start progress & offline PE rescue mode, and mobile LAN web drawer layout.
+- **Bundled `1.0.3-cn.19` community core**: ships `Hermes-CN-Core` (`runtime-v1.0.3-cn.19`) with prompt-cache tool-surface freezing, convergence gates, signed Chinese community skills registry, single-step desktop+core updates with Ed25519 verification, and CNB mirror acceleration.
 - **Agent-first UI**: turn-merged streaming chat, attachments, MCP tools, skills, memory, profiles, scheduled tasks with result notifications, favorite models, LaTeX/Mermaid rendering, `/analytics` usage views, and runtime health panels.
 - **Chinese model and platform ecosystem**: support for major cloud model providers (including Volcengine Ark) plus local deployments such as Ollama, vLLM, LM Studio, and llama.cpp; see the [Hermes Agent Chinese Community](https://hermesagent.org.cn) for more Chinese ecosystem content.
 - **Gateway connections and background operation**. Rust proxies REST and uploads and connects to `/api/ws`. Switching profiles keeps the connection open. Quitting the desktop or changing connection mode leaves the managed gateway running. Stop, restart and update actions coordinate a controlled shutdown.
@@ -112,13 +113,14 @@ This repository is the desktop shell. The agent runtime and Dashboard source liv
 
 Installers are available from the [desktop website](https://desktop.hermesagent.org.cn) and are also published on the [GitHub Releases](https://github.com/Eynzof/Hermes-CN-Desktop/releases) page.
 
-The current release includes:
+The current release (`v1.1.1`) includes all 4 platforms:
 
-- macOS Apple Silicon DMG: `Hermes.Agent.CN.Desktop_1.1.1_aarch64.dmg`
-- macOS Intel DMG: `Hermes.Agent.CN.Desktop_1.1.1_x64.dmg`
-- Windows x64 installer: `Hermes.Agent.CN.Desktop_1.1.1_x64-setup.exe`
+- macOS Apple Silicon (notarized): `Hermes_Agent_CN_Desktop_1.1.1_aarch64.dmg` / `Hermes.Agent.CN.Desktop_1.1.1_aarch64-macos-portable.zip`
+- macOS Intel (notarized): `Hermes_Agent_CN_Desktop_1.1.1_x64.dmg` / `Hermes.Agent.CN.Desktop_1.1.1_x64-macos-portable.zip`
+- Windows x64: `Hermes_Agent_CN_Desktop_1.1.1_x64-setup.exe` / `Hermes.Agent.CN.Desktop_1.1.1_x64-windows-portable.zip`
+- Linux x64: `Hermes_Agent_CN_Desktop_1.1.1_amd64.deb` / `Hermes_Agent_CN_Desktop_1.1.1_amd64.AppImage`
 
-Both the Windows and macOS installers include a bundled `Hermes-CN-Core` runtime (`runtime-v1.0.3-cn.16` in `v1.0.8`). On first launch, the app initializes the local core from the bundled runtime first; managed runtime download/update is only used for upgrades or fallback repair. `v1.0.8` targets Windows x64 and macOS 14+ (Apple Silicon / Intel); Linux desktop packages currently remain on `v0.9.7`.
+All four platform packages ship with `Hermes-CN-Core` (`runtime-v1.0.3-cn.19`) and `WanderMemory v0.2.1` pre-bundled for out-of-the-box setup.
 
 ## Requirements for development
 
@@ -165,8 +167,11 @@ Build artifacts are written under `target/release/bundle/` or `target/debug/bund
 ├── src/                    Rust backend: Tauri commands, process management, runtime management
 ├── web/                    React frontend: Vite, TanStack Query, Jotai
 ├── packages/
+│   ├── gateway-client/     WebSocket and gateway client transport
+│   ├── icons/              Unified dual-tone SVG icon library
 │   ├── protocol/           Zod schemas, API contracts, IPC types
-│   └── shared-ui/          Design tokens and shared UI components
+│   ├── shared-ui/          Design tokens and shared UI components
+│   └── wiki-ui/            WanderMemory star-map observatory UI
 ├── static/                 Staged dashboard, runtime, and bundled skills for packaging
 ├── scripts/                Local development, runtime staging, and release staging scripts
 ├── .github/workflows/      CI and desktop release workflows
