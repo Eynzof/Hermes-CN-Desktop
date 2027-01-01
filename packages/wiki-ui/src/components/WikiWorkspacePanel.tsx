@@ -36,20 +36,18 @@ import { WikiClarifyInbox } from "./WikiClarifyInbox";
 import {
   WikiKnowledgeGraph,
   type WikiKnowledgeGraphHandle,
+  type WikiPlateSnapshot,
   type WikiWhisperState,
 } from "./WikiKnowledgeGraph";
 import { WikiMemoryPlateModal } from "./WikiMemoryPlateModal";
 import { WikiObservatoryBar } from "./WikiObservatoryBar";
 import { WikiPageReader } from "./WikiPageReader";
-import type { NodePositionSnapshot } from "./useWikiGraphCanvas";
 import {
   MAX_PENDING_GRAPH_ACTIONS,
-  MAX_SEEN_RECALL_IDS,
-  RECALL_EVENT_TTL_MS,
+  consumeRecallPages,
   evaluateArrivalReplay,
   isConflictError,
   isEditableShortcutTarget,
-  recordBoundedId,
   resolveExactHumanBatchId,
 } from "./wiki-workspace-utils";
 
@@ -115,8 +113,7 @@ export function WikiWorkspacePanel({
   const [clarifyError, setClarifyError] = useState<string | null>(null);
   const [justLockedPageUid, setJustLockedPageUid] = useState<string | null>(null);
   const [privacyMasked, setPrivacyMasked] = useState(false);
-  const [plateModalOpen, setPlateModalOpen] = useState(false);
-  const [platePositions, setPlatePositions] = useState<readonly NodePositionSnapshot[]>([]);
+  const [plate, setPlate] = useState<WikiPlateSnapshot | null>(null);
   const [plaquesModalOpen, setPlaquesModalOpen] = useState(false);
 
   const mountedRef = useRef(true);
@@ -183,6 +180,15 @@ export function WikiWorkspacePanel({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Only the transient shortcut expires. Keep the verified drawer action available.
+  useEffect(() => {
+    if (!whisper?.dismissAfterMs) return;
+    const id = window.setTimeout(() => {
+      setWhisper((current) => current === whisper ? null : current);
+    }, whisper.dismissAfterMs);
+    return () => window.clearTimeout(id);
+  }, [whisper]);
+
   const runArrivalCheck = useCallback(
     async (
       nextStatus: WikiStatusDto,
@@ -202,8 +208,7 @@ export function WikiWorkspacePanel({
         nextJournal,
         signal,
         force,
-        isStillCurrent: () =>
-          mountedRef.current && !signal?.aborted && reqSeq === loadSeqRef.current,
+        isStillCurrent: () => mountedRef.current && !signal?.aborted && reqSeq === loadSeqRef.current,
       });
       if (!plan || !plan.shouldTrigger) return;
 
@@ -321,20 +326,12 @@ export function WikiWorkspacePanel({
   }, [indexed, view]);
 
   useEffect(() => {
-    if (view !== "graph" || !liveRecallEvents || liveRecallEvents.length === 0) return;
-    const now = Date.now();
-    const freshUids: string[] = [];
-    for (const ev of liveRecallEvents) {
-      if (seenRecallIdsRef.current.has(ev.id)) continue;
-      const isFresh = Number.isFinite(ev.at) && ev.at > 0 && now - ev.at <= RECALL_EVENT_TTL_MS;
-      recordBoundedId(seenRecallIdsRef.current, ev.id, MAX_SEEN_RECALL_IDS);
-      if (!isFresh) continue;
-      for (const uid of ev.pageUids) freshUids.push(uid);
-    }
+    if (view !== "graph" || !indexed || !liveRecallEvents || liveRecallEvents.length === 0) return;
+    const freshUids = consumeRecallPages(liveRecallEvents, indexed, seenRecallIdsRef.current, Date.now());
     if (freshUids.length === 0) return;
     runOrQueueGraphAction((h) => h.launchRecallComets(freshUids));
-    setWhisper({ text: `对话刚刚调用了 ${new Set(freshUids).size} 条记忆。`, tone: "info" });
-  }, [liveRecallEvents, runOrQueueGraphAction, view]);
+    setWhisper({ text: `对话刚刚调用了 ${freshUids.length} 条记忆。`, tone: "info" });
+  }, [indexed, liveRecallEvents, runOrQueueGraphAction, view]);
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -365,11 +362,6 @@ export function WikiWorkspacePanel({
       controller.abort();
     };
   }, [adapter, searchQuery]);
-
-  const plateDataset = useMemo(
-    () => (indexed ? buildGraphDataset(indexed, { links, clarifyItems }) : null),
-    [clarifyItems, indexed, links],
-  );
 
   const currentPage: NotePageDto | null = useMemo(() => {
     if (!indexed) return null;
@@ -536,6 +528,7 @@ export function WikiWorkspacePanel({
       setWhisper({
         text: `已按你的决定记录，累计亲自决定 ${nextDecisions} 次。`,
         tone: "ok",
+        dismissAfterMs: adapter.undoBatch && exactBatchId ? 4_000 : undefined,
         ctaLabel: adapter.undoBatch && exactBatchId ? "撤回" : undefined,
         onCta: adapter.undoBatch && exactBatchId ? () => void handleUndoBatch(exactBatchId) : undefined,
       });
@@ -603,8 +596,11 @@ export function WikiWorkspacePanel({
         }}
         onOpenPlaques={() => setPlaquesModalOpen(true)}
         onOpenPlate={() => {
-          setPlatePositions(graphHandleRef.current?.getNodePositions() ?? []);
-          setPlateModalOpen(true);
+          if (!indexed) return;
+          setPlate(graphHandleRef.current?.getPlateSnapshot?.() ?? {
+            dataset: buildGraphDataset(indexed, { links, clarifyItems, maxNodes: Infinity }),
+            positions: [],
+          });
         }}
         onTogglePrivacyMask={() => setPrivacyMasked((prev) => !prev)}
         onMaintainNow={() => void handleMaintainNow()}
@@ -768,14 +764,13 @@ export function WikiWorkspacePanel({
         />
       )}
 
-      {plateDataset ? (
+      {plate ? (
         <WikiMemoryPlateModal
-          open={plateModalOpen}
+          open
           title={title}
-          dataset={plateDataset}
-          positions={platePositions}
+          {...plate}
           journey={journey}
-          onClose={() => setPlateModalOpen(false)}
+          onClose={() => setPlate(null)}
           onExported={() => {
             setWhisper({ text: "已离线生成高清星图名片图片。", tone: "ok" });
           }}

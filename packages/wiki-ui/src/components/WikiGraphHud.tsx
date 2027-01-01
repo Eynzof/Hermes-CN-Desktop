@@ -17,6 +17,7 @@ import type { HoveredNodeTip } from "./useWikiGraphCanvas";
 export interface WikiWhisperState {
   readonly text: string;
   readonly tone: "ok" | "info" | "warn";
+  readonly dismissAfterMs?: number;
   readonly ctaLabel?: string | undefined;
   readonly onCta?: (() => void) | undefined;
 }
@@ -68,6 +69,9 @@ export interface WikiGraphHudProps {
   readonly onZoomOut: () => void;
   readonly onFitView: () => void;
   readonly onRelayout: () => void;
+  readonly playing?: boolean;
+  readonly onPlayback?: () => void;
+  readonly onShowcase?: () => void;
 }
 
 export function WikiGraphHud({
@@ -112,6 +116,9 @@ export function WikiGraphHud({
   onZoomOut,
   onFitView,
   onRelayout,
+  playing,
+  onPlayback,
+  onShowcase,
 }: WikiGraphHudProps) {
   return (
     <>
@@ -251,7 +258,7 @@ export function WikiGraphHud({
           data-active={showMentions ? "true" : undefined}
           onClick={onToggleMentions}
         >
-          虚线提及边
+          显示提及
         </button>
 
         <button
@@ -335,9 +342,14 @@ export function WikiGraphHud({
         {timeBounds ? (
           <div className="wk-dock-glass wk-hud-timeline" data-testid="graph-timeline-dock">
             <div className="wk-tl-head">
+              {onPlayback && (
+                <button type="button" className="wk-btn wk-btn--xs" data-testid="galaxy-playback" onClick={onPlayback}>
+                  {playing ? "暂停" : "播放"}
+                </button>
+              )}
               <span className="wk-tl-title">按记录时间回看</span>
               <span className="wk-tl-date">
-                {formatDateYmd(timeBounds.min)} → {formatDateYmd(cutoffMs ?? timeBounds.max)}
+                <span className="wk-tl-start">{formatDateYmd(timeBounds.min)} → </span>{formatDateYmd(cutoffMs ?? timeBounds.max)}
               </span>
             </div>
             {sparkBars.length > 0 ? (
@@ -359,7 +371,8 @@ export function WikiGraphHud({
               type="range"
               className="wk-tl-range"
               aria-label="记忆时间轴进度"
-              min={5}
+              min={0}
+              step={0.1}
               max={100}
               value={timelineProgress}
               onChange={(e) => onTimelineProgressChange(Number(e.target.value))}
@@ -395,6 +408,11 @@ export function WikiGraphHud({
           >
             居中
           </button>
+          {onShowcase && (
+            <button type="button" className="wk-btn wk-btn--xs" data-testid="galaxy-showcase" onClick={onShowcase}>
+              自动漫游
+            </button>
+          )}
           <button
             type="button"
             className="wk-btn wk-btn--xs"
@@ -402,7 +420,7 @@ export function WikiGraphHud({
             title="重新整理星位"
             onClick={onRelayout}
           >
-            重排
+            重整布局
           </button>
         </div>
       </div>

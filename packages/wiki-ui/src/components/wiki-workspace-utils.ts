@@ -4,7 +4,7 @@
  */
 
 import type { WikiDataAdapter } from "../adapter";
-import type { ClarifyItemDto, NotesGraphDto, WikiJournalDto, WikiStatusDto } from "../notes";
+import type { ClarifyItemDto, IndexedNotesGraph, NotesGraphDto, WikiJournalDto, WikiLiveRecallEvent, WikiStatusDto } from "../notes";
 import {
   planArrivalReplay,
   readLastSeenState,
@@ -98,6 +98,27 @@ export function recordBoundedId(set: Set<string>, id: string, limit: number): vo
     if (oldest === undefined) break;
     set.delete(oldest);
   }
+}
+
+/** Block-only recall events refer to the same page markers as page-level events. */
+export function consumeRecallPages(
+  events: readonly WikiLiveRecallEvent[],
+  indexed: IndexedNotesGraph,
+  seen: Set<string>,
+  now: number,
+): string[] {
+  const pages = new Set<string>();
+  for (const event of events) {
+    if (seen.has(event.id)) continue;
+    recordBoundedId(seen, event.id, MAX_SEEN_RECALL_IDS);
+    if (!Number.isFinite(event.at) || event.at <= 0 || now - event.at > RECALL_EVENT_TTL_MS) continue;
+    for (const uid of event.pageUids) pages.add(uid);
+    for (const uid of event.blockUids ?? []) {
+      const page = indexed.blocks.get(uid)?.pageUid;
+      if (page) pages.add(page);
+    }
+  }
+  return [...pages];
 }
 
 /**

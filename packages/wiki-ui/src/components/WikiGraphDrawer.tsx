@@ -29,6 +29,7 @@ import { NoteBlockContent, NoteBlockTree, type NoteRenderContext } from "./NoteB
 
 export interface WikiGraphDrawerProps {
   readonly graphName: string;
+  readonly domainLabel?: string;
   readonly selectedNode: GraphNode | null;
   readonly selectedPage: NotePageDto;
   readonly selectedTopBlocks: readonly NoteBlockDto[];
@@ -64,6 +65,7 @@ export interface WikiGraphDrawerProps {
 
 export function WikiGraphDrawer({
   graphName,
+  domainLabel,
   selectedNode,
   selectedPage,
   selectedTopBlocks,
@@ -107,6 +109,12 @@ export function WikiGraphDrawer({
   );
 
   const totalNeighbors = explicitNeighbors.length + mentionNeighbors.length;
+  const childPages = useMemo(
+    () => [...renderCtx.indexed.pages.values()]
+      .filter((p) => p.parentUid === selectedPage.uid && p.uid !== selectedPage.uid)
+      .sort((a, b) => a.createdAt - b.createdAt || a.uid.localeCompare(b.uid)),
+    [renderCtx.indexed.pages, selectedPage.uid],
+  );
   const activeFacts = selectedNode?.activeBlockCount ?? evolutionEntries.length;
   const supersededCount =
     selectedNode?.supersededBlockCount ??
@@ -155,7 +163,7 @@ export function WikiGraphDrawer({
             →
           </button>
           <span className={privacyMasked ? "wk-drawer-crumb wk-maskable" : "wk-drawer-crumb"} data-testid="graph-drawer-crumb">
-            {selectedNode?.sectorLabel ?? "个人记忆"} · {isPinned ? "常驻北极星" : "记忆主题"}
+            {domainLabel ?? selectedNode?.sectorLabel ?? "个人记忆"} · {isPinned ? "常驻北极星" : "记忆主题"}
           </span>
         </div>
 
@@ -331,7 +339,7 @@ export function WikiGraphDrawer({
                 className="wk-link-btn"
                 onClick={() => setShowRawTree((prev) => !prev)}
               >
-                {showRawTree ? "查看演进视图" : "展开完整块树"}
+                {showRawTree ? "查看演进视图" : "查看完整记录"}
               </button>
             ) : null}
           </div>
@@ -404,6 +412,24 @@ export function WikiGraphDrawer({
             </div>
           )}
         </section>
+
+        {childPages.length > 0 ? (
+          <section className="wk-drawer-sec" data-testid="graph-child-pages">
+            <div className="wk-drawer-sec-head">子页面（{childPages.length}）</div>
+            <div className="wk-graph-neighbor-chips">
+              {childPages.map((child) => (
+                <button
+                  key={child.uid}
+                  type="button"
+                  className="wk-filter-pill"
+                  onClick={() => onSelectNeighbor(child.uid)}
+                >
+                  {child.title}
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {/* Related stars: explicit solid chips + dotted mention chips */}
         {totalNeighbors > 0 ? (

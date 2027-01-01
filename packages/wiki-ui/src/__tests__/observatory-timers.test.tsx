@@ -162,3 +162,44 @@ describe("P1-3 timer isolation (replay vs comet) and post-commit empty-graph mig
     });
   });
 });
+
+describe("inline decision shortcut", () => {
+  it("expires after four seconds without expiring the drawer or a later recall", async () => {
+    const adapter: WikiDataAdapter = {
+      getStatus: async () => baseStatus(),
+      getGraph: async () => twoNodeGraph,
+      search: async () => [],
+      getClarifyItems: async () => [{
+        uid: "ask", pageUid: "pg_1", blockUid: "b1", status: "open", question: "选哪天？",
+        options: ["明天"], evidence: [], answer: null, answeredBy: null, createdAt: 1, updatedAt: 1,
+      }],
+      resolveClarify: async () => ({ ok: true, batchId: "answer" }),
+      undoBatch: vi.fn().mockResolvedValue({ ok: true }),
+      triggerMaintain: async () => ({ ok: true }),
+    };
+    const ui = (recall = false) => (
+      <WikiWorkspacePanel adapter={adapter} initialPageUid="pg_1"
+        liveRecallEvents={recall ? [{
+          id: "one", sessionId: "s", pageUids: [], blockUids: ["b1"], toolName: "wiki_read", at: Date.now(),
+        }] : undefined} />
+    );
+    const view = render(ui());
+    await screen.findByTestId("drawer-clarify-opt-ask-0");
+    vi.useFakeTimers();
+    const resolve = async () => {
+      await act(async () => { fireEvent.click(screen.getByTestId("drawer-clarify-opt-ask-0")); });
+    };
+    await resolve();
+    act(() => { vi.advanceTimersByTime(3999); });
+    expect(screen.getByTestId("graph-whisper-cta")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByTestId("graph-whisper-banner")).toBeNull();
+    expect(screen.getByTestId("drawer-undo-btn")).toBeTruthy();
+    await resolve();
+    view.rerender(ui(true));
+    act(() => { vi.advanceTimersByTime(4001); });
+    expect(screen.getByTestId("graph-whisper-text").textContent).toContain("调用了 1 条记忆");
+    await act(async () => { fireEvent.click(screen.getByTestId("drawer-undo-btn")); });
+    expect(adapter.undoBatch).toHaveBeenCalledWith("answer");
+  });
+});

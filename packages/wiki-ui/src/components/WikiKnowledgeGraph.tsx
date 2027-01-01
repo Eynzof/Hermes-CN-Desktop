@@ -1,9 +1,5 @@
 /// <reference path="../styles.d.ts" />
-/**
- * Interactive Memory Observatory v2 Star-Map powered by Canvas 2D + Barnes-Hut
- * Orrery layout, optical pinhole plane, real `/v1/links` + `/v1/activity`,
- * Day-1 First Light cold start, Whisper Banner, and Humanized Glass Inspector Drawer.
- */
+/** Shared graph, drawer and HUD contracts for the WebGL and Canvas 2D views. */
 
 import {
   useEffect,
@@ -17,6 +13,7 @@ import {
 
 import {
   formatFreshnessBanner,
+  isBlockSuperseded,
   parsePageGovernance,
   resolvePageUidByName,
   type ClarifyItemDto,
@@ -37,12 +34,19 @@ import {
   type HoveredNodeTip,
   type NodePositionSnapshot,
 } from "./useWikiGraphCanvas";
+import { WikiGalaxyCanvas } from "../galaxy/WikiGalaxyCanvas";
+import type { Navigation } from "../galaxy/galaxy-types";
+import type { WikiMemoryPlateModalProps } from "./WikiMemoryPlateModal";
+import type { GalaxyController } from "../galaxy/galaxy-controller";
 import { WikiGraphDrawer } from "./WikiGraphDrawer";
 import { WikiGraphHud, type WikiWhisperState } from "./WikiGraphHud";
 
 export type { WikiWhisperState } from "./WikiGraphHud";
 
+export type WikiPlateSnapshot = Pick<WikiMemoryPlateModalProps, "dataset" | "positions" | "onExportGalaxy">;
+
 export interface WikiKnowledgeGraphHandle {
+  readonly getPlateSnapshot?: () => WikiPlateSnapshot;
   readonly triggerSonar: (uid: string, color?: "ok" | "warn" | "heal") => void;
   readonly launchRecallComets: (pageUids: readonly string[]) => void;
   readonly startArrivalAnimation: (pageUids: readonly string[]) => void;
@@ -156,9 +160,16 @@ export function WikiKnowledgeGraph({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const prevCommunityRef = useRef<ReadonlyMap<string, string> | undefined>(undefined);
 
+  const galaxyRef = useRef<GalaxyController | null>(null);
+  const exportRef = useRef<(() => void) | null>(null);
+  const [nav, setNav] = useState<Navigation>({ mode: "idle" });
+  const [domain, setDomain] = useState<string>();
+  const [fallback, setFallback] = useState(false);
+  const supportsGalaxy = !fallback && typeof WebGL2RenderingContext !== "undefined";
   const dataset = useMemo(() => {
     const next = buildGraphDataset(indexed, {
       includeDaily,
+      maxNodes: supportsGalaxy ? Infinity : undefined,
       hideOrphans,
       links,
       clarifyItems,
@@ -166,14 +177,15 @@ export function WikiKnowledgeGraph({
     });
     prevCommunityRef.current = next.communityMap;
     return next;
-  }, [clarifyItems, hideOrphans, includeDaily, indexed, links]);
+  }, [clarifyItems, hideOrphans, includeDaily, indexed, links, supportsGalaxy]);
+  const useGalaxy = supportsGalaxy && dataset.nodes.length > 0;
 
   useEffect(() => {
-    if (initialFocusUid && indexed.pages.has(initialFocusUid)) {
+    if (initialFocusUid) {
       setSelectedUid(initialFocusUid);
       setDrawerHist([initialFocusUid]);
       setDrawerIdx(0);
-    } else if (!initialFocusUid) {
+    } else {
       setSelectedUid(null);
       setDrawerHist([]);
       setDrawerIdx(-1);
@@ -181,15 +193,30 @@ export function WikiKnowledgeGraph({
     setQuery("");
     setSearchOpen(false);
     setTimelineProgress(100);
-  }, [graphId, initialFocusUid, indexed.pages]);
+  }, [graphId, initialFocusUid]);
+
+  useEffect(() => {
+    if (selectedUid && !indexed.pages.has(selectedUid)) setSelectedUid(null);
+  }, [selectedUid, indexed.pages]);
 
   const timeBounds = useMemo(() => {
-    const times = dataset.nodes.map((n) => n.createdAt).filter((ts) => ts > 0);
-    if (times.length < 2) return null;
-    const min = Math.min(...times);
-    const max = Math.max(...times);
-    return max > min ? { min, max } : null;
-  }, [dataset.nodes]);
+    let min = Infinity, max = 0;
+    function track(t: number) {
+      if (t > 0 && Number.isFinite(t)) {
+        min = Math.min(min, t);
+        max = Math.max(max, t);
+      }
+    }
+    for (const page of dataset.nodes) track(page.createdAt);
+    if (useGalaxy) {
+      for (const block of indexed.blocks.values()) {
+        if (dataset.nodeMap.has(block.pageUid) && !isBlockSuperseded(block)) track(block.createdAt);
+      }
+    }
+    if (useGalaxy && journey?.firstAt) track(journey.firstAt);
+    if (max <= min) return null;
+    return { min, max };
+  }, [dataset, indexed.blocks, journey?.firstAt, useGalaxy]);
 
   const cutoffMs = useMemo(() => {
     if (!timeBounds || timelineProgress >= 100) return null;
@@ -243,6 +270,7 @@ export function WikiKnowledgeGraph({
   >(() => {});
 
   const canvasControls = useWikiGraphCanvas({
+    enabled: !useGalaxy,
     stageRef,
     canvasRef,
     dataset,
@@ -296,8 +324,13 @@ export function WikiKnowledgeGraph({
       skipAnimations: () => canvasControls.skipAnimsRef.current?.(),
       selectAndCenterPage: (pageUid) => selectNodeRef.current(pageUid, { pushHistory: true, center: true }),
       getNodePositions: () => canvasControls.getPositionsRef.current?.() ?? [],
+      getPlateSnapshot: () => ({
+        dataset,
+        positions: canvasControls.getPositionsRef.current?.() ?? [],
+        onExportGalaxy: galaxyRef.current ? exportRef.current ?? undefined : undefined,
+      }),
     }),
-    [canvasControls],
+    [canvasControls, dataset],
   );
 
   useEffect(() => {
@@ -317,7 +350,7 @@ export function WikiKnowledgeGraph({
       if (typing) return;
       if (e.key === "/") {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        galaxyRef.current?.exitCinema();
         setSearchOpen(true);
       } else if (e.key === "f" || e.key === "0") {
         e.preventDefault();
@@ -336,6 +369,7 @@ export function WikiKnowledgeGraph({
 
   useEffect(() => {
     if (!searchOpen) return;
+    searchInputRef.current?.focus();
     const onDown = (e: PointerEvent) => {
       if (!searchWrapRef.current?.contains(e.target as Node)) setSearchOpen(false);
     };
@@ -404,13 +438,26 @@ export function WikiKnowledgeGraph({
     const visEdges = dataset.edges.filter(
       (e) => visUids.has(e.source) && visUids.has(e.target) && (showMentions || e.kind !== "mention"),
     );
+    let facts = 0, evos = 0;
+    if (useGalaxy && cutoffMs !== null) {
+      for (const b of indexed.blocks.values()) {
+        if (!visUids.has(b.pageUid) || b.createdAt > cutoffMs) continue;
+        if (isBlockSuperseded(b)) evos++;
+        else facts++;
+      }
+    } else {
+      for (const n of visNodes) {
+        facts += n.activeBlockCount;
+        evos += n.supersededBlockCount;
+      }
+    }
     return {
       nodes: visNodes.length,
       edges: visEdges.length,
-      facts: visNodes.reduce((s, n) => s + n.activeBlockCount, 0),
-      evos: visNodes.reduce((s, n) => s + n.supersededBlockCount, 0),
+      facts,
+      evos,
     };
-  }, [cutoffMs, dataset.edges, dataset.nodes, showMentions]);
+  }, [cutoffMs, dataset.edges, dataset.nodes, showMentions, indexed.blocks, useGalaxy]);
 
   const canDrawerBack = drawerIdx > 0;
   const canDrawerForward = drawerIdx >= 0 && drawerIdx < drawerHist.length - 1;
@@ -483,7 +530,41 @@ export function WikiKnowledgeGraph({
       data-privacy-masked={privacyMasked ? "true" : undefined}
     >
       <div className="wk-graph-stage" ref={stageRef}>
-        <canvas ref={canvasRef} className="wk-graph-canvas" data-testid="knowledge-graph-canvas" />
+        {useGalaxy ? (
+          <WikiGalaxyCanvas
+            key={graphId}
+            graphId={graphId}
+            controllerRef={galaxyRef}
+            controls={canvasControls}
+            dataset={dataset}
+            indexed={indexed}
+            links={links}
+            clarifyItems={clarifyItems}
+            activity={activity}
+            journey={journey}
+            layoutSeed={layoutSeed}
+            selectedUid={selectedUid}
+            privacyMasked={privacyMasked}
+            showMentions={showMentions}
+            hasBanner={Boolean(whisper)}
+            filterMode={filterMode}
+            matchSet={matchSet}
+            cutoffMs={cutoffMs}
+            nav={nav}
+            exportRef={exportRef}
+            onNavigation={setNav}
+            timelineProgress={timelineProgress}
+            onTimeline={setTimelineProgress}
+            onDomain={setDomain}
+            onSelect={(uid) => selectNodeRef.current(uid)}
+            onHover={setHoverTip}
+            onInteract={onSkipArrival}
+            onOpen={onOpenFullPage}
+            onFallback={() => { setHoverTip(null); setFallback(true); }}
+          />
+        ) : (
+          <canvas ref={canvasRef} className="wk-graph-canvas" data-testid="knowledge-graph-canvas" />
+        )}
 
         <WikiGraphHud
           drawerOpen={drawerOpen}
@@ -528,16 +609,25 @@ export function WikiKnowledgeGraph({
           onToggleDaily={() => setIncludeDaily((prev) => !prev)}
           onStartChatWithPrompt={onStartChatWithPrompt}
           onMigrateLegacy={onMigrateLegacy}
-          onTimelineProgressChange={setTimelineProgress}
+          onTimelineProgressChange={(p) => {
+            if (galaxyRef.current) galaxyRef.current.seek(p);
+            else setTimelineProgress(p);
+          }}
           onZoomIn={() => canvasControls.zoomByRef.current?.(1.25, true)}
           onZoomOut={() => canvasControls.zoomByRef.current?.(0.8, true)}
           onFitView={() => canvasControls.fitViewRef.current?.(true)}
+          {...(useGalaxy && {
+            playing: nav.mode === "playing",
+            onPlayback: () => galaxyRef.current?.playback(),
+            onShowcase: () => galaxyRef.current?.showcase(),
+          })}
           onRelayout={() => setLayoutSeed((s) => s + 1)}
         />
 
         {selectedUid !== null && selectedPage !== null ? (
           <WikiGraphDrawer
             graphName={graphName}
+            domainLabel={useGalaxy ? domain : undefined}
             selectedNode={selectedNode}
             selectedPage={selectedPage}
             selectedTopBlocks={selectedTopBlocks}

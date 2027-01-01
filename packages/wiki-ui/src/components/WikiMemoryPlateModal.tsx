@@ -26,6 +26,7 @@ export interface WikiMemoryPlateModalProps {
   readonly positions: readonly NodePositionSnapshot[];
   readonly journey: WikiJourneyDto | null;
   readonly onClose: () => void;
+  readonly onExportGalaxy?: (() => void) | undefined;
   readonly onExported?: ((mode: PlatePrivacyMode) => void) | undefined;
 }
 
@@ -46,6 +47,7 @@ function WikiMemoryPlateModalInner({
   positions,
   journey,
   onClose,
+  onExportGalaxy,
   onExported,
 }: WikiMemoryPlateModalProps) {
   const [privacy, setPrivacy] = useState<PlatePrivacyMode>("shape");
@@ -502,6 +504,20 @@ function WikiMemoryPlateModalInner({
             </div>
 
             <div className="wk-plate-spacer" />
+
+            {onExportGalaxy && (
+              <button
+                type="button"
+                className="wk-btn wk-plate-export-btn"
+                data-testid="galaxy-export"
+                onClick={() => {
+                  onExportGalaxy();
+                  onClose();
+                }}
+              >
+                导出当前星图（无文字）
+              </button>
+            )}
 
             <button
               type="button"
