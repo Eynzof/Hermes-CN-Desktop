@@ -155,37 +155,59 @@
 }
 
 @media (max-width: 960px) {
-  .notice {
-    flex-wrap: wrap;
+  .notice[data-tone="error"] {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: start;
     row-gap: 8px;
+    column-gap: 8px;
     padding-top: 8px;
     padding-bottom: 8px;
   }
 
-  .copy {
-    flex: 1 1 min(220px, 100%);
-    padding: 0;
+  .notice[data-tone="error"] .icon {
+    height: 1.45em;
   }
 
   .notice[data-tone="error"] .copy {
-    flex: 1 1 min(300px, 100%);
+    padding: 0;
   }
 
-  .detail {
+  .notice[data-tone="error"] .detail {
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
   }
 
-  .actions {
-    flex: 0 1 auto;
-    max-width: 100%;
+  .notice[data-tone="error"] .actions {
+    grid-column: 2;
+    margin-left: 0;
     flex-wrap: wrap;
-    margin-left: auto;
+  }
+}
+
+@media not all and (min-width: 768px) {
+  .notice + .notice {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: start;
+    row-gap: 8px;
+    column-gap: 8px;
+    padding-top: 8px;
+    padding-bottom: 8px;
   }
 
-  .notice[data-tone="error"] .actions {
+  .notice + .notice .icon {
+    height: 1.45em;
+  }
+
+  .notice + .notice .copy {
+    padding: 0;
+  }
+
+  .notice + .notice .actions {
+    grid-column: 2;
     margin-left: 0;
-    padding-left: 24px;
+    flex-wrap: wrap;
   }
 }
