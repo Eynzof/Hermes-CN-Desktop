@@ -45,51 +45,55 @@ Click the preview image below, or open the [MP4 demo](./docs/assets/demo/hermes-
 
 ### Screenshots
 
-Captured from Desktop `v1.0.6` with the white-background perspective pyramid brand mark and colorful blob avatars, covering the workbench, multi-agent group chat, native Kanban, Bot Mode agent roster, archive themes, chat, LaTeX/Markdown rendering, task console, Feishu integration, `/analytics` usage charts, health, Skills, Memory, model provider setup, runtime diagnostics, and logs.
+Captured from Desktop `v1.1.1` (bundling `runtime-v1.0.3-cn.19` and `WanderMemory v0.2.1`), showcasing the three-zone navigation rail in light and dark themes, Personal Memory Observatory (`WanderMemory`), unified artifact previewer, lightweight Git diff & delivery panel, embedded CLI terminal, cross-profile artifacts gallery, Computer Use, Feishu & Telegram onboarding, multi-agent group chat, native Kanban, agent roster, capability overview, unified desktop+core software updates, LaTeX/Markdown rendering, usage analytics, system health, and background gateway services.
 
 | Workbench, dark theme | Workbench, light theme |
 | --- | --- |
 | <img src="./docs/assets/demo/screenshots/workbench-dark.png" alt="Hermes Agent CN Desktop workspace in dark theme" width="100%"> | <img src="./docs/assets/demo/screenshots/workbench-light.png" alt="Hermes Agent CN Desktop workspace in light theme" width="100%"> |
 
+| Personal Memory Observatory (WanderMemory) | Chat & Unified Artifact Previewer |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/wander-memory.png" alt="Personal Memory Observatory WanderMemory interactive star map" width="100%"> | <img src="./docs/assets/demo/screenshots/chat-response.png" alt="Chat workflow with unified artifact previewer" width="100%"> |
+
+| Lightweight Git Changes & Safe Delivery | Embedded CLI Terminal |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/git-changes.png" alt="Lightweight Git diff review and commit panel" width="100%"> | <img src="./docs/assets/demo/screenshots/console.png" alt="Embedded CLI terminal and command drawer" width="100%"> |
+
+| Artifacts Gallery | Computer Use |
+| --- | --- |
+| <img src="./docs/assets/demo/screenshots/artifacts.png" alt="Cross-profile artifacts thumbnail gallery" width="100%"> | <img src="./docs/assets/demo/screenshots/computer-use.png" alt="Computer Use driver and permissions setup" width="100%"> |
+
 | Multi-Agent Group Chat | Native Kanban Board |
 | --- | --- |
 | <img src="./docs/assets/demo/screenshots/group-chat.png" alt="Multi-Agent Group Chat" width="100%"> | <img src="./docs/assets/demo/screenshots/kanban.png" alt="Native Kanban Board" width="100%"> |
 
-| Bot Mode & Agent Roster | Software Updates |
+| Bot Mode & Agent Roster | Unified Software Updates |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/bots.png" alt="Bot Mode and multi-agent roster" width="100%"> | <img src="./docs/assets/demo/screenshots/software-updates.png" alt="Software Updates panel" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/bots.png" alt="Bot Mode and multi-agent roster" width="100%"> | <img src="./docs/assets/demo/screenshots/software-updates.png" alt="Unified Desktop and Core Software Updates panel" width="100%"> |
 
-| Archive workbench, dark theme | Archive workbench, light theme |
+| Feishu Integration | Telegram Integration |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/dark-archive.png" alt="Archive workbench in dark theme" width="100%"> | <img src="./docs/assets/demo/screenshots/light-archive.png" alt="Archive workbench in light theme" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/feishu.png" alt="Feishu platform integration setup" width="100%"> | <img src="./docs/assets/demo/screenshots/telegram.png" alt="Telegram platform integration setup" width="100%"> |
 
-| Chat response workflow | Conversation history |
+| LaTeX and Markdown rendering | Conversation history |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/chat-response.png" alt="Chat response workflow" width="100%"> | <img src="./docs/assets/demo/screenshots/chat-history.png" alt="Conversation history page" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/latex.png" alt="LaTeX and Markdown rendering" width="100%"> | <img src="./docs/assets/demo/screenshots/chat-history.png" alt="Conversation history page" width="100%"> |
 
-| LaTeX and Markdown rendering | Task console output |
+| Capability Overview | Model Provider Setup |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/latex.png" alt="LaTeX and Markdown rendering" width="100%"> | <img src="./docs/assets/demo/screenshots/console.png" alt="Task console output page" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/config.png" alt="Capability overview page" width="100%"> | <img src="./docs/assets/demo/screenshots/model-provider-setup.png" alt="Model provider setup page" width="100%"> |
 
-| Feishu platform integration | Usage statistics and charts |
+| Memory Management | Built-in Skills |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/feishu.png" alt="Feishu platform integration setup" width="100%"> | <img src="./docs/assets/demo/screenshots/stats.png" alt="Usage statistics and charts" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/memory-panel.png" alt="Memory management page" width="100%"> | <img src="./docs/assets/demo/screenshots/skills-library.png" alt="Built-in Skills management page" width="100%"> |
 
-| System health status | Built-in Skills |
+| Usage Analytics | System Health Check |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/health.png" alt="System health status panel" width="100%"> | <img src="./docs/assets/demo/screenshots/skills-library.png" alt="Built-in Skills management page" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/stats.png" alt="Usage statistics and charts" width="100%"> | <img src="./docs/assets/demo/screenshots/health.png" alt="System health check panel" width="100%"> |
 
-| Memory management | Model provider setup |
+| Background Services & Gateway | Runtime Logs |
 | --- | --- |
-| <img src="./docs/assets/demo/screenshots/memory-panel.png" alt="Memory management page" width="100%"> | <img src="./docs/assets/demo/screenshots/model-provider-setup.png" alt="Model provider setup page" width="100%"> |
-
-| Configuration | Runtime diagnostics |
-| --- | --- |
-| <img src="./docs/assets/demo/screenshots/config.png" alt="Configuration overview page" width="100%"> | <img src="./docs/assets/demo/screenshots/runtime.png" alt="Runtime diagnostics page" width="100%"> |
-
-| Logs | Project review workflow |
-| --- | --- |
-| <img src="./docs/assets/demo/screenshots/log.png" alt="Log viewer page" width="100%"> | <img src="./docs/assets/demo/screenshots/project-review.png" alt="Project review chat workflow" width="100%"> |
+| <img src="./docs/assets/demo/screenshots/runtime.png" alt="Background services and persistent gateway" width="100%"> | <img src="./docs/assets/demo/screenshots/log.png" alt="Runtime log viewer page" width="100%"> |
 
 ## Why this project exists
 
