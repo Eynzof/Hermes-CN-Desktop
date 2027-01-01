@@ -41,13 +41,23 @@ function ensureImSettings(store: DemoStore, platform: string) {
   return entry;
 }
 
+const IM_ENV_PREFIX: Readonly<Record<string, string>> = {
+  feishu: "FEISHU",
+  weixin: "WEIXIN",
+  dingtalk: "DINGTALK",
+  wecom: "WECOM",
+  qqbot: "QQ",
+  telegram: "TELEGRAM",
+};
+
 export function buildDemoImState(
   store: DemoStore,
   input: ImOnboardingStateInput,
 ): ImOnboardingStateResult {
   const platform = input.platform;
-  const info = store.messagingPlatforms.find((p) => p.id === platform);
-  const prefs = ensureImSettings(store, platform);
+  const platformKey: string = platform;
+  const info = store.messagingPlatforms.find((p) => p.id === platformKey);
+  const prefs = ensureImSettings(store, platformKey);
   const configured: ImOnboardingStateResult["configured"] = {};
   for (const envVar of info?.env_vars ?? []) {
     const plainValue =
@@ -60,17 +70,17 @@ export function buildDemoImState(
       ...(plainValue !== undefined ? { value: plainValue } : {}),
     };
   }
-  const prefix =
-    platform === "feishu"
-      ? "FEISHU"
-      : platform === "weixin"
-        ? "WEIXIN"
-        : platform === "dingtalk"
-          ? "DINGTALK"
-          : platform === "wecom"
-            ? "WECOM"
-            : "QQ";
-  if (platform === "feishu") {
+  const prefix = IM_ENV_PREFIX[platformKey] ?? platformKey.toUpperCase();
+  if (platformKey === "feishu") {
+    if (store.envVars.FEISHU_ALLOW_ALL_USERS && !store.envVars.FEISHU_ALLOW_ALL_USERS.is_set) {
+      store.imFeishuAllowAllUsers = false;
+    }
+    if (store.envVars.FEISHU_ALLOWED_USERS && !store.envVars.FEISHU_ALLOWED_USERS.is_set) {
+      store.imFeishuAllowedUsers = "";
+    }
+    if (store.envVars.FEISHU_GROUP_POLICY && !store.envVars.FEISHU_GROUP_POLICY.is_set) {
+      store.imFeishuGroupPolicy = "disabled";
+    }
     prefs.allowAllUsers = store.imFeishuAllowAllUsers;
     prefs.allowedUsers = store.imFeishuAllowedUsers;
     prefs.groupPolicy = store.imFeishuGroupPolicy;
@@ -128,21 +138,24 @@ export function applyDemoImOnboarding(
     }
   };
 
-  if (platform === "feishu") {
+  const platformKey: string = platform;
+  if (platformKey === "feishu") {
     setPlatformField("FEISHU_APP_ID", manual.appId, false);
     setPlatformField("FEISHU_APP_SECRET", manual.appSecret, true);
-  } else if (platform === "weixin") {
+  } else if (platformKey === "weixin") {
     setPlatformField("WEIXIN_ACCOUNT_ID", manual.accountId, false);
     setPlatformField("WEIXIN_TOKEN", manual.token, true);
-  } else if (platform === "dingtalk") {
+  } else if (platformKey === "dingtalk") {
     setPlatformField("DINGTALK_CLIENT_ID", manual.clientId ?? manual.appId, false);
     setPlatformField("DINGTALK_CLIENT_SECRET", manual.clientSecret ?? manual.appSecret, true);
-  } else if (platform === "wecom") {
+  } else if (platformKey === "wecom") {
     setPlatformField("WECOM_BOT_ID", manual.botId ?? manual.appId, false);
     setPlatformField("WECOM_SECRET", manual.botSecret ?? manual.appSecret, true);
-  } else if (platform === "qqbot") {
+  } else if (platformKey === "qqbot") {
     setPlatformField("QQ_APP_ID", manual.appId, false);
     setPlatformField("QQ_CLIENT_SECRET", manual.appSecret ?? manual.clientSecret, true);
+  } else if (platformKey === "telegram") {
+    setPlatformField("TELEGRAM_BOT_TOKEN", manual.token, true);
   }
 
   for (const [key, val] of Object.entries(settings)) {

@@ -44,6 +44,7 @@ export function SessionYoloToggle({
         className={s.toggleBtn}
         data-global="true"
         data-testid="session-yolo-global-badge"
+        data-tour="full-permission-toggle"
         onClick={onOpenGlobalSettings}
         title="全局审批模式已开启完全权限（YOLO），全部会话均免确认 · 点击前往设置调整全局模式"
         aria-label="全局完全权限（YOLO）已开启，前往审批模式设置"

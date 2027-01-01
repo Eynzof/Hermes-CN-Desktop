@@ -24,13 +24,19 @@ import type {
 import { createDemoDesktopBridge } from "@/demo/desktop-bridge";
 import { __resetDemoFlagForTests } from "@/demo/flag";
 import { DemoKanbanEventBus } from "@/demo/kanban-events";
-import { createDemoTransportHooks } from "@/demo/rest-router";
+import { createDemoTransportHooks, MAX_UNHANDLED_DEMO_HITS } from "@/demo/rest-router";
 import { DemoStore } from "@/demo/store";
 import { detectImPlatformCapabilities } from "@/hooks/use-im-onboarding";
 import { normalizeComputerUseStatus } from "@/lib/computer-use";
 import { McpRichServersResponseSchema } from "@/lib/mcp-tools";
 import { SkillHubPreviewSchema } from "@/lib/skill-review";
 import { detectVoiceKernelCapabilities } from "@/lib/voice-config";
+import {
+  resolveShareableWebappUrl,
+  verifyWebappServing,
+  verifyWebappStopped,
+  type WebappAccessStatus,
+} from "@/lib/webapp-access-api";
 
 function setup() {
   const store = new DemoStore();
@@ -280,6 +286,69 @@ describe("Demo Mode v1.1.1 Overhaul (WanderMemory, MCP, Voice, 6-IM, Skills, Pro
     );
     expect(qqTest.ok).toBe(false);
     expect(qqTest.message).toContain("QQ");
+
+    // Non-credential partial patch on an unconfigured platform must NOT falsely mark configured=true
+    await transport.fetchJSON("/api/messaging/platforms/wecom", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: true,
+        env: { WECOM_GROUP_POLICY: "open" },
+        clear_env: [],
+      }),
+    });
+    const afterPartialWecom = MessagingPlatformsResponse.parse(
+      await transport.fetchJSON("/api/messaging/platforms"),
+    );
+    const wecomAfterPartial = afterPartialWecom.platforms.find((p) => p.id === "wecom");
+    expect(wecomAfterPartial?.configured).toBe(false);
+    expect(wecomAfterPartial?.state).toBe("disabled");
+
+    // Clearing required credentials via clear_env must flip configured=false & state=disabled
+    await transport.fetchJSON("/api/messaging/platforms/telegram", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: true,
+        env: {},
+        clear_env: ["TELEGRAM_BOT_TOKEN"],
+      }),
+    });
+    const afterClearTg = MessagingPlatformsResponse.parse(
+      await transport.fetchJSON("/api/messaging/platforms"),
+    );
+    const tgAfterClear = afterClearTg.platforms.find((p) => p.id === "telegram");
+    expect(tgAfterClear?.configured).toBe(false);
+    expect(tgAfterClear?.state).toBe("disabled");
+
+    // Feishu clear_env via REST must clear legacy bridge fields without state drift
+    await bridge.imOnboardingApply!({
+      platform: "feishu",
+      settings: {
+        FEISHU_ALLOW_ALL_USERS: "true",
+        FEISHU_ALLOWED_USERS: "ou_demo_a",
+        FEISHU_GROUP_POLICY: "open",
+      },
+    });
+    await transport.fetchJSON("/api/messaging/platforms/feishu", {
+      method: "PUT",
+      body: JSON.stringify({
+        enabled: true,
+        env: {},
+        clear_env: ["FEISHU_ALLOW_ALL_USERS", "FEISHU_ALLOWED_USERS", "FEISHU_GROUP_POLICY"],
+      }),
+    });
+    const feishuStateAfterClear = await bridge.imOnboardingState!({ platform: "feishu" });
+    expect(feishuStateAfterClear.configured.FEISHU_ALLOW_ALL_USERS?.isSet).toBe(false);
+    expect(feishuStateAfterClear.configured.FEISHU_ALLOWED_USERS?.isSet).toBe(false);
+    expect(feishuStateAfterClear.feishuGroupPolicy).toBe("disabled");
+
+    // Explicit env prefixes for qqbot and telegram (never falling through to QQ)
+    const qqState = await bridge.imOnboardingState!({ platform: "qqbot" });
+    expect(qqState.configured.QQ_ALLOWED_USERS).toBeDefined();
+    const tgState = await bridge.imOnboardingState!({
+      platform: "telegram" as unknown as "feishu",
+    });
+    expect(tgState.configured.TELEGRAM_ALLOWED_USERS).toBeDefined();
+    expect(tgState.configured.QQ_ALLOWED_USERS).toBeUndefined();
   });
 
   it("Block 2.4: handles Official Skills Hub preview/scan/install, Global Proxy, Computer Use, Health issues & 1.1.1 alignment", async () => {
@@ -310,6 +379,15 @@ describe("Demo Mode v1.1.1 Overhaul (WanderMemory, MCP, Voice, 6-IM, Skills, Pro
       "/api/skills/hub/scan?identifier=official%2Fpr-diff-auditor",
     );
     expect(scan).toMatchObject({ verdict: "safe", policy: "allow" });
+
+    // Community caution scan finding uses snake_case rule_id matching RawScanFindingSchema
+    const webhookScan = await transport.fetchJSON<{
+      verdict: string;
+      policy: string;
+      findings: Array<{ rule_id?: string }>;
+    }>("/api/skills/hub/scan?identifier=cn-registry%2Fcn-webhook-notifier");
+    expect(webhookScan).toMatchObject({ verdict: "caution", policy: "ask" });
+    expect(webhookScan.findings[0]?.rule_id).toBe("network.outbound_curl");
 
     const install = OfficialSkillInstallResponse.parse(
       await transport.fetchJSON("/api/skills/hub/official/install", {
@@ -370,6 +448,48 @@ describe("Demo Mode v1.1.1 Overhaul (WanderMemory, MCP, Voice, 6-IM, Skills, Pro
     const envCheck = await bridge.environmentCheck!();
     expect(envCheck.items.length).toBeGreaterThanOrEqual(5);
     expect(JSON.stringify(envCheck)).not.toContain("1.0.10");
+
+    // Webapp LAN access: pure host IP + start passes verifyWebappServing & resolveShareableWebappUrl
+    const initialWebapp = await transport.fetchJSON<WebappAccessStatus>("/api/webapp-access/status");
+    expect(initialWebapp.lan_address).toBe("192.168.50.18");
+    expect(verifyWebappServing(initialWebapp)).toBe(false);
+
+    const startedWebapp = await transport.fetchJSON<WebappAccessStatus>(
+      "/api/webapp-access/start?profile=default",
+      {
+        method: "POST",
+        body: JSON.stringify({ mode: "lan", auth_mode: "basic", username: "admin" }),
+      },
+    );
+    expect(startedWebapp.gateway.bind_host).toBe("0.0.0.0");
+    expect(startedWebapp.gateway.auth_providers).toEqual(["basic"]);
+    expect(verifyWebappServing(startedWebapp)).toBe(true);
+    expect(resolveShareableWebappUrl(startedWebapp)).toEqual({
+      url: "http://192.168.50.18:9120",
+      isLiveServing: true,
+      isHttps: false,
+      isLanHttp: true,
+      issue: "none",
+    });
+
+    const stoppedWebapp = await transport.fetchJSON<WebappAccessStatus>(
+      "/api/webapp-access/stop?profile=default",
+      { method: "POST", body: JSON.stringify({}) },
+    );
+    expect(verifyWebappStopped(stoppedWebapp)).toBe(true);
+    expect(verifyWebappServing(stoppedWebapp)).toBe(false);
+  });
+
+  it("Block 3.4: caps window.__HERMES_DEMO_UNHANDLED__ at MAX_UNHANDLED_DEMO_HITS as a ring buffer", async () => {
+    const { transport } = setup();
+    const totalCalls = MAX_UNHANDLED_DEMO_HITS + 5;
+    for (let i = 0; i < totalCalls; i += 1) {
+      await transport.fetchJSON(`/api/unhandled-ring-${i}`);
+    }
+    const list = window.__HERMES_DEMO_UNHANDLED__ ?? [];
+    expect(list).toHaveLength(MAX_UNHANDLED_DEMO_HITS);
+    expect(list[0]?.pathname).toBe("/api/unhandled-ring-5");
+    expect(list.at(-1)?.pathname).toBe(`/api/unhandled-ring-${totalCalls - 1}`);
   });
 
   it("Block 3.4: records unhandled demo routes onto window.__HERMES_DEMO_UNHANDLED__ and posts parent message when embedded", async () => {

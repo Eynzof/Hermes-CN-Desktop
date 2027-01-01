@@ -1,5 +1,33 @@
 import type { OfficialSkillItem, SkillHubResult } from "@hermes/protocol";
-import type { SkillScanReport } from "@/lib/skill-review";
+
+export interface DemoRawSkillScanFinding {
+  id: string;
+  rule_id: string;
+  severity: "critical" | "high" | "medium" | "low";
+  category: string;
+  file: string;
+  line: number;
+  description: string;
+  match?: string;
+}
+
+export interface DemoRawSkillScanReport {
+  name: string;
+  identifier: string;
+  source: string;
+  trust_level: string;
+  verdict: "safe" | "caution" | "dangerous";
+  summary: string;
+  policy: "allow" | "ask" | "block";
+  policy_reason: string;
+  findings: DemoRawSkillScanFinding[];
+  severity_counts: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+  };
+}
 
 export interface DemoOfficialSkillBundle {
   readonly item: OfficialSkillItem;
@@ -7,14 +35,14 @@ export interface DemoOfficialSkillBundle {
   readonly license: string;
   readonly repo: string;
   readonly files: Readonly<Record<string, string>>;
-  readonly scan: SkillScanReport;
+  readonly scan: DemoRawSkillScanReport;
 }
 
 export interface DemoSkillsHubSeed {
   officialSkills: DemoOfficialSkillBundle[];
   cnRegistrySkills: SkillHubResult[];
   hubFilesByIdentifier: Record<string, Record<string, string>>;
-  hubScansByIdentifier: Record<string, SkillScanReport>;
+  hubScansByIdentifier: Record<string, DemoRawSkillScanReport>;
 }
 
 export function createDemoSkillsHubSeed(): DemoSkillsHubSeed {
@@ -342,7 +370,7 @@ export function createDemoSkillsHubSeed(): DemoSkillsHubSeed {
   ];
 
   const hubFilesByIdentifier: Record<string, Record<string, string>> = {};
-  const hubScansByIdentifier: Record<string, SkillScanReport> = {};
+  const hubScansByIdentifier: Record<string, DemoRawSkillScanReport> = {};
 
   for (const bundle of officialSkills) {
     hubFilesByIdentifier[bundle.item.identifier] = { ...bundle.files };
@@ -381,7 +409,7 @@ export function createDemoSkillsHubSeed(): DemoSkillsHubSeed {
     findings: [
       {
         id: "demo-finding-webhook-1",
-        ruleId: "network.outbound_curl",
+        rule_id: "network.outbound_curl",
         severity: "medium",
         category: "network",
         file: "scripts/send_card.sh",

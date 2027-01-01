@@ -34,12 +34,34 @@ function sumDirBytes(dir) {
   return total;
 }
 
+function listRelativeFiles(dir, prefix = "") {
+  const files = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listRelativeFiles(full, rel));
+    } else if (entry.isFile()) {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+function stripJsComments(sourceText) {
+  return sourceText.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (token) => (token.startsWith('"') || token.startsWith("'") ? token : ""),
+  );
+}
+
 export function extractTourAnchorsFromSource(sourceText) {
-  const match = sourceText.match(
-    /export\s+const\s+TOUR_ANCHORS\s*=\s*\[([\s\S]*?)\]\s*as\s+const\b/,
+  const stripped = stripJsComments(sourceText);
+  const match = stripped.match(
+    /export\s+const\s+TOUR_ANCHORS(?:\s*:\s*[^=]+)?\s*=\s*\[([\s\S]*?)\](?:\s*as\s+const\b|\s+satisfies\b)?/,
   );
   assert(match, "未能从 web/src/demo/tour-anchors.ts 解析 TOUR_ANCHORS 数组");
-  const body = match[1].replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  const body = match[1];
   const anchors = [];
   const stringLiteralRe = /["']([^"']+)["']/g;
   for (const item of body.matchAll(stringLiteralRe)) {
@@ -156,7 +178,7 @@ export function buildWebDemo(argv) {
 
   assert(existsSync(join(distDir, "index.html")), "构建产物缺少 web/dist/index.html");
 
-  const allFiles = readdirSync(distDir, { recursive: true }).map((entry) => String(entry));
+  const allFiles = listRelativeFiles(distDir);
   const heavyFonts = allFiles.filter((file) => /HarmonyOS_Sans/i.test(file));
   assert.equal(
     heavyFonts.length,
@@ -180,9 +202,10 @@ export function buildWebDemo(argv) {
     repoRoot: defaultRepoRoot,
   });
 
+  const outFiles = listRelativeFiles(outDir);
   const totalMiB = (sumDirBytes(outDir) / (1024 * 1024)).toFixed(2);
   console.log(
-    `[build-web-demo] 构建完成: ${outDir}（共 ${allFiles.length + 1} 个文件，总计 ${totalMiB} MiB，tour-anchors.json 含 ${manifest.anchors.length} 个锚点，已剥离 8.7 MB 字体，CSP 已启用）`,
+    `[build-web-demo] 构建完成: ${outDir}（共 ${outFiles.length} 个文件，总计 ${totalMiB} MiB，tour-anchors.json 含 ${manifest.anchors.length} 个锚点，已剥离 8.7 MB 字体，CSP 已启用）`,
   );
 }
 

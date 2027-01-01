@@ -24,6 +24,24 @@ test("extractTourAnchorsFromSource extracts unique non-empty anchors from web/sr
   assert.ok(anchors.includes("health-doctor-panel"));
 });
 
+test("extractTourAnchorsFromSource strips comments before matching and supports optional type annotations", () => {
+  const commentedAndTyped = `
+    // export const TOUR_ANCHORS = ["commented-out"] as const;
+    /*
+     * export const TOUR_ANCHORS = ["block-commented"] as const;
+     */
+    export const TOUR_ANCHORS: readonly string[] = [
+      "alpha-anchor", // inline comment with ] as const
+      /* block comment with "fake-anchor" */
+      "beta-anchor",
+    ] as const;
+  `;
+  assert.deepEqual(extractTourAnchorsFromSource(commentedAndTyped), [
+    "alpha-anchor",
+    "beta-anchor",
+  ]);
+});
+
 test("extractTourAnchorsFromSource rejects duplicates, empty arrays, and malformed sources", () => {
   assert.throws(
     () => extractTourAnchorsFromSource('export const TOUR_ANCHORS = ["a", "a"] as const;'),

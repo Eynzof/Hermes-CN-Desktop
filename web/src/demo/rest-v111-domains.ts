@@ -48,6 +48,44 @@ function hasDoubaoCredentials(store: DemoStore): boolean {
   );
 }
 
+function syncImPlatformPrefs(
+  store: DemoStore,
+  platformId: string,
+  key: string,
+  value: string | null,
+): void {
+  let prefs = store.v111.imPlatformSettings[platformId];
+  if (!prefs) {
+    prefs = {
+      groupPolicy: platformId === "feishu" || platformId === "weixin" ? "disabled" : "pairing",
+      allowAllUsers: false,
+      allowedUsers: "",
+      openToAll: false,
+      dmPolicy: "pairing",
+    };
+    store.v111.imPlatformSettings[platformId] = prefs;
+  }
+  const clean = value?.trim() ?? "";
+  if (key.endsWith("_ALLOW_ALL_USERS")) {
+    const boolVal = clean.toLowerCase() === "true";
+    prefs.allowAllUsers = boolVal;
+    prefs.openToAll = boolVal;
+    if (platformId === "feishu") store.imFeishuAllowAllUsers = boolVal;
+  } else if (key.endsWith("_ALLOWED_USERS")) {
+    prefs.allowedUsers = clean;
+    if (platformId === "feishu") store.imFeishuAllowedUsers = clean;
+  } else if (key.endsWith("_GROUP_POLICY")) {
+    const nextPolicy =
+      clean || (platformId === "feishu" || platformId === "weixin" ? "disabled" : "pairing");
+    prefs.groupPolicy = nextPolicy;
+    if (platformId === "feishu") store.imFeishuGroupPolicy = nextPolicy;
+  } else if (key.endsWith("_DM_POLICY")) {
+    const nextDm = clean || "pairing";
+    prefs.dmPolicy = nextDm;
+    prefs.openToAll = nextDm === "open";
+  }
+}
+
 function updatePlatformEnv(
   store: DemoStore,
   platform: MessagingPlatformInfo,
@@ -56,6 +94,7 @@ function updatePlatformEnv(
 ): void {
   for (const key of clearEnv) {
     syncEnvKey(store, key, null, "messaging");
+    syncImPlatformPrefs(store, platform.id, key, null);
     const field = platform.env_vars.find((item) => item.key === key);
     if (field) {
       field.is_set = false;
@@ -69,6 +108,7 @@ function updatePlatformEnv(
     if (typeof raw !== "string") continue;
     const val = raw.trim();
     syncEnvKey(store, key, val || null, "messaging");
+    syncImPlatformPrefs(store, platform.id, key, val || null);
     const field = platform.env_vars.find((item) => item.key === key);
     if (field) {
       field.is_set = val.length > 0;
@@ -366,10 +406,11 @@ export function handleV111DomainRoute(
       updatePlatformEnv(store, found, envPatch, clearEnv);
       const nextEnabled = typeof body.enabled === "boolean" ? body.enabled : true;
       found.enabled = nextEnabled;
+      const requiredVars = found.env_vars.filter((v) => v.required);
       found.configured =
-        found.env_vars.filter((v) => v.required).every((v) => v.is_set) ||
-        Object.keys(envPatch).length > 0 ||
-        found.configured;
+        requiredVars.length > 0
+          ? requiredVars.every((v) => v.is_set)
+          : Object.keys(envPatch).length > 0 || (clearEnv.length === 0 && found.configured);
       found.state = nextEnabled && found.configured ? "connected" : "disabled";
       found.updated_at = new Date().toISOString();
       if (store.status.gateway_platforms) {
@@ -397,8 +438,23 @@ export function handleV111DomainRoute(
       found.home_channel = null;
       for (const field of found.env_vars) {
         syncEnvKey(store, field.key, null, "messaging");
+        syncImPlatformPrefs(store, platformId, field.key, null);
         field.is_set = false;
         field.redacted_value = null;
+      }
+      if (platformId === "feishu") {
+        store.imFeishuAllowAllUsers = false;
+        store.imFeishuAllowedUsers = "";
+        store.imFeishuGroupPolicy = "disabled";
+      }
+      const deletedPrefs = store.v111.imPlatformSettings[platformId];
+      if (deletedPrefs) {
+        deletedPrefs.allowAllUsers = false;
+        deletedPrefs.allowedUsers = "";
+        deletedPrefs.openToAll = false;
+        deletedPrefs.dmPolicy = "pairing";
+        deletedPrefs.groupPolicy =
+          platformId === "feishu" || platformId === "weixin" ? "disabled" : "pairing";
       }
       return {
         handled: true,
@@ -453,23 +509,58 @@ export function handleV111DomainRoute(
     return { handled: true, data: clone(store.v111.webappAccessStatus) };
   }
   if (pathname.startsWith("/api/webapp-access/") && method === "POST") {
+    const status = store.v111.webappAccessStatus;
     if (pathname.endsWith("/start")) {
-      store.v111.webappAccessStatus.enabled = true;
-      store.v111.webappAccessStatus.mode = body.mode === "public" ? "public" : "lan";
-      store.v111.webappAccessStatus.gateway = {
-        ...store.v111.webappAccessStatus.gateway,
+      const nextMode = body.mode === "public" ? "public" : "lan";
+      const nextPort =
+        typeof body.port === "number" && Number.isInteger(body.port) && body.port > 0
+          ? body.port
+          : status.port;
+      const nextProvider = body.auth_mode === "nous" ? "nous" : "basic";
+      status.enabled = true;
+      status.mode = nextMode;
+      status.port = nextPort;
+      status.restart_required = false;
+      if (nextProvider === "basic") {
+        status.basic_auth_configured = true;
+        if (typeof body.username === "string" && body.username.trim()) {
+          status.basic_auth_username = body.username.trim();
+        }
+      }
+      if (nextMode === "public" && typeof body.public_url === "string" && body.public_url.trim()) {
+        status.public_url = body.public_url.trim();
+      }
+      const lanHost = status.lan_address?.trim() || "192.168.50.18";
+      const liveUrl =
+        nextMode === "public" ? `http://127.0.0.1:${nextPort}` : `http://${lanHost}:${nextPort}`;
+      status.gateway = {
+        ...status.gateway,
         state: "serving",
-        url: store.v111.webappAccessStatus.lan_address,
+        url: liveUrl,
+        bind_host: nextMode === "public" ? "127.0.0.1" : "0.0.0.0",
+        public_url: nextMode === "public" ? status.public_url : "",
+        auth_required: true,
+        auth_verified: true,
+        auth_providers: [nextProvider],
       };
+    } else if (pathname.endsWith("/password")) {
+      status.basic_auth_configured = true;
+      if (typeof body.username === "string" && body.username.trim()) {
+        status.basic_auth_username = body.username.trim();
+      }
     } else if (pathname.endsWith("/stop") || pathname.endsWith("/reset")) {
-      store.v111.webappAccessStatus.enabled = false;
-      store.v111.webappAccessStatus.gateway = {
-        ...store.v111.webappAccessStatus.gateway,
+      status.enabled = false;
+      status.gateway = {
+        ...status.gateway,
         state: "off",
         url: null,
+        bind_host: "127.0.0.1",
+        auth_required: true,
+        auth_verified: false,
+        auth_providers: [],
       };
     }
-    return { handled: true, data: { ok: true, ...clone(store.v111.webappAccessStatus) } };
+    return { handled: true, data: { ok: true, ...clone(status) } };
   }
 
   return { handled: false };

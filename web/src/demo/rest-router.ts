@@ -31,13 +31,19 @@ declare global {
   }
 }
 
+export const MAX_UNHANDLED_DEMO_HITS = 200;
+
 function recordUnhandledDemoRoute(method: string, pathname: string): void {
   if (typeof window === "undefined") return;
   const hit: DemoUnhandledRouteHit = { method, pathname, ts: Date.now() };
   if (!Array.isArray(window.__HERMES_DEMO_UNHANDLED__)) {
     window.__HERMES_DEMO_UNHANDLED__ = [];
   }
-  window.__HERMES_DEMO_UNHANDLED__.push(hit);
+  const list = window.__HERMES_DEMO_UNHANDLED__;
+  while (list.length >= MAX_UNHANDLED_DEMO_HITS) {
+    list.shift();
+  }
+  list.push(hit);
   if (window.parent !== window && (isDemoEmbedMode() || isWebDemoBuild())) {
     try {
       window.parent.postMessage(

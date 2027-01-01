@@ -5,10 +5,13 @@ import type {
   SkillHubResult,
 } from "@hermes/protocol";
 import type { ComputerUseStatus } from "@/lib/computer-use";
-import type { SkillScanReport } from "@/lib/skill-review";
 import type { NetworkProxyStatus } from "@/lib/tauri-bridge";
 import type { WebappAccessStatus } from "@/lib/webapp-access-api";
-import { createDemoSkillsHubSeed, type DemoOfficialSkillBundle } from "./skills-hub";
+import {
+  createDemoSkillsHubSeed,
+  type DemoOfficialSkillBundle,
+  type DemoRawSkillScanReport,
+} from "./skills-hub";
 
 export type { DemoOfficialSkillBundle };
 
@@ -33,7 +36,7 @@ export interface DemoV111State {
   officialSkills: DemoOfficialSkillBundle[];
   cnRegistrySkills: SkillHubResult[];
   hubFilesByIdentifier: Record<string, Record<string, string>>;
-  hubScansByIdentifier: Record<string, SkillScanReport>;
+  hubScansByIdentifier: Record<string, DemoRawSkillScanReport>;
   computerUseStatus: ComputerUseStatus;
   networkProxyStatus: NetworkProxyStatus;
   coreNetworkProxyStatus: CoreNetworkProxyStatus;
@@ -266,7 +269,7 @@ export function createDemoV111State(): DemoV111State {
     mode: "lan",
     port: 9120,
     gateway: { state: "off", url: null, bind_host: "127.0.0.1", auth_required: true },
-    lan_address: "http://192.168.50.18:9120",
+    lan_address: "192.168.50.18",
     public_url: "",
     nous_signed_in: false,
     basic_auth_configured: false,
