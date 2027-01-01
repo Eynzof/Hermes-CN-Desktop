@@ -20,7 +20,7 @@ import { Button, LoadingState, SegmentedControl, Tooltip } from "@hermes/shared-
 import { formatOfficialSkillInstallError } from "@/components/skills/skill-errors";
 import { CopyButton } from "@/components/ui/copy-button";
 import { DiagnosticCopyButton } from "@/components/ui/diagnostic-copy-button";
-import { useCodingAgentsCheck } from "@/hooks/use-coding-agents";
+import { hasCodingAgentsBridge, useCodingAgentsCheck } from "@/hooks/use-coding-agents";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import {
   useInstallOfficialSkill,
@@ -325,7 +325,7 @@ function AgentCard({
             <>
               <div className={cs.contextContent}>
                 <code className={cs.monoInline}>
-                  {urlInstall ? `${agent.installHint}（桌面端 / 源码编译）` : agent.installHint}
+                  {urlInstall ? `${agent.installHint}（官网下载）` : agent.installHint}
                 </code>
               </div>
               <div className={cs.contextActions}>
@@ -460,8 +460,7 @@ export function CodingAgentsSection({ showHeading = true }: { showHeading?: bool
     resetInstall();
   }, [activeProfile, resetInstall]);
 
-  const hasBridge =
-    typeof window !== "undefined" && Boolean(window.hermesDesktop?.codingAgentsCheck);
+  const hasBridge = hasCodingAgentsBridge();
 
   const skillByName = useMemo(() => {
     const map = new Map<string, SkillInfo>();

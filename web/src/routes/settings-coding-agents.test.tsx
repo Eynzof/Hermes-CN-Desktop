@@ -23,6 +23,7 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/transport", () => api);
 vi.mock("@/hooks/use-profiles", () => ({ useActiveProfileName: () => activeProfile }));
 vi.mock("@/hooks/use-coding-agents", () => ({
+  hasCodingAgentsBridge: () => true,
   useCodingAgentsCheck: () => ({ data: { agents: detectedAgents }, isFetching: false, isLoading: false, isError: false, refetch: vi.fn() }),
 }));
 vi.mock("@/components/top-bar/top-bar", () => ({
@@ -246,7 +247,7 @@ describe("CodingAgentsRoute", () => {
     fireEvent.click(screen.getByRole("radio", { name: /未安装/ }));
     expect(container.querySelectorAll("[data-coding-agent-card]")).toHaveLength(7);
     // Z Code 显示官网链接提示，不误标为社区 npm 包
-    expect(container.textContent).toContain("https://zcode.z.ai");
+    expect(container.textContent).toContain("https://zcode.z.ai（官网下载）");
     expect(container.textContent).not.toContain("zcode-app-cli");
     fireEvent.click(screen.getByRole("radio", { name: /全部/ }));
     expect(container.querySelectorAll("[data-coding-agent-card]")).toHaveLength(15);
