@@ -18,7 +18,9 @@ import type { ComposerAttachment } from "./composer-types";
 import c from "./composer-attachment-card.module.css";
 
 const MAX_INLINE_TEXT_PREVIEW_BYTES = 512 * 1024;
-const INLINE_PREVIEW_CATEGORIES = new Set(["text", "code", "markdown", "html", "table"]);
+const INLINE_PREVIEW_CATEGORIES = new Set(["text", "code", "markdown", "html"]);
+const PLAIN_TABLE_EXT_RE = /\.(?:csv|tsv)$/i;
+const PLAIN_TABLE_MIMES = new Set(["text/csv", "text/tab-separated-values"]);
 
 export interface ComposerPastedCardData {
   id: string;
@@ -59,8 +61,13 @@ function canPreviewBrowserTextFile(attachment: ComposerAttachment): boolean {
     return false;
   }
   if (attachment.file.size > MAX_INLINE_TEXT_PREVIEW_BYTES) return false;
-  const cat = inferPreviewCategoryFromName(attachment.name, attachment.mimeType || attachment.file.type);
-  return INLINE_PREVIEW_CATEGORIES.has(cat);
+  const mime = (attachment.mimeType || attachment.file.type || "").split(";")[0]?.trim().toLowerCase() ?? "";
+  const cat = inferPreviewCategoryFromName(attachment.name, mime);
+  if (INLINE_PREVIEW_CATEGORIES.has(cat)) return true;
+  if (cat === "table") {
+    return PLAIN_TABLE_EXT_RE.test(attachment.name.trim()) || PLAIN_TABLE_MIMES.has(mime);
+  }
+  return false;
 }
 
 export function ComposerImageTile({

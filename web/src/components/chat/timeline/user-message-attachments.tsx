@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { useSetAtom } from "jotai";
 import { CtrlCheckIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
-import { openPreviewModalAtom } from "@/features/preview";
+import { isSafeRasterImageDataUrl, openPreviewModalAtom } from "@/features/preview";
 import { previewPanelStorageKey } from "@/hooks/use-session-preview-panel";
 import { isImagePath } from "@/lib/composer-prompt";
 import {
@@ -49,9 +49,23 @@ async function copyTextSafe(value: string): Promise<boolean> {
   }
 }
 
-function isAbsoluteFilePath(value: string | undefined): value is string {
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]+:/i;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function isSafeAttachmentPath(value: string | undefined): value is string {
   if (!value) return false;
-  return /^(?:\/|[A-Za-z]:[\\/])/.test(value.trim());
+  const trimmed = value.trim();
+  if (!trimmed || trimmed !== value) return false;
+  if (CONTROL_CHAR_RE.test(trimmed)) return false;
+  if (trimmed.startsWith("//") || trimmed.startsWith("\\\\")) return false;
+  if (URI_SCHEME_RE.test(trimmed) || trimmed.includes("://")) return false;
+  if (trimmed.split(/[\\/]/).some((segment) => segment === "..")) return false;
+  return true;
+}
+
+function isAbsoluteFilePath(value: string | undefined): value is string {
+  if (!isSafeAttachmentPath(value)) return false;
+  return /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(value);
 }
 
 function SentAttachmentCard({
@@ -83,7 +97,12 @@ function SentAttachmentCard({
   const displayName = truncateMiddle(attachment.name, 26);
   const subtitle = formatSentAttachmentSubtitle(attachment);
   const path = attachment.path?.trim();
-  const interactive = Boolean(path);
+  const isSafeDataImage =
+    Boolean(path) &&
+    (attachment.kind === "image" || isImagePath(path!)) &&
+    isSafeRasterImageDataUrl(path!);
+  const isSafePath = isSafeAttachmentPath(path);
+  const interactive = Boolean(path && (isSafeDataImage || isSafePath));
 
   const canRevealLocal =
     Boolean(path) &&
@@ -104,7 +123,7 @@ function SentAttachmentCard({
     typeof window.hermesDesktop?.openWorkspacePath === "function";
 
   const handleClick = useCallback(async () => {
-    if (!path) return;
+    if (!path || !interactive) return;
     const resolvedProfile = profile?.trim() || launchProfile();
 
     if (attachment.kind === "directory") {
@@ -123,8 +142,7 @@ function SentAttachmentCard({
     }
 
     if (attachment.kind === "image" || isImagePath(path)) {
-      const isDirectUrl = /^(?:https?:\/\/|data:|blob:|\/api\/)/i.test(path);
-      if (isDirectUrl) {
+      if (isSafeDataImage) {
         openModal({
           items: [
             {
@@ -227,6 +245,8 @@ function SentAttachmentCard({
     canOpenWorkspaceFile,
     canRevealLocal,
     flash,
+    interactive,
+    isSafeDataImage,
     openModal,
     path,
     profile,
@@ -234,7 +254,7 @@ function SentAttachmentCard({
     setSelectionMap,
   ]);
 
-  const titleHint = path
+  const titleHint = interactive && path
     ? attachment.kind === "directory"
       ? `${path}（点击定位文件夹）`
       : sessionId && isAbsoluteFilePath(path)
@@ -276,6 +296,13 @@ function SentAttachmentCard({
     );
   }
 
+  const kindLabel =
+    attachment.kind === "directory"
+      ? "文件夹"
+      : attachment.kind === "image"
+        ? "图片"
+        : "文件";
+
   return (
     <Button
       type="button"
@@ -284,7 +311,7 @@ function SentAttachmentCard({
       data-part="user-attachment-card"
       data-kind={attachment.kind}
       title={titleHint}
-      aria-label={`${attachment.kind === "directory" ? "文件夹" : "文件"}附件：${attachment.name}`}
+      aria-label={`${kindLabel}附件：${attachment.name}`}
       onClick={() => void handleClick()}
     >
       {content}

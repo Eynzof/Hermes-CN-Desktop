@@ -524,6 +524,7 @@ export const MessageBubble = memo(function MessageBubble({
               ) : null}
               <InlineUserEditBox
                 initialText={message.text ?? ""}
+                allowEmpty={Boolean(message.preservedAttachmentMarkers?.length)}
                 disabled={actions.busyMessageId === message.id}
                 onCancel={() => onCancelEdit?.(message.id)}
                 onSave={async (nextText, keepOriginal) => {

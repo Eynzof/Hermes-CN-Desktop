@@ -146,4 +146,73 @@ describe("user-attachments parser & preview sanitizer (H367)", () => {
     expect(fileOnly.text).toBe("");
     expect(formatAttachmentFallbackSummary(fileOnly.attachments)).toBe("文件：plan.md");
   });
+
+  it("P1-1: balances nested brackets without merging adjacent markers or swallowing trailing prose ending in ]", () => {
+    const adjacent = extractUserMessageAttachments(
+      "[User attached directory: /tmp/a] [User attached file: /tmp/b.pdf]",
+    );
+    expect(adjacent.text).toBe("");
+    expect(adjacent.attachments).toEqual([
+      expect.objectContaining({ kind: "directory", name: "a", path: "/tmp/a" }),
+      expect.objectContaining({ kind: "file", name: "b.pdf", path: "/tmp/b.pdf" }),
+    ]);
+
+    const trailingBracketProse = sanitizeAttachmentMarkersForPreview(
+      "[User attached file: /tmp/logs[v2]/a.txt] 请参考 [重点]",
+    );
+    expect(trailingBracketProse.text).toBe("请参考 [重点]");
+    expect(trailingBracketProse.attachments).toEqual([{ kind: "file", name: "a.txt" }]);
+
+    // Single-line marker + trailing prose with ] in extractUserMessageAttachments never swallows prose into path.
+    const mixedLine = extractUserMessageAttachments(
+      "[User attached file: /a.txt] 请参考 [重点]",
+    );
+    expect(mixedLine.text).toBe("[User attached file: /a.txt] 请参考 [重点]");
+    expect(mixedLine.attachments).toEqual([]);
+  });
+
+  it("P1-2: ignores attachment markers inside Markdown code fences and mid-prose bare @file examples", () => {
+    const quoted = [
+      "请查看下面这段协议示例：",
+      "```text",
+      "[User attached file: /etc/passwd]",
+      "[User attached directory: /tmp/secret]",
+      "@file:/tmp/secret.txt",
+      "```",
+      "~~~md",
+      "[User attached file: /Users/me/fake.pdf]",
+      "~~~",
+      "@file:example.ts",
+    ].join("\n");
+
+    const parsed = extractUserMessageAttachments(quoted);
+    expect(parsed.attachments).toEqual([]);
+    expect(parsed.text).toContain("[User attached file: /etc/passwd]");
+    expect(parsed.text).toContain("[User attached directory: /tmp/secret]");
+    expect(parsed.text).toContain("@file:/tmp/secret.txt");
+    expect(parsed.text).toContain("[User attached file: /Users/me/fake.pdf]");
+    expect(parsed.text).toContain("@file:example.ts");
+
+    const preview = sanitizeAttachmentMarkersForPreview(quoted);
+    expect(preview.hasAttachments).toBe(false);
+    expect(preview.attachments).toEqual([]);
+    expect(preview.text).toContain("[User attached file: /etc/passwd]");
+    expect(preview.text).toContain("@file:example.ts");
+  });
+
+  it("P1-3: handles 20,000 repeated unclosed protocol headers in linear O(N) time (< 20ms)", () => {
+    const adversarial = [
+      "[Hermes UI Workspace]\nworkspace=/a\ninstruction=x".repeat(20_000),
+      "[Hermes UI Image]\nname=a.png\ndescription:\n".repeat(20_000),
+      "[The user attached an image ".repeat(20_000),
+      `${"[Hermes UI Workspace]\nworkspace=/a\ninstruction=x\n".repeat(5_000)}[/Hermes UI Workspace]`,
+    ];
+
+    for (const input of adversarial) {
+      const start = performance.now();
+      extractUserMessageAttachments(input);
+      const elapsed = performance.now() - start;
+      expect(elapsed).toBeLessThan(20);
+    }
+  });
 });

@@ -1,5 +1,5 @@
 /* Monoid-inspired Composer attachment tray & unified 56px card family.
-   Strict 4px grid & discrete small-radius system (HDT-06 / HDT-07 / HDT-10). */
+   4px grid & discrete small-radius layout. */
 
 .tray[data-part="composer-attachment-tray"] {
   display: flex;
@@ -14,7 +14,6 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
 }
 
 /* 56x56 Image Tile */
@@ -102,8 +101,8 @@
   justify-content: center;
   gap: 4px;
   padding: 4px;
-  background: color-mix(in srgb, var(--h-bg-overlay, #0f172a) 62%, transparent);
-  color: var(--h-color-fg-on-accent);
+  background: rgba(15, 23, 42, 0.68);
+  color: var(--h-user-bubble-fg);
   pointer-events: none;
 }
 
@@ -119,16 +118,16 @@
   height: 28px;
   min-height: 28px;
   padding: 0;
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--h-user-bubble-fg) 28%, transparent);
   border-radius: 50%;
-  background: color-mix(in srgb, var(--h-bg-overlay, #0f172a) 40%, transparent);
-  color: var(--h-color-fg-on-accent);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--h-user-bubble-fg);
   cursor: pointer;
   transition: background-color var(--h-duration-fast) var(--h-ease-standard);
 }
 
 .tileRetryButton:hover {
-  background: color-mix(in srgb, var(--h-bg-overlay, #0f172a) 68%, transparent);
+  background: rgba(15, 23, 42, 0.88);
 }
 
 .tileProgressTrack {
@@ -139,7 +138,16 @@
   height: 4px;
   overflow: hidden;
   border-radius: var(--h-radius-pill);
-  background: color-mix(in srgb, var(--h-color-fg-on-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--h-user-bubble-fg) 28%, transparent);
+}
+
+.tileProgressTrack .indeterminateBar {
+  margin-top: 0;
+  background: transparent;
+}
+
+.tileProgressTrack .indeterminateBar > span {
+  background: var(--h-user-bubble-fg);
 }
 
 .tileProgressFill {
@@ -147,7 +155,7 @@
   width: 100%;
   height: 100%;
   border-radius: var(--h-radius-pill);
-  background: var(--h-color-fg-on-accent);
+  background: var(--h-user-bubble-fg);
   transform-origin: left center;
   transition: transform var(--h-duration-fast) var(--h-ease-standard);
 }

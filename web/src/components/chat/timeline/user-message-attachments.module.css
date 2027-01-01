@@ -1,5 +1,5 @@
 /* Sent user message attachments — Monoid-inspired vertical stack above the blue bubble.
-   Strict 4px grid & discrete small-radius system (HDT-06 / HDT-07 / HDT-10). */
+   4px grid & discrete small-radius layout. */
 
 .stack {
   display: flex;

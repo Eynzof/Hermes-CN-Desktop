@@ -153,4 +153,75 @@ describe("MessageBubble sent user attachments (H367)", () => {
     expect(container.textContent).toContain("hotfix-spec.md");
     expect(container.textContent).toContain("crash-dumps");
   });
+
+  it("P1-5 & P2-3: fails closed on malicious schemes/UNC/traversal/SVG data URLs while labeling safe fallback images correctly", async () => {
+    const store = createStore();
+    const revealInFileManager = vi.fn(async () => undefined);
+    const openWorkspacePath = vi.fn(async () => ({ ok: true, status: 200, statusText: "OK", headers: {}, body: "" }));
+    window.hermesDesktop = {
+      windowType: "tauri",
+      request: vi.fn(),
+      revealInFileManager,
+      openWorkspacePath,
+    };
+
+    const unsafeMessage: ChatMessage = {
+      id: "user-unsafe-1",
+      role: "user",
+      text: "测试安全边界",
+      createdAt: 1_800_000_000_000,
+      attachments: [
+        { kind: "file", name: "xss.js", path: "javascript:alert(1)" },
+        { kind: "file", name: "passwd", path: "file:///etc/passwd" },
+        { kind: "directory", name: "share", path: "//attacker.com/share" },
+        { kind: "file", name: "escape.txt", path: "/workspace/../../etc/passwd" },
+        { kind: "image", name: "evil.svg", path: "data:image/svg+xml;base64,PHN2Zy8+" },
+        { kind: "image", name: "remote.png", path: "https://evil.example/a.png" },
+      ],
+    };
+
+    const { container } = render(
+      <Provider store={store}>
+        <MessageBubble message={unsafeMessage} messageIndex={0} sessionId="sess-sec" profile="default" />
+        <UnifiedPreviewModal />
+      </Provider>,
+    );
+
+    const cards = container.querySelectorAll('[data-part="user-attachment-card"]');
+    expect(cards).toHaveLength(6);
+    for (const card of cards) {
+      expect(card.tagName).toBe("DIV");
+    }
+    expect(store.get(previewRailSelectionMapAtom)["sess-sec"]).toBeUndefined();
+    expect(revealInFileManager).not.toHaveBeenCalled();
+    expect(openWorkspacePath).not.toHaveBeenCalled();
+
+    cleanup();
+    resetPreviewSlotsForTests();
+
+    const safeImageFallback: ChatMessage = {
+      id: "user-img-fallback",
+      role: "user",
+      text: "安全图片卡片",
+      createdAt: 1_800_000_000_000,
+      attachments: [
+        {
+          kind: "image",
+          name: "shot.png",
+          path: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
+        },
+      ],
+    };
+
+    render(
+      <Provider store={store}>
+        <MessageBubble message={safeImageFallback} messageIndex={0} sessionId="sess-img" profile="default" />
+        <UnifiedPreviewModal />
+      </Provider>,
+    );
+
+    const imgBtn = screen.getByRole("button", { name: "图片附件：shot.png" });
+    fireEvent.click(imgBtn);
+    expect(await screen.findByTestId("unified-preview-modal")).toBeTruthy();
+  });
 });

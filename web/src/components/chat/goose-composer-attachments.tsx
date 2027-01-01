@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { useSetAtom } from "jotai";
+import { useSetAtom, useStore } from "jotai";
 import type { PendingRouteView } from "@hermes/protocol";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
@@ -7,6 +7,7 @@ import {
   closePreviewModalAtom,
   isSafeRasterImageDataUrl,
   openPreviewModalAtom,
+  previewModalSlotAtom,
   syncPreviewModalItemsAtom,
   type PreviewItem,
 } from "@/features/preview";
@@ -301,6 +302,7 @@ export function AttachmentTray({
   const inlineOriginKey = `${trayOriginKey}:inline`;
   const activeProfile = useActiveProfileName();
   const resolvedOwnerProfile = ownerProfile?.trim() || activeProfile?.trim() || "default";
+  const store = useStore();
   const openModal = useSetAtom(openPreviewModalAtom);
   const syncModalItems = useSetAtom(syncPreviewModalItemsAtom);
   const closeModal = useSetAtom(closePreviewModalAtom);
@@ -434,10 +436,13 @@ export function AttachmentTray({
   }, [attachments, pastedTexts]);
 
   useEffect(() => {
-    if (inlinePreviewIds.size === 0) {
+    const slot = store.get(previewModalSlotAtom);
+    if (!slot || slot.originKey !== inlineOriginKey) return;
+    const activeItem = slot.items[slot.activeIndex];
+    if (!activeItem || !inlinePreviewIds.has(activeItem.id)) {
       closeModal(inlineOriginKey);
     }
-  }, [closeModal, inlineOriginKey, inlinePreviewIds]);
+  }, [closeModal, inlineOriginKey, inlinePreviewIds, store]);
 
   useEffect(() => () => {
     closeModal(trayOriginKey);

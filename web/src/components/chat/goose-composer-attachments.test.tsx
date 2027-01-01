@@ -749,4 +749,63 @@ describe("AttachmentTray retry, lightbox, and indeterminate upload spinner", () 
     fireEvent.click(screen.getByRole("button", { name: "移除粘贴文本" }));
     expect(onRemovePaste).toHaveBeenCalledWith("paste-h367");
   });
+
+  it("P2-1 & P2-2: blocks binary .xlsx inline text preview, allows .csv, and closes inline preview when the active card is removed while other cards remain", async () => {
+    const xlsxTextSpy = vi.fn(async () => "PK\u0003\u0004binary");
+    const xlsxFile = new File(["PK"], "budget.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    Object.defineProperty(xlsxFile, "text", { value: xlsxTextSpy });
+
+    const csvFile = new File(["a,b\n1,2"], "metrics.csv", { type: "text/csv" });
+    Object.defineProperty(csvFile, "text", { value: async () => "a,b\n1,2" });
+
+    const paste1 = { id: "p-1", text: "第一份长文本", preview: "第一份长文本", lineCount: 40, charCount: 2600 };
+    const paste2 = { id: "p-2", text: "第二份长文本", preview: "第二份长文本", lineCount: 41, charCount: 2700 };
+
+    const xlsxAtt = createFileAttachment(xlsxFile, 0);
+    const csvAtt = createFileAttachment(csvFile, 1);
+
+    const { rerender } = render(
+      <>
+        <AttachmentTray
+          attachments={[xlsxAtt, csvAtt]}
+          onRemove={vi.fn()}
+          pastedTexts={[paste1, paste2]}
+          onRemovePastedText={vi.fn()}
+        />
+        <UnifiedPreviewModal />
+      </>,
+    );
+
+    // Binary .xlsx must NOT offer inline-text preview button.
+    expect(screen.queryByRole("button", { name: "预览文件 budget.xlsx" })).toBeNull();
+    expect(xlsxTextSpy).not.toHaveBeenCalled();
+
+    // Plain .csv DOES open inline-text preview.
+    fireEvent.click(screen.getByRole("button", { name: "预览文件 metrics.csv" }));
+    const csvModal = await screen.findByTestId("unified-preview-modal");
+    expect(within(csvModal).getByTestId("unified-preview-inline-text").textContent).toBe("a,b\n1,2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
+
+    // Open paste1 preview, then remove ONLY paste1 while paste2 & attachments remain -> modal closes immediately!
+    fireEvent.click(screen.getByRole("button", { name: "预览粘贴文本：第一份长文本" }));
+    expect(await screen.findByTestId("unified-preview-modal")).toBeTruthy();
+
+    rerender(
+      <>
+        <AttachmentTray
+          attachments={[xlsxAtt, csvAtt]}
+          onRemove={vi.fn()}
+          pastedTexts={[paste2]}
+          onRemovePastedText={vi.fn()}
+        />
+        <UnifiedPreviewModal />
+      </>,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("unified-preview-modal")).toBeNull();
+    });
+  });
 });

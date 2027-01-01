@@ -4,6 +4,7 @@ import { isLikelyLocalFilePath } from "./message-images";
 
 const BLOCKED_URI_SCHEME_RE =
   /^(?:javascript|vbscript|data|tauri|http|https|mailto|tel|obsidian|ftp|ftps|ssh|sftp|blob|about|chrome|edge|ms-msdt|cmd|powershell):/i;
+const ANY_URI_SCHEME_RE = /^[a-z][a-z0-9+.-]+:/i;
 
 const ALLOWED_WEB_OR_ANCHOR_RE =
   /^(?:https?|mailto|tel|obsidian|ircs?|xmpp):|^#/i;
@@ -213,6 +214,7 @@ export function isSafeLocalOpenDefaultPath(path: string, isDir = false): boolean
   if (isDir || typeof path !== "string" || !path) return false;
   if (CONTROL_CHARS_RE.test(path)) return false;
   if (path !== path.trim()) return false;
+  if (ANY_URI_SCHEME_RE.test(path) || path.includes("://")) return false;
   if (path.startsWith("\\\\") || path.startsWith("//")) return false;
   if (hasTraversalSegment(path)) return false;
   if (isHomeRelativePath(path)) return false;
@@ -223,11 +225,13 @@ export function isSafeLocalOpenDefaultPath(path: string, isDir = false): boolean
 /**
  * Guard for revealing a local path in the OS file manager (`revealInFileManager`).
  * Allows directories and executable/bundle targets while rejecting control chars,
- * traversal segments, UNC prefixes, and unexpanded `~/...` paths.
+ * URI schemes, traversal segments, UNC prefixes, and unexpanded `~/...` paths.
  */
 export function isSafeLocalRevealPath(path: string): boolean {
   if (typeof path !== "string" || !path) return false;
   if (CONTROL_CHARS_RE.test(path)) return false;
+  if (path !== path.trim()) return false;
+  if (ANY_URI_SCHEME_RE.test(path) || path.includes("://")) return false;
   if (path.startsWith("\\\\") || path.startsWith("//")) return false;
   if (hasTraversalSegment(path)) return false;
   if (isHomeRelativePath(path)) return false;

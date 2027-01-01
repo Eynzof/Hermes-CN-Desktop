@@ -315,7 +315,7 @@ export function isSameCanonicalMessage(stored: HermesUIMessage, live: HermesUIMe
     if (stored.role === "user") {
       const storedAtt = userAttachmentSignature(stored);
       const liveAtt = userAttachmentSignature(live);
-      if (storedAtt && liveAtt && storedAtt !== liveAtt) return false;
+      if ((storedAtt || liveAtt) && storedAtt !== liveAtt) return false;
     }
     return true;
   }

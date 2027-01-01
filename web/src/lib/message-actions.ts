@@ -235,12 +235,15 @@ export function planTimelineMessageActions(
 
     if (isEditableUserMessage(message)) {
       const hasPlainText = Boolean(message.text?.trim());
+      const hasEditableAttachments = Boolean(
+        message.attachments?.length || message.preservedAttachmentMarkers?.length,
+      );
       const hasImages = Boolean(message.images?.length);
       const userZeroIdx = activeUserZeroIndexByIndex.get(index) ?? 0;
       const rewindTurns = Math.max(0, activeUserCount - userZeroIdx);
       const canEdit =
         capabilities.edit &&
-        hasPlainText &&
+        (hasPlainText || hasEditableAttachments) &&
         !hasImages &&
         message.rowId !== undefined;
       const canFork = capabilities.fork && !isBotChat;
@@ -268,19 +271,23 @@ export function planTimelineMessageActions(
       const precedingUser = precedingUserByIndex.get(index);
       const followingUserTurns = Math.max(0, activeUserCount - turnOrdinal);
       const isLastAssistant = index === lastCompletedActiveAssistantIndex && followingUserTurns === 0;
-      const userHasPlainText = Boolean(precedingUser?.text?.trim());
+      const userHasEditableContent = Boolean(
+        precedingUser?.text?.trim() ||
+          precedingUser?.attachments?.length ||
+          precedingUser?.preservedAttachmentMarkers?.length,
+      );
       const userHasImages = Boolean(precedingUser?.images?.length);
 
       const canRegenerateLast =
         isLastAssistant &&
         capabilities.regenerate &&
-        userHasPlainText &&
+        userHasEditableContent &&
         !userHasImages &&
         precedingUser?.rowId !== undefined;
       const canRegenerateEarlier =
         !isLastAssistant &&
         capabilities.edit &&
-        userHasPlainText &&
+        userHasEditableContent &&
         !userHasImages &&
         precedingUser?.rowId !== undefined;
       const canRegenerate = canRegenerateLast || canRegenerateEarlier;

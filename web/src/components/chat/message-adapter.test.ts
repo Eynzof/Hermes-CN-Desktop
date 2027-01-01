@@ -321,6 +321,29 @@ describe("message adapter", () => {
     ]);
   });
 
+  it("P2-3: does not falsely merge a user turn with attachments against a plain text turn with identical prose", () => {
+    const stored = legacySessionMessagesToHermesUIMessages([
+      sessionMessage({
+        id: 21,
+        session_id: "s1",
+        role: "user",
+        timestamp: 100,
+        content: "[User attached file: /Users/enzo/docs/report.pdf]\n\n帮我看看",
+      }),
+    ]);
+    const live = [
+      uiMessage({
+        id: "live-plain-user",
+        role: "user",
+        createdAt: 100_500,
+        parts: [{ type: "text", text: "帮我看看" }],
+      }),
+    ];
+
+    const merged = mergeHermesUIMessages(stored, live);
+    expect(merged).toHaveLength(2);
+  });
+
   it("normalizes injected Skill instructions from user to system messages", () => {
     const message = hermesUIMessageToChatMessage(uiMessage({
       id: "skill-invocation",
