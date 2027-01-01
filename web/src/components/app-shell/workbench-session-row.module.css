@@ -325,7 +325,7 @@
   display: inline-flex; align-items: center; justify-content: center;
   border-radius: var(--h-radius-xs); overflow: hidden;
 }
-.profileTagText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profileTagText { min-width: 0; line-height: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .botAvatarSlot {
   flex: 0 0 auto;
@@ -620,6 +620,7 @@
 }
 
 .brandFallbackBadge[data-moa="true"] > span {
+  line-height: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

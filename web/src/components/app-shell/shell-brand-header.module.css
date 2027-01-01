@@ -51,7 +51,7 @@
   text-overflow: ellipsis;
   font-family: var(--h-font-ui);
   font-size: var(--h-font-size-sm);
-  line-height: 1;
+  line-height: 16px;
   white-space: nowrap;
 }
 
