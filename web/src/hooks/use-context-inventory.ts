@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MutationOkResponse, ToolsetsResponse, type ToolsetInfo } from "@hermes/protocol";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { withProfileQuery, wireProfile } from "@/lib/session-profile";
 import {
   fetchContextInventory,
@@ -93,7 +94,8 @@ export function useToolsets(enabled: boolean, profile?: string) {
       fetchJSON(withProfileQuery("/api/tools/toolsets", effective), { signal }, ToolsetsResponse),
     enabled,
     retry: false,
-    staleTime: 30_000,
+    staleTime: 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
   });
 }
 

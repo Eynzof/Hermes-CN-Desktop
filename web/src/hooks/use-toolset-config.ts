@@ -10,6 +10,7 @@ import {
   ToolsetProviderSelectResponse,
 } from "@hermes/protocol";
 import { useActiveProfileName } from "@/hooks/use-profiles";
+import { CONFIG_GC_TIME_MS } from "@/lib/query-client";
 import { runtime } from "@/lib/runtime";
 import { withProfileQuery } from "@/lib/session-profile";
 import { fetchJSON, postJSON, putJSON } from "@/lib/transport";
@@ -29,6 +30,8 @@ export function useToolsetConfig(name: ConfigurableToolsetName, enabled = true, 
         ToolsetConfig,
       ),
     enabled: enabled && runtime.isBackendReady(),
+    staleTime: 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -53,6 +56,8 @@ export function useToolsetModels(
       return fetchJSON(url, { signal }, ToolsetModelsResponse);
     },
     enabled: enabled && runtime.isBackendReady(),
+    staleTime: 60_000,
+    gcTime: CONFIG_GC_TIME_MS,
     retry: false,
     refetchOnWindowFocus: false,
   });

@@ -143,7 +143,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
         type="button"
         className={s.choiceCard}
         data-active={active ? "true" : undefined}
-        disabled={selectProvider.isPending}
+        disabled={selectProvider.isPending || browserToolset.isLoading}
         onClick={() => void handleSelect(row.name)}
       >
         <div className={s.choiceHead}>
@@ -172,7 +172,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
       sub="配置本地浏览器或云端浏览器自动化引擎"
       tabs={<WebBrowserHubTabs active="browser" />}
     >
-      {configLoading || browserToolset.isLoading ? (
+      {configLoading && browserToolset.isLoading ? (
         <LoadingState variant="page" label="正在加载浏览器配置…" />
       ) : (
         <div className={s.page}>
@@ -185,10 +185,15 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
                 <div className={s.rowSub}>选择本地浏览器或云浏览器引擎，管理运行依赖与本机档案复用。</div>
               </div>
               <div className={s.rowActions}>
-                <span className={s.badge} data-tone={activeRow?.status === "ready" ? "ok" : "warn"}>
-                  {activeRow
-                    ? `${formatBrowserProviderName(activeRow.name)} · ${activeRow.status === "ready" ? "就绪" : "待配置"}`
-                    : "未选择"}
+                <span
+                  className={s.badge}
+                  data-tone={browserToolset.isLoading ? undefined : activeRow?.status === "ready" ? "ok" : "warn"}
+                >
+                  {browserToolset.isLoading
+                    ? "正在检测引擎…"
+                    : activeRow
+                      ? `${formatBrowserProviderName(activeRow.name)} · ${activeRow.status === "ready" ? "就绪" : "待配置"}`
+                      : "未选择"}
                 </span>
                 <button
                   type="button"
@@ -225,11 +230,15 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
             configured={cloudRows.some((row) => row.is_active && row.status === "ready")}
             onApplyPreset={(preset, item) => {
               if (preset.kind !== "browser_toolset") return;
+              setActionError("");
+              setActionSaved("");
+              if (browserToolset.isLoading) {
+                setActionError("浏览器引擎仍在检测中，请稍后再试。");
+                return;
+              }
               const target = providers.find(
                 (row) => row.name.toLowerCase() === preset.providerName.toLowerCase(),
               );
-              setActionError("");
-              setActionSaved("");
               if (target) {
                 // Draft-only safety boundary: never commit provider selection automatically.
                 setPendingPreset({ providerName: target.name, sourceTitle: item.title });
@@ -251,7 +260,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
                     variant="solid"
                     tone="accent"
                     size="xs"
-                    disabled={selectProvider.isPending}
+                    disabled={selectProvider.isPending || browserToolset.isLoading}
                     onClick={() => {
                       const next = pendingPreset;
                       setPendingPreset(null);
@@ -278,94 +287,108 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
             </Alert>
           ) : null}
 
-          <section className={s.card}>
-            {localRows.length > 0 ? (
-              <>
-                <h3 className={s.cardTitle}>本地免费方案</h3>
-                <div className={s.choiceGrid2}>{localRows.map(renderProviderCard)}</div>
-              </>
-            ) : null}
+          {browserToolset.isLoading ||
+          localRows.length > 0 ||
+          cloudRows.length > 0 ||
+          activeRow?.post_setup ||
+          isLightpanda ||
+          needsNousNotice ||
+          (activeRow?.env_vars?.length ?? 0) > 0 ? (
+            <section className={s.card}>
+              {browserToolset.isLoading ? (
+                <LoadingState variant="inline" label="正在检测本地与云端浏览器引擎…" />
+              ) : (
+                <>
+                  {localRows.length > 0 ? (
+                    <>
+                      <h3 className={s.cardTitle}>本地免费方案</h3>
+                      <div className={s.choiceGrid2}>{localRows.map(renderProviderCard)}</div>
+                    </>
+                  ) : null}
 
-            {cloudRows.length > 0 ? (
-              <>
-                <h3 className={s.cardTitle} style={{ marginTop: 8 }}>云浏览器方案（免本地安装）</h3>
-                <div className={s.choiceGrid2}>{cloudRows.map(renderProviderCard)}</div>
-              </>
-            ) : null}
+                  {cloudRows.length > 0 ? (
+                    <>
+                      <h3 className={s.cardTitle} style={{ marginTop: 8 }}>云浏览器方案（免本地安装）</h3>
+                      <div className={s.choiceGrid2}>{cloudRows.map(renderProviderCard)}</div>
+                    </>
+                  ) : null}
 
-            {activeRow?.post_setup ? (
-              <div className={s.inlineKeyBox}>
-                <div className={s.inlineKeyHead}>
-                  <div className={s.rowText}>
-                    <strong>本地运行依赖</strong>
-                    <div className={s.rowSub}>
-                      {activeRow.status === "ready"
-                        ? "托管浏览器依赖已就绪，可直接执行网页操作。"
-                        : "尚未检测到本地托管浏览器依赖，点击右侧按钮自动安装。"}
+                  {activeRow?.post_setup ? (
+                    <div className={s.inlineKeyBox}>
+                      <div className={s.inlineKeyHead}>
+                        <div className={s.rowText}>
+                          <strong>本地运行依赖</strong>
+                          <div className={s.rowSub}>
+                            {activeRow.status === "ready"
+                              ? "托管浏览器依赖已就绪，可直接执行网页操作。"
+                              : "尚未检测到本地托管浏览器依赖，点击右侧按钮自动安装。"}
+                          </div>
+                        </div>
+                        <div className={s.rowActions}>
+                          <Button
+                            type="button"
+                            variant="solid"
+                            tone="accent"
+                            size="sm"
+                            loading={runPostSetup.isPending || setupRunning}
+                            disabled={activeRow.status === "ready" || runPostSetup.isPending || setupRunning}
+                            onClick={() => void handlePostSetup(activeRow.post_setup!)}
+                          >
+                            {activeRow.status === "ready" ? "已安装就绪" : setupRunning ? "安装中…" : "一键安装依赖"}
+                          </Button>
+                          <Button type="button" variant="outline" size="sm" onClick={() => navigate("/env")}>
+                            本机环境详情
+                          </Button>
+                        </div>
+                      </div>
+                      {watchingSetup && setupLogText ? (
+                        <pre className={s.terminalLog}>{setupLogText}</pre>
+                      ) : null}
                     </div>
-                  </div>
-                  <div className={s.rowActions}>
-                    <Button
-                      type="button"
-                      variant="solid"
-                      tone="accent"
-                      size="sm"
-                      loading={runPostSetup.isPending || setupRunning}
-                      disabled={activeRow.status === "ready" || runPostSetup.isPending || setupRunning}
-                      onClick={() => void handlePostSetup(activeRow.post_setup!)}
+                  ) : null}
+
+                  {isLightpanda ? (
+                    <Alert tone="warning" layout="inline">
+                      <p>
+                        Lightpanda 仅支持文本与 DOM 抓取，<b>不支持网页截图与视觉点击</b>。需要截图或登录交互请改用本地 Chromium 或云浏览器。
+                      </p>
+                    </Alert>
+                  ) : null}
+
+                  {needsNousNotice || (activeRow?.managed_nous_feature && activeRow.status !== "ready") ? (
+                    <Alert
+                      tone="warning"
+                      layout="inline"
+                      actions={(
+                        <Button type="button" variant="solid" tone="accent" size="xs" onClick={() => navigate("/subscriptions")}>
+                          前往「账号订阅」
+                        </Button>
+                      )}
                     >
-                      {activeRow.status === "ready" ? "已安装就绪" : setupRunning ? "安装中…" : "一键安装依赖"}
-                    </Button>
-                    <Button type="button" variant="outline" size="sm" onClick={() => navigate("/env")}>
-                      本机环境详情
-                    </Button>
-                  </div>
-                </div>
-                {watchingSetup && setupLogText ? (
-                  <pre className={s.terminalLog}>{setupLogText}</pre>
-                ) : null}
-              </div>
-            ) : null}
+                      <p>当前所选 Nous 托管浏览器需要已登录且具备工具额度的 Nous 订阅。</p>
+                    </Alert>
+                  ) : null}
 
-            {isLightpanda ? (
-              <Alert tone="warning" layout="inline">
-                <p>
-                  Lightpanda 仅支持文本与 DOM 抓取，<b>不支持网页截图与视觉点击</b>。需要截图或登录交互请改用本地 Chromium 或云浏览器。
-                </p>
-              </Alert>
-            ) : null}
-
-            {needsNousNotice || (activeRow?.managed_nous_feature && activeRow.status !== "ready") ? (
-              <Alert
-                tone="warning"
-                layout="inline"
-                actions={(
-                  <Button type="button" variant="solid" tone="accent" size="xs" onClick={() => navigate("/subscriptions")}>
-                    前往「账号订阅」
-                  </Button>
-                )}
-              >
-                <p>当前所选 Nous 托管浏览器需要已登录且具备工具额度的 Nous 订阅。</p>
-              </Alert>
-            ) : null}
-
-            {(activeRow?.env_vars ?? []).map((env) => {
-              const info = envVars?.[env.key];
-              const copy = resolveToolsetEnvCopy(env, info);
-              return (
-                <InlineEnvKeyCard
-                  key={env.key}
-                  envKey={env.key}
-                  label={copy.label}
-                  description={copy.description}
-                  isSet={Boolean(info?.is_set ?? env.is_set)}
-                  redactedValue={info?.redacted_value}
-                  url={env.url}
-                  toolsetName="browser"
-                />
-              );
-            })}
-          </section>
+                  {(activeRow?.env_vars ?? []).map((env) => {
+                    const info = envVars?.[env.key];
+                    const copy = resolveToolsetEnvCopy(env, info);
+                    return (
+                      <InlineEnvKeyCard
+                        key={env.key}
+                        envKey={env.key}
+                        label={copy.label}
+                        description={copy.description}
+                        isSet={Boolean(info?.is_set ?? env.is_set)}
+                        redactedValue={info?.redacted_value}
+                        url={env.url}
+                        toolsetName="browser"
+                      />
+                    );
+                  })}
+                </>
+              )}
+            </section>
+          ) : null}
 
           <section className={s.card}>
             <div className={s.cardHead}>
@@ -387,6 +410,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
                   className={s.toggle}
                   aria-label="使用已有浏览器档案"
                   data-on={useRealProfile ? "true" : undefined}
+                  disabled={configLoading}
                   onClick={() => void patchBrowserField("use_real_profile", !useRealProfile)}
                 />
               </div>
@@ -403,6 +427,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
                   className={s.toggle}
                   aria-label="自动关闭占用中的原浏览器进程"
                   data-on={realProfileAutoclose ? "true" : undefined}
+                  disabled={configLoading}
                   onClick={() => void patchBrowserField("real_profile_autoclose", !realProfileAutoclose)}
                 />
               </div>
@@ -427,6 +452,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
                   className={s.toggle}
                   aria-label="显示浏览器窗口"
                   data-on={headed ? "true" : undefined}
+                  disabled={configLoading}
                   onClick={() => void patchBrowserField("headed", !headed)}
                 />
               </div>
@@ -443,6 +469,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
                   className={s.toggle}
                   aria-label="允许访问私有 URL"
                   data-on={allowPrivateUrls ? "true" : undefined}
+                  disabled={configLoading}
                   onClick={() => void patchBrowserField("allow_private_urls", !allowPrivateUrls)}
                 />
               </div>
@@ -466,7 +493,7 @@ function BrowserSettingsRouteInner({ profile }: { profile: string }) {
                     type="button"
                     variant="outline"
                     size="md"
-                    disabled={patchConfig.isPending || effectiveCdp === savedCdpUrl}
+                    disabled={configLoading || patchConfig.isPending || effectiveCdp === savedCdpUrl}
                     onClick={() =>
                       void patchBrowserField("cdp_url", effectiveCdp.trim()).then(() => setCdpDraft(null))
                     }
