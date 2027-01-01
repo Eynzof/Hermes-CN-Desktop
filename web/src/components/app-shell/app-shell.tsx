@@ -386,6 +386,14 @@ function AppShellLayout({ children }: AppShellProps) {
           >
             <SidebarToggle className={s.mobileDrawerBtn} />
           </div>
+        ) : desktopCollapsed && !effectivePeeking ? (
+          <div
+            className={s.desktopSidebarExpandTrigger}
+            data-testid="desktop-sidebar-expand-wrap"
+            data-no-drag
+          >
+            <SidebarToggle className={s.mobileDrawerBtn} />
+          </div>
         ) : null}
         <ShellFloatingToolbar onWidthChange={handleToolbarWidth} />
         <NotificationInboxHost />

@@ -396,13 +396,80 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
     }
   });
 
-  it("P1-5: reserves macOS Tauri traffic-light clearance for collapsed sidebar and keeps rail-only /knowledge locked at 72px with no left seam", () => {
+  it("H341: renders floating top-left expand button when collapsed desktop is not peeking, hides it while peeking, and clicking restores sidebar", () => {
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppShell>
+            <div data-testid="main-content">MAIN</div>
+          </AppShell>
+        </MemoryRouter>
+      </JotaiProvider>,
+    );
+
+    // Expanded desktop does not render floating expand wrap
+    expect(screen.queryByTestId("desktop-sidebar-expand-wrap")).toBeNull();
+    expect(screen.queryByTestId("mobile-drawer-trigger-wrap")).toBeNull();
+
+    // Collapse via ⌘\ -> renders top-left floating expand wrap
+    act(() => {
+      fireEvent.keyDown(window, { key: "\\", code: "Backslash", metaKey: true });
+    });
+    const expandWrap = screen.getByTestId("desktop-sidebar-expand-wrap");
+    expect(expandWrap.hasAttribute("data-no-drag")).toBe(true);
+    const expandBtn = expandWrap.querySelector('[aria-label="展开侧边栏"]') as HTMLButtonElement | null;
+    expect(expandBtn).toBeTruthy();
+    expect(screen.queryByTestId("mobile-drawer-trigger-wrap")).toBeNull();
+
+    // While peeking, floating expand wrap unmounts to avoid ghosting under the peeking sidebar
+    act(() => {
+      store.set(sidebarPeekingAtom, true);
+    });
+    expect(screen.queryByTestId("desktop-sidebar-expand-wrap")).toBeNull();
+
+    // Dismissing peek restores floating expand wrap
+    act(() => {
+      store.set(sidebarPeekingAtom, false);
+    });
+    const restoredBtn = screen
+      .getByTestId("desktop-sidebar-expand-wrap")
+      .querySelector('[aria-label="展开侧边栏"]') as HTMLButtonElement;
+    expect(restoredBtn).toBeTruthy();
+
+    // Clicking expands the sidebar and unmounts the floating wrap
+    fireEvent.click(restoredBtn);
+    expect(store.get(sidebarCollapsedAtom)).toBe(false);
+    expect(screen.getByTestId("app-shell").getAttribute("data-sidebar-visible")).toBe("true");
+    expect(screen.queryByTestId("desktop-sidebar-expand-wrap")).toBeNull();
+  });
+
+  it("P1-5: reserves macOS Tauri (120px) and non-macOS (52px/56px) left clearance for collapsed floating expand button and keeps rail-only /knowledge locked at 72px with no left seam", () => {
     const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "app-shell.module.css");
     const css = fs.readFileSync(cssPath, "utf8");
     expect(css).toContain('body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]');
     expect(css).toContain("top: var(--h-shell-top-strip-h);");
-    expect(css).toContain("--h-window-control-safe-left: 80px;");
+    expect(css).toContain("--h-window-control-safe-left: 120px;");
     expect(css).toContain("padding-left: var(--h-window-control-safe-left);");
+    expect(css).toMatch(
+      /\.desktopSidebarExpandTrigger\s*\{[^}]*top:\s*8px;[^}]*left:\s*12px;[^}]*z-index:\s*var\(--h-z-floating-toolbar/s,
+    );
+    expect(css).toMatch(
+      /body\[data-hermes-host-os="macos"\]\[data-hermes-window-type="tauri"\][^}]*\.desktopSidebarExpandTrigger\s*\{\s*left:\s*80px;\s*\}/s,
+    );
+    expect(css).toMatch(
+      /\.shell\[data-sidebar-visible="false"\]:not\(\[data-mobile-viewport="true"\]\)\s+\.topBannerStack:empty\s+\+\s+\.mainRoutePane\s+\[data-window-drag\]\s*\{[^}]*padding-left:\s*52px;/s,
+    );
+    expect(css).toMatch(
+      /\.shell\[data-sidebar-visible="false"\]:not\(\[data-mobile-viewport="true"\]\)\s+\.topBannerStack\s*>\s*\*,[\s\S]*critical-announcement-banner[\s\S]*?\{\s*padding-left:\s*56px;/,
+    );
+    expect(css).toMatch(
+      /body\[data-hermes-host-os="macos"\]\[data-hermes-window-type="tauri"\]\s*\)\s+\.shell\[data-sidebar-visible="false"\]\s+\.topBannerStack:empty\s+\+\s+\.mainRoutePane\s+\[data-window-drag\]\s*\{[^}]*padding-left:\s*var\(--h-window-control-safe-left\);/s,
+    );
+    expect(css).toMatch(
+      /body\[data-hermes-host-os="macos"\]\[data-hermes-window-type="tauri"\]\s*\)\s+\.shell\[data-sidebar-visible="false"\]\s+\.topBannerStack\s*>\s*\*,[\s\S]*critical-announcement-banner[\s\S]*?\{\s*padding-left:\s*var\(--h-window-control-safe-left\);/,
+    );
+    expect(css).not.toMatch(/\.shell\[data-sidebar-visible="false"\][^\n]*\s+\.mainSlot\s+\[data-window-drag\]/);
     expect(css).toMatch(
       /\.shell\[data-sidebar-rail-only="true"\]\s+\.mainSlot\s*\{\s*border-left:\s*none;\s*\}/s,
     );

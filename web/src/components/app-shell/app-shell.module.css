@@ -234,12 +234,33 @@
   border-left: none;
 }
 
+/* Non-macOS / Web desktop collapsed sidebar: reserve clearance for the top-left
+   floating expand button (left: 12px, width: 32px -> right: 44px).
+   Scope [data-window-drag] to .topBannerStack:empty + .mainRoutePane so row-2 route
+   headers sit flush left whenever a top banner already occupies y=0..48. */
+.shell[data-sidebar-visible="false"]:not([data-mobile-viewport="true"])
+  .topBannerStack:empty
+  + .mainRoutePane
+  [data-window-drag] {
+  padding-left: 52px;
+  box-sizing: border-box;
+}
+
+.shell[data-sidebar-visible="false"]:not([data-mobile-viewport="true"]) .topBannerStack > *,
+.shell[data-sidebar-visible="false"]:not([data-mobile-viewport="true"])
+  .mainSlot
+  :global([data-testid="critical-announcement-banner"]) {
+  padding-left: 56px;
+  box-sizing: border-box;
+}
+
 /* macOS Tauri overlay titlebar: when the sidebar collapses and mainSlot shifts to x=0,
-   keep the left-edge peek hotzone below the 44px traffic-light strip and reserve 80px
-   left clearance on top window-drag headers so traffic lights never overlap page titles. */
+   keep the left-edge peek hotzone below the 44px traffic-light strip and reserve 120px
+   left clearance (80px traffic lights + 32px expand button + 8px gap) on top window-drag
+   headers and banners so traffic lights and the expand button never overlap page titles. */
 :global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
   .shell[data-sidebar-visible="false"] {
-  --h-window-control-safe-left: 80px;
+  --h-window-control-safe-left: 120px;
 }
 
 :global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
@@ -250,8 +271,20 @@
 
 :global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
   .shell[data-sidebar-visible="false"]
-  .mainSlot
+  .topBannerStack:empty
+  + .mainRoutePane
   [data-window-drag] {
+  padding-left: var(--h-window-control-safe-left);
+  box-sizing: border-box;
+}
+
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
+  .shell[data-sidebar-visible="false"]
+  .topBannerStack > *,
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
+  .shell[data-sidebar-visible="false"]
+  .mainSlot
+  :global([data-testid="critical-announcement-banner"]) {
   padding-left: var(--h-window-control-safe-left);
   box-sizing: border-box;
 }
@@ -326,7 +359,8 @@
   background: color-mix(in srgb, var(--h-color-ink-000) 40%, transparent);
 }
 
-.mobileDrawerTrigger {
+.mobileDrawerTrigger,
+.desktopSidebarExpandTrigger {
   position: absolute;
   top: 8px;
   left: 12px;
@@ -334,6 +368,12 @@
   display: inline-flex;
   align-items: center;
   -webkit-app-region: no-drag;
+}
+
+:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
+  .shell[data-sidebar-visible="false"]:not([data-mobile-viewport="true"])
+  .desktopSidebarExpandTrigger {
+  left: 80px;
 }
 
 .mobileDrawerBtn {
