@@ -256,38 +256,11 @@
   box-sizing: border-box;
 }
 
-/* macOS Tauri overlay titlebar in standalone /knowledge rail-only mode:
-   widen column to 80px to clear traffic lights, center the 72px rail, and
-   start the vertical divider below the 44px top strip. */
-:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
-  .shell[data-sidebar-rail-only="true"][data-sidebar-visible="true"] {
-  grid-template-columns: 80px minmax(0, 1fr);
-}
-
-:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
-  .shell[data-sidebar-rail-only="true"][data-sidebar-visible="true"]
-  .sidebarBody {
-  justify-content: center;
-}
-
-:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
-  .shell[data-sidebar-rail-only="true"][data-sidebar-visible="true"]
-  .mainSlot {
+/* Standalone /knowledge rail-only mode: keep Rail 1 locked at its 72px origin
+   (zero horizontal shift on route switches) and omit the left seam line so
+   the rail surface transitions cleanly into the full-width canvas top-to-bottom. */
+.shell[data-sidebar-rail-only="true"] .mainSlot {
   border-left: none;
-}
-
-:global(body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"])
-  .shell[data-sidebar-rail-only="true"][data-sidebar-visible="true"]
-  .mainSlot::before {
-  content: "";
-  position: absolute;
-  top: var(--h-shell-top-strip-h);
-  bottom: 0;
-  left: 0;
-  width: 1px;
-  background: var(--h-line);
-  pointer-events: none;
-  z-index: 2;
 }
 
 .mainSlot:focus,
