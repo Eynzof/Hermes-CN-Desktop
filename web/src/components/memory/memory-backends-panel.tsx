@@ -240,8 +240,8 @@ function MemoryBackendsPanelInner({ view, profile }: MemoryBackendsPanelProps & 
     setActionError("");
     if (selected === WIKI_MEMORY_PROVIDER_ID) {
       const confirmed = await confirm({
-        title: "切换为个人记忆星图（Wander Memory）",
-        body: "启用个人记忆星图（Wander Memory）将暂停内置 MEMORY.md 与 USER.md 的自动写入，并完整保留原有文件。后续可随时一键切回内置记忆。",
+        title: "切换为个人记忆星图（WanderMemory）",
+        body: "启用个人记忆星图（WanderMemory）将暂停内置 MEMORY.md 与 USER.md 的自动写入，并完整保留原有文件。后续可随时一键切回内置记忆。",
         confirmLabel: "确认切换",
         cancelLabel: "取消",
       });

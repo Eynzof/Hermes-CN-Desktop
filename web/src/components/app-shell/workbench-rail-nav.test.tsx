@@ -196,7 +196,7 @@ describe("WorkbenchRailNav (H241 Scheme A Global Rail 1)", () => {
     ]);
 
     const wikiBtn = screen.getByRole("button", { name: "记忆星图" });
-    expect(wikiBtn.getAttribute("title")).toBe("记忆星图（Wander Memory）");
+    expect(wikiBtn.getAttribute("title")).toBe("记忆星图（WanderMemory）");
 
     // Hidden coming-soon 知识库 & retired bottom-left 重启 button are completely absent
     expect(screen.queryByRole("button", { name: /知识库/ })).toBeNull();
