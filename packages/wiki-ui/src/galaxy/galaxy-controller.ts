@@ -437,7 +437,10 @@ export function createGalaxy(
       signals = signals.filter((s) => now - s.start <= 1500);
       render(now, moving);
       if (moving || mode === "playing" || signals.length) wake();
-      else if (camera.u > 0.01 && !prefersReducedMotion()) idleTimer = window.setTimeout(wake, 64);
+      else if (camera.u > 0.01 && !prefersReducedMotion()) {
+        const interval = engine?.software ? 64 : camera.u > 1.5 ? 16 : 32;
+        idleTimer = window.setTimeout(wake, interval);
+      }
     } catch {
       if (!gl.isContextLost()) fail();
     }
@@ -494,13 +497,12 @@ export function createGalaxy(
     dispose();
     options.onFallback();
   }
-  async function prepare() {
+  function prepare() {
     let current: GalaxyRenderer | undefined;
     try {
       current = engine = GalaxyRenderer.create(gl);
       current.load(topology.catalogue);
       current.filter(vertexMask(topology, matches));
-      await current.prepare();
       if (signal.aborted || current !== engine || gl.isContextLost()) return;
       window.clearTimeout(restoreTimer);
       frameCount = 0;
@@ -590,7 +592,7 @@ export function createGalaxy(
       listen,
     );
     if (gl.isContextLost()) restoreTimer = window.setTimeout(fail, 3500);
-    else void prepare();
+    else prepare();
   } catch (error) {
     dispose();
     throw error;

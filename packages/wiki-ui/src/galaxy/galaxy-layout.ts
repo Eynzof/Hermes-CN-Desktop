@@ -236,40 +236,32 @@ export function layout(view: Topology) {
   arrangeOrbits(view);
 }
 
+// A few shared ellipses keep linked pages legible. Sort a copy, so the
+// stable birth order of the catalogue and default zoom destination are intact.
 function arrangeOrbits(view: Topology) {
   for (const s of view.systems) {
-    const used: (Point & { margin: number })[] = [];
-    const topics = s.children,
-      size = topics.length;
-    const offset = turn * sampleUnit(s.uid + "/orbit/" + view.cache.epoch);
-    for (const [i, p] of topics.entries()) {
-      const rings = p.node?.supersededBlockCount ?? 0;
-      p.slot = i;
-      p.material = rings >= 3 ? 0 : (i + s.index + 1) % 5;
-      p.tilt = (sampleUnit(p.uid) - 0.5) * 0.91;
-      p.orbit = 174 + Math.pow((i + 0.3) / size, 0.85) * (size < 6 ? 276 : 342);
-      let best = -Infinity;
-      // Golden-angle placement stays linear for high fan-out domains.
-      for (let j = 0; j < (size > 128 ? 1 : 30); j++) {
-        const a = offset + (i + j) * phiStep;
-        const v = polar(p.orbit, a);
-        v.y *= 0.57;
-        let score = Math.min(Math.hypot(v.x, v.y) * 0.86, 270);
-        for (const q of used) score = Math.min(score, gap(q, v) - q.margin);
-        score -= j * 1.1;
-        if (score > best) {
-          best = score;
-          p.angle = a;
-        }
+    const pages = [...s.children].sort(
+      (a, b) => (b.node?.degree ?? 0) - (a.node?.degree ?? 0) || b.incoming - a.incoming || byUid(a, b),
+    );
+    const size = pages.length;
+    const phase = turn * sampleUnit(s.uid + "/orbit/" + view.cache.epoch);
+    const bands = size <= 6 ? 1 : size <= 15 ? 2 : Math.ceil(Math.sqrt(size / 2));
+    let start = 0;
+    for (let rank = 0; rank < bands; rank++) {
+      const end = Math.round((size * (rank + 1) * (rank + 3)) / (bands * (bands + 2)));
+      const n = end - start;
+      const radius = bands === 1 ? 418 : 266 + (rank * 253) / (bands - 1);
+      const offset = (n === 4 ? Math.PI / 4 : 0) + (phase - Math.PI) * 0.06 + (view.cache.epoch ? phase : 0);
+      for (let i = start; i < end; i++) {
+        const p = pages[i];
+        p.slot = i;
+        p.tilt = (sampleUnit(p.uid) - 0.5) * 0.91;
+        p.orbit = radius;
+        p.angle = offset + (turn * (i - start)) / n;
       }
-      if (size <= 128) {
-        const v = polar(p.orbit, p.angle);
-        v.y *= 0.57;
-        used.push({ ...v, margin: rings >= 3 ? 87 : 0 });
-      }
+      start = end;
     }
   }
-  for (const p of view.drift) p.material = 5;
 }
 // Every data sprite and every density deposit reads the same birth-sorted buffer.
 export function catalogue(memory: Topology) {

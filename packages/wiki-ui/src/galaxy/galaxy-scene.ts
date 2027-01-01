@@ -9,7 +9,8 @@ import {
   type System,
   type Topology,
 } from "./galaxy-types";
-import type { Disk, Frame, GalaxyRenderer, Planet, World } from "./galaxy-renderer";
+import { crystal, equator, type Crystal } from "./crystal-geometry";
+import type { Disk, Frame, GalaxyRenderer, World } from "./galaxy-renderer";
 
 export interface Camera {
   u: number;
@@ -22,7 +23,7 @@ export interface Camera {
 }
 export interface Marker extends World {
   page: Page;
-  planet?: Planet;
+  crystal?: Crystal;
 }
 export interface Signal {
   uid: string;
@@ -90,15 +91,6 @@ function transform(m: Float32Array, p: Point) {
 export function project(disk: Disk, p: Point): Point {
   const v = transform(disk.axes, p);
   return { x: disk.x + v.x * disk.k, y: disk.y + v.y * disk.k, z: v.z * disk.k };
-}
-function sunlight(offset: Point, p: Page): RGB {
-  const l = hypot(offset.x, offset.y) || 1,
-    gas = p.material === 0;
-  const x = (-offset.x / l) * (gas ? 1.06 : 0.95),
-    y = (offset.y / l) * (gas ? 0.46 : 0.9);
-  const z = clamp((gas ? 0.46 : 0.25) - (offset.z / max(1, p.orbit)) * 0.29, -0.17, 0.56);
-  const len = hypot(x, y, z) || 1;
-  return [x / len, y / len, z / len];
 }
 function circle(engine: GalaxyRenderer, o: Point, r: number, c: RGB, a: number, width = 1) {
   const path = [];
@@ -202,13 +194,7 @@ function galaxy(scene: Scene, disk: Disk, markers: Marker[], bodies: Bodies) {
     const o = { ...project(disk, s.position), page: s, r: s === topology.home ? 19 : 7, opacity: fade };
     if (topology.stage === "cluster" && u < 0.38) {
       o.r = (s === topology.home ? 31 : 13 + sqrt(s.mass) * 0.78) * disk.mag;
-      bodies.push({
-        ...o,
-        star: true,
-        opacity: level * (1 - smooth(u / 0.38)),
-        hue: s.hue,
-        seed: s.index * 0.22 + 0.45,
-      });
+      bodies.push(cutPage(scene, s, { ...o, opacity: level * (1 - smooth(u / 0.38)) }));
     }
     if (!s.node) {
       const warm = s === topology.home;
@@ -280,151 +266,197 @@ function galaxy(scene: Scene, disk: Disk, markers: Marker[], bodies: Bodies) {
     if (visibility > 0.65) markers.push({ ...p, page, r: 8, opacity: visibility });
   }
 }
-function moons(scene: Scene, host: Planet, page: Page, bodies: Bodies, markers: Marker[], focus: number) {
+const quartz: RGB = [0.79, 0.855, 0.93];
+const graphite: RGB = [0.099, 0.135, 0.188];
+
+function factCount(scene: Scene, page: Page) {
+  const cutoff = scene.options.cutoffMs;
+  return cutoff == null ? page.facts : visiblePrefix(page.births, cutoff);
+}
+
+function cutPage(scene: Scene, page: Page, at: World, satellite = false) {
+  const { camera, time, white, engine, matches, hover, options } = scene;
+  const selected = options.selectedUid === page.uid;
+  const lit = hover === page || matches?.has(page);
+  const highlight = lit ? 1 : selected ? 0.5 : 0;
+  const o = crystal(
+    at,
+    page,
+    factCount(scene, page),
+    time,
+    camera.yaw,
+    camera.pitch,
+    selected,
+    highlight,
+    satellite,
+  );
+  const { x, y, z, r, strength, opacity, hub, tilt } = o;
+  if (!white && !satellite) {
+    const level = (hub ? 0.52 : 0.125) + 0.26 * highlight;
+    engine.dot(x, y, z, r * 5.4, quartz, level * opacity, true);
+    engine.dot(x, y, z, r * 2.6, quartz, (hub ? 0.12 : 0.048) * opacity);
+  }
+  if (strength > 0 && !satellite && r >= 8) {
+    const { radius, aspect } = equator(o);
+    const path = [];
+    const steps = r > 82 ? 160 : 64;
+    for (let j = 0; j <= steps; j++) {
+      const t = (turn * j) / steps;
+      const a = radius * cos(t),
+        b = radius * aspect * sin(t);
+      path.push({
+        x: x + a * cos(tilt) - b * sin(tilt),
+        y: y - a * sin(tilt) - b * cos(tilt),
+        z: z - radius * sin(t),
+        alpha: 0.64 + 0.35 * cos(2 * t),
+      });
+    }
+    engine.path(
+      path,
+      white ? graphite : quartz,
+      0.8,
+      opacity * (0.115 + 0.64 * strength ** 2 + 0.24 * highlight),
+    );
+  }
+  return o;
+}
+
+function satellites(
+  scene: Scene,
+  host: Crystal,
+  page: Page,
+  bodies: Bodies,
+  markers: Marker[],
+  focus: number,
+) {
   const { pitch, yaw } = scene.camera,
     opacity = smooth((focus - 0.15) / 0.63);
-  if (opacity <= 0.01) return;
-  for (const moon of page.children) {
-    if (moon.createdAt > (scene.options.cutoffMs ?? Infinity)) continue;
-    const j = moon.slot,
-      phi = 0.52 + (j * turn) / page.children.length + (scene.time * 0.023) / (1 + j * 0.066) + yaw * 0.52;
-    const r = host.r * ((host.rings ? 2.31 : 1.79) + 0.054 * j);
-    const orbit = axesOf(0, clamp(0.965 - j * 0.045 + pitch * 0.34, 0.31, 1.33), host.tilt * 0.82);
-    const point = (t: number) => {
-      const p = transform(orbit, polar(r, t));
-      return { x: host.x + p.x, y: host.y + p.y, z: host.z + p.z };
-    };
+  const limit = scene.options.cutoffMs ?? Infinity;
+  if (opacity <= 0.01 || !page.children.some((child) => child.createdAt <= limit)) return;
+  // A shared track and angular speed prevent the shards from overtaking
+  // each other. The default projection clears the parent even at the poles.
+  const orbit = axesOf(0, clamp(0.745 + pitch * 0.34, 0.45, 1.26), host.tilt * 0.45);
+  const r = host.r * 1.7;
+  const point = (t: number) => {
+    const p = transform(orbit, polar(r, t));
+    return { x: host.x + p.x, y: host.y + p.y, z: host.z + p.z };
+  };
+  const path = [];
+  for (let i = 0; i <= 180; i++) path.push(point((i * turn) / 180));
+  scene.engine.path(path, scene.white ? graphite : quartz, 0.82, opacity * 0.26);
+  for (const child of page.children) {
+    if (child.createdAt > limit) continue;
+    const j = child.slot;
+    const phi = 0.52 + (j * turn) / page.children.length + scene.time * 0.043 + yaw * 0.52;
     const p = point(phi);
-    if (j === 0 || moon.uid === scene.options.selectedUid) {
-      const path = [];
-      for (let i = 0; i <= 144; i++) path.push(point((i * turn) / 144));
-      scene.engine.path(path, scene.white ? pale : ice, 0.82, opacity * 0.207 * brightness(scene, moon));
-    }
-    if (p.z < host.z && hypot(p.x - host.x, p.y - host.y) < host.r) continue;
     if (p.x < 0 || p.x > scene.w || p.y < 0 || p.y > scene.h) continue;
-    const planet: Planet = {
-      ...p,
-      r: max(3, host.r * (0.068 + (0.042 * ((j * 5 + 2) % 4)) / 3)),
-      rings: 0,
-      sun: host.sun,
-      tilt: 0.34,
-      opening: 0.12,
-      material: 5,
-      rotation: j * 0.22 + scene.time * 0.003,
-      opacity: opacity * brightness(scene, moon),
-      star: false,
-    };
-    bodies.push(planet);
-    markers.push({ ...planet, page: moon, planet, opacity });
+    const o = cutPage(
+      scene,
+      child,
+      {
+        ...p,
+        r: max(4, host.r * (0.054 + 0.008 * sqrt(min(60, factCount(scene, child))))),
+        opacity: opacity * brightness(scene, child),
+      },
+      true,
+    );
+    bodies.push(o);
+    markers.push({ ...o, page: child, crystal: o, opacity });
   }
 }
 
 function solar(scene: Scene, disk: Disk, markers: Marker[], bodies: Bodies) {
-  const { w, h, camera, topology, root, focus: target, options, engine, time, white } = scene;
+  const { w, h, camera, topology, root, focus: target, options, engine, white } = scene;
   const { u, yaw, pitch, cover, boost } = camera;
   const limit = options.cutoffMs ?? Infinity,
     small = topology.stage === "solar";
-  const m = axesOf(yaw, clamp(0.961 + pitch, 0.11, 1.495), -0.212);
+  const m = axesOf(yaw, clamp(1.14 + pitch, 0.11, 1.495), -0.123);
   const focus = clamp(u - 1),
     landing = clamp(u),
     free = max(180, w - cover);
-  const local = max(0.12, min((h - 132) / 739, free / 1250));
-  const rings = (p: Page) => p.node?.supersededBlockCount ?? 0;
+  const local = max(0.12, min((h - 140) / 642, free / 1240));
   function radius(p: Page) {
-    if (small) return min(58, 26 + sqrt(p.facts) * 6 + p.slot * 2);
-    return rings(p) >= 3 ? 59 : p.slot === 0 ? 34 : 9 + sqrt(min(50, p.facts)) * 3.85;
+    const density = sqrt(min(100, factCount(scene, p)));
+    return (small ? 1.22 : 1) * (16 + density * 4.32);
   }
-  const hero = target ? min(free * (rings(target) ? 0.174 : 0.222), h * 0.213) / radius(target) : local;
-  const k = local * Math.exp(-3.25 * (1 - landing) ** 1.6 + Math.log(hero / local) * focus) * boost;
+  const extent = target?.children.length
+    ? min(free * 0.245, (h - 142) * 0.29)
+    : min(free * 0.294, (h - 142) * 0.342);
+  const hero = target ? extent / radius(target) : local;
+  const k = local * Math.exp(-3.25 * (1 - landing) ** 1.6 + Math.log(max(0.1, hero) / local) * focus) * boost;
   const q = target ? transform(m, polar(target.orbit, target.angle)) : { x: 0, y: 0 };
   const travel = focus > 0 ? k - local * (1 - focus) : 0;
   const anchor = project(disk, root.position);
   const x = anchor.x - q.x * travel,
-    y = anchor.y - q.y * travel;
+    y = anchor.y - q.y * travel - 12 * smooth(landing);
   const px = (p: Point) => ({ x: x + p.x * k, y: y + p.y * k, z: p.z * k });
   const orbit = (p: Point) => px(transform(m, p));
   const starAlpha = smooth((u - 0.045) / 0.357) * (1 - smooth(focus / 0.73));
-  const planetAlpha = smooth((u - 0.214) / 0.443),
+  const pageAlpha = smooth((u - 0.214) / 0.443),
     family = 1 - smooth(focus / 0.69);
-  const star = {
-    x,
-    y,
-    z: 0,
-    r: (small ? 83 : 69) * k,
-    hue: root.hue,
-    star: true as const,
-    opacity: starAlpha * brightness(scene, root),
-    seed: root.index * 0.171 + 0.53 + yaw * 0.087,
-  };
-  if (root.createdAt <= limit) {
-    if (starAlpha > 0.001) bodies.push(star);
-    if (u > 0.68 && focus < 0.35) markers.push({ ...star, page: root, opacity: starAlpha });
+  const origin = { x, y, z: 0 };
+  if (root.createdAt <= limit && starAlpha > 0.001) {
+    const hub = cutPage(scene, root, {
+      ...origin,
+      r: (small ? 98 : 84 + min(10, sqrt(factCount(scene, root)))) * k,
+      opacity: starAlpha * brightness(scene, root),
+    });
+    bodies.push(hub);
+    if (u > 0.68 && focus < 0.35) markers.push({ ...hub, page: root, crystal: hub, opacity: starAlpha });
   }
-  const spots = new Map<Page, Point>([[root, star]]);
+  const spots = new Map<Page, Point>([[root, origin]]);
   const topics = target?.drift ? [...root.children, target] : root.children;
+  const tracks = new Set<number>();
+  const ink = white ? graphite : quartz;
   for (const p of topics) {
     if (p.createdAt > limit) continue;
-    if (planetAlpha < 0.001) break;
+    if (pageAlpha < 0.001) break;
     const active = target === p,
-      opacity = planetAlpha * (active ? (p.drift ? smooth(focus * 2) : 1) : family);
+      opacity = pageAlpha * (active ? (p.drift ? smooth(focus * 2) : 1) : family);
     if (opacity < 0.002) continue;
-    const rel = transform(m, polar(p.orbit, p.angle));
-    const planet: Planet = {
-      ...px(rel),
-      r: radius(p) * k,
-      star: false,
-      opacity: opacity * brightness(scene, p),
-      material: p.material,
-      tilt: p.tilt + 0.21 * sin(yaw) - 0.14 * sin(pitch),
-      opening: clamp(0.316 + 0.225 * sin(pitch + 0.29 * yaw), 0.105, 0.62),
-      rings: rings(p),
-      rotation:
-        (p.material === 0 ? 0.011 : p.index * 0.113) +
-        0.14 * yaw +
-        time * (p.material === 0 ? 0.00074 : 0.0024),
-      sun: sunlight(rel, p),
-    };
-    spots.set(p, planet);
-    if (family > 0.004 && p.slot < 32 && !p.drift) {
+    const location = orbit(polar(p.orbit, p.angle));
+    spots.set(p, location);
+    if (family > 0.004 && tracks.size < 32 && !p.drift && !tracks.has(p.orbit)) {
+      tracks.add(p.orbit);
       const path = [];
-      for (let j = 0; j <= 144; j++) {
-        const t = (turn * j) / 144;
-        path.push({ ...orbit(polar(p.orbit, t)), alpha: 0.77 + 0.229 * cos(p.angle - t) });
+      for (let j = 0; j <= 240; j++) {
+        const t = (turn * j) / 240;
+        path.push({ ...orbit(polar(p.orbit, t)), alpha: 0.72 + 0.26 * cos(2 * t) });
       }
-      engine.path(path, white ? pale : ice, 0.86, 0.388 * family * planetAlpha * brightness(scene, p));
+      engine.path(path, ink, 0.92, 0.52 * family * pageAlpha * (scene.matches ? 0.35 : 1));
     }
-    if (p.slot >= 64 && !active) {
-      engine.dot(planet.x, planet.y, planet.z, 5, white ? pale : ice, planet.opacity);
-      planet.r = 3;
-    } else bodies.push(planet);
-    if (u > 0.67 && opacity > 0.46) markers.push({ ...planet, page: p, planet, opacity });
-    if (active && focus > 0.08) moons(scene, planet, p, bodies, markers, focus);
+    if (p.slot >= 64 && !active && scene.hover !== p && !scene.matches?.has(p)) {
+      // Keep very large catalogues in a single batch of miniature cut diamonds.
+      const size = 5 + 4 * clamp(sqrt(factCount(scene, p)) / 10);
+      engine.dot(location.x, location.y, location.z, -size, ink, opacity * brightness(scene, p));
+      if (u > 0.67 && opacity > 0.46) markers.push({ ...location, page: p, r: 3, opacity });
+      continue;
+    }
+    const o = cutPage(scene, p, {
+      ...location,
+      r: radius(p) * k,
+      opacity: opacity * brightness(scene, p),
+    });
+    bodies.push(o);
+    if (u > 0.67 && opacity > 0.46) markers.push({ ...o, page: p, crystal: o, opacity });
+    if (active && focus > 0.08) satellites(scene, o, p, bodies, markers, focus);
   }
   if (small && root === topology.home && family > 0.01) {
     for (const s of topology.domains) {
       if (s.createdAt > limit) continue;
       const p = s.position;
       const pos = orbit({ x: p.x * 616, y: p.y * 616, z: p.z * 616 });
-      const o = {
+      const o = cutPage(scene, s, {
         ...pos,
-        page: s,
         r: clamp(12 + sqrt(s.mass), 14, 31) * k,
-        star: true as const,
         opacity: family * brightness(scene, s),
-        hue: s.hue,
-        seed: s.index * 0.17,
-      };
+      });
       bodies.push(o);
-      markers.push({ ...o, opacity: family });
+      markers.push({ ...o, page: s, crystal: o, opacity: family });
     }
   }
   if (root === topology.home)
-    drawBelt(
-      scene,
-      markers,
-      (p) => orbit({ x: p.x * 600, y: p.y * 600, z: p.z * 600 }),
-      family * planetAlpha,
-    );
+    drawBelt(scene, markers, (p) => orbit({ x: p.x * 600, y: p.y * 600, z: p.z * 600 }), family * pageAlpha);
   if (family > 0.1) {
     let drawn = 0;
     for (const edge of topology.references) {
@@ -436,8 +468,11 @@ function solar(scene: Scene, disk: Disk, markers: Marker[], bodies: Bodies) {
         engine,
         a,
         b,
-        white ? pale : blue,
-        0.4 * family * planetAlpha * brightness(scene, edge.from, edge.to),
+        ink,
+        (scene.hover === edge.from || scene.hover === edge.to ? 0.82 : white ? 0.158 : 0.185) *
+          family *
+          pageAlpha *
+          brightness(scene, edge.from, edge.to),
         edge.mention,
       );
       if (++drawn >= 28) break;
@@ -475,7 +510,8 @@ function highlights(scene: Scene, { markers, disk }: Projection) {
     const o = point(p);
     if (!o || (!hover && !selected && o.r < 108 && highlighted++ >= 48)) continue;
     if (clarify) engine.dot(o.x + o.r + 4, o.y, o.z, 9, warn, 1);
-    if (hover || match || pinned || selected || (clarify && o.r >= 108))
+    const cut = byPage.get(p)?.crystal;
+    if (pinned || match || (clarify && o.r >= 108) || (!cut && (hover || selected)))
       circle(engine, o, o.r + 7, clarify ? warn : ink, hover || match ? 1 : 0.67, match ? 1.6 : 1);
   }
   for (const signal of signals) {
