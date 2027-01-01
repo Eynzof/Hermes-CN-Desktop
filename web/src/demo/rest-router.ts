@@ -390,7 +390,20 @@ export function createDemoTransportHooks(
 
     // Skills
     if (pathname === "/api/skills" && method === "GET") {
+      if (url.searchParams.get("include_meta") === "true") {
+        return { skills: clone(store.skills), opt_out_bundled_skills: false };
+      }
       return clone(store.skills);
+    }
+    if (pathname === "/api/skills/sync" && method === "POST") {
+      return {
+        ok: true,
+        profile: url.searchParams.get("profile") || "default",
+        copied: [],
+        updated: [],
+        skipped: store.skills.length,
+        opt_out_bundled_skills: false,
+      };
     }
     if (pathname === "/api/skills/bundled") {
       const bundled = store.skills.filter((s) => s.provenance === "bundled");

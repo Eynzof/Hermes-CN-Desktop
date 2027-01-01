@@ -12,6 +12,7 @@ export const SkillInfo = z.object({
   pinned: z.boolean().optional(),
   provenance: z.enum(["bundled", "hub", "external", "agent"]).optional(),
   usage: z.number().int().nonnegative().optional(),
+  opt_out_bundled_skills: z.boolean().optional(),
   // Legacy CN Desktop fields. Current Core reports provenance and exposes
   // the authenticated /api/skills/content endpoint for source + markdown.
   origin: z.enum(["builtin", "user", "external"]).optional(),
@@ -37,6 +38,40 @@ export type BundledSkillsAction = "off" | "restore" | "on" | "enable" | "disable
 
 export const SkillsResponse = z.array(SkillInfo);
 export type SkillsResponse = z.infer<typeof SkillsResponse>;
+
+/** GET /api/skills?include_meta=true（Core P-245）：同时返回技能列表与档案内置技能停用标记。 */
+export const SkillsWithMetaObject = z.object({
+  skills: z.array(SkillInfo),
+  opt_out_bundled_skills: z.boolean().optional().default(false),
+});
+export type SkillsWithMetaObject = z.infer<typeof SkillsWithMetaObject>;
+
+export const SkillsWithMetaResponse = z.union([SkillsWithMetaObject, SkillsResponse]);
+export type SkillsWithMetaResponse = z.infer<typeof SkillsWithMetaResponse>;
+
+const SkillSyncCountOrList = z.union([
+  z.array(z.string()),
+  z.number().int().nonnegative(),
+]);
+
+/** POST /api/skills/sync（Core P-245）：按档案同步内置技能，可选清除初始停用标记。 */
+export const SkillSyncResponse = z.object({
+  ok: z.boolean().optional().default(true),
+  profile: z.string().optional(),
+  copied: SkillSyncCountOrList.optional().default(0),
+  updated: SkillSyncCountOrList.optional().default(0),
+  skipped: z.number().int().nonnegative().optional().default(0),
+  opt_out_bundled_skills: z.boolean().optional().default(false),
+});
+export type SkillSyncResponse = z.infer<typeof SkillSyncResponse>;
+
+/** Tauri 命令 seed_profile_curated_skills 返回值。 */
+export const SeedProfileCuratedSkillsResult = z.object({
+  seeded: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative().optional().default(0),
+  skipped: z.boolean(),
+});
+export type SeedProfileCuratedSkillsResult = z.infer<typeof SeedProfileCuratedSkillsResult>;
 
 export const SkillContentResponse = z.object({
   name: z.string(),

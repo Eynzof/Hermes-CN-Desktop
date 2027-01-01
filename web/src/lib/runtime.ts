@@ -533,6 +533,9 @@ declare global {
       exportProfileBackup?(): Promise<BackupExportResult>;
       importProfileBackup?(input?: BackupImportInput): Promise<BackupImportResult>;
       switchProfile?(input: SwitchProfileInput): Promise<SwitchProfileResult>;
+      seedProfileCuratedSkills?(
+        profileName?: string | null,
+      ): Promise<import("@hermes/protocol").SeedProfileCuratedSkillsResult>;
       getConnectionConfig?(): Promise<ConnectionConfigView>;
       saveConnectionConfig?(input: ConnectionConfigInput): Promise<ConnectionConfigView>;
       applyConnectionConfig?(input: ConnectionConfigInput): Promise<ApplyConnectionResult>;

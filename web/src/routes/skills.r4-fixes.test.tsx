@@ -118,7 +118,7 @@ describe("Wave 2C-UI Astra R4 synchronous QueryClient/runtime verification & lif
     let resolveVerifyGet!: (v: SkillContentResponse) => void;
 
     transportMocks.fetchJSON.mockImplementation((path: string) => {
-      if (path === "/api/skills") {
+      if (path === "/api/skills" || path === "/api/skills?include_meta=true") {
         listFetchCount += 1;
         return Promise.resolve([listFetchCount === 1 ? dirASkill : dirBSkill]);
       }
@@ -197,7 +197,7 @@ describe("Wave 2C-UI Astra R4 synchronous QueryClient/runtime verification & lif
     let lockContentCalls = 0;
 
     transportMocks.fetchJSON.mockImplementation((path: string) => {
-      if (path === "/api/skills") {
+      if (path === "/api/skills" || path === "/api/skills?include_meta=true") {
         return Promise.resolve(nextList);
       }
       if (path.startsWith("/api/skills/bundled")) {
@@ -319,7 +319,7 @@ describe("Wave 2C-UI Astra R4 synchronous QueryClient/runtime verification & lif
     await waitFor(() => expect(verifyResolvers).toHaveLength(1));
     const prevImpl = transportMocks.fetchJSON.getMockImplementation()!;
     transportMocks.fetchJSON.mockImplementation((path: string) => {
-      if (path === "/api/skills") {
+      if (path === "/api/skills" || path === "/api/skills?include_meta=true") {
         return Promise.reject(new Error("HTTP 500: list failure"));
       }
       return prevImpl(path);
@@ -406,7 +406,7 @@ describe("Wave 2C-UI Astra R4 synchronous QueryClient/runtime verification & lif
     let resolveHeldRefresh!: (v: SkillInfo[]) => void;
 
     transportMocks.fetchJSON.mockImplementation((path: string) => {
-      if (path === "/api/skills") {
+      if (path === "/api/skills" || path === "/api/skills?include_meta=true") {
         if (holdDefaultListRefresh) {
           return new Promise<SkillInfo[]>((resolve) => {
             resolveHeldRefresh = resolve;
@@ -414,7 +414,7 @@ describe("Wave 2C-UI Astra R4 synchronous QueryClient/runtime verification & lif
         }
         return Promise.resolve([goneSkill]);
       }
-      if (path === "/api/skills?profile=work") {
+      if (path === "/api/skills?profile=work" || path === "/api/skills?profile=work&include_meta=true") {
         return Promise.resolve([
           { name: "work-skill", description: "Work", category: "devops", enabled: true, provenance: "agent" },
         ]);
@@ -497,8 +497,8 @@ describe("Wave 2C-UI Astra R4 synchronous QueryClient/runtime verification & lif
     ];
 
     transportMocks.fetchJSON.mockImplementation((path: string) => {
-      if (path === "/api/skills") return Promise.resolve(defaultSkills);
-      if (path === "/api/skills?profile=work") return Promise.resolve(workSkills);
+      if (path === "/api/skills" || path === "/api/skills?include_meta=true") return Promise.resolve(defaultSkills);
+      if (path === "/api/skills?profile=work" || path === "/api/skills?profile=work&include_meta=true") return Promise.resolve(workSkills);
       if (path.startsWith("/api/skills/bundled")) {
         return Promise.reject(new Error("HTTP 404: Not Found"));
       }

@@ -5,7 +5,6 @@ import {
   ChatSearchIcon,
   CtrlPlusIcon,
   DocBundleIcon,
-  ImRefreshIcon,
   NavArtifactsIcon,
   NavMarketplaceIcon,
   NavUserIcon,
@@ -25,6 +24,7 @@ import {
   useSwitchBundledSkills,
 } from "@/hooks/use-skills";
 import { useSafeSkillDelete } from "@/hooks/use-safe-skill-delete";
+import { useBundledSkillsSync } from "@/hooks/use-skills-sync";
 import { useSkillEditorSession } from "@/hooks/use-skill-editor-session";
 import { useSkillLockController } from "@/hooks/use-skill-lock";
 import { useSkillToggleController } from "@/hooks/use-skill-toggle";
@@ -44,6 +44,10 @@ import {
 import { REQUIRED_CORE_SKILLS, isRequiredCoreSkill } from "@/lib/required-skills";
 import { TopBar } from "@/components/top-bar/top-bar";
 import { BundledSkillsBar } from "@/components/skills/bundled-skills-bar";
+import {
+  BundledSkillsSyncBanner,
+  BundledSkillsSyncButton,
+} from "@/components/skills/bundled-skills-sync-banner";
 import { CopySkillDialog } from "@/components/skills/copy-skill-dialog";
 import {
   suggestedSkillCopyName,
@@ -200,6 +204,12 @@ export function SkillsRoute() {
   const managedProfileName = scope || active;
   const managedProfileRef = useRef(managedProfileName);
   managedProfileRef.current = managedProfileName;
+  const skillsSync = useBundledSkillsSync({
+    scope,
+    activeProfile: active,
+    skills,
+    refetch,
+  });
   const {
     handleToggleSkill,
     isSkillTogglePending,
@@ -476,17 +486,7 @@ export function SkillsRoute() {
         </Button>
       )}
       <SkillsUpdatesTrigger profile={managedProfileName} />
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => void refetch()}
-        disabled={isFetching}
-        loading={isFetching}
-        leadingIcon={<ImRefreshIcon size={12} />}
-      >
-        同步内置技能
-      </Button>
+      <BundledSkillsSyncButton controller={skillsSync} listFetching={isFetching} />
     </div>
   );
 
@@ -563,6 +563,13 @@ export function SkillsRoute() {
         listError={error}
         isFetching={isFetching}
         onRetryList={() => void refetch()}
+      />
+
+      <BundledSkillsSyncBanner
+        controller={skillsSync}
+        tab={tab}
+        isLoading={isLoading}
+        hasScopeBanner={Boolean(scope)}
       />
 
       {/* 主体 */}

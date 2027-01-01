@@ -136,7 +136,7 @@ describe("Wave 2C-UI Astra R5 real-transport microtask/version-check & 404 singl
       if (req.path.startsWith("/api/skills/bundled")) {
         return Promise.resolve(errJson(404, { detail: "Not Found" }));
       }
-      if (req.path === "/api/skills" && (!req.method || req.method === "GET")) {
+      if ((req.path === "/api/skills" || req.path === "/api/skills?include_meta=true") && (!req.method || req.method === "GET")) {
         listCall += 1;
         if (holdNextList) {
           holdNextList = false;
@@ -316,7 +316,7 @@ describe("Wave 2C-UI Astra R5 real-transport microtask/version-check & 404 singl
       if (req.path.startsWith("/api/skills/bundled")) {
         return Promise.resolve(errJson(404, { detail: "Not Found" }));
       }
-      if (req.path === "/api/skills" && (!req.method || req.method === "GET")) {
+      if ((req.path === "/api/skills" || req.path === "/api/skills?include_meta=true") && (!req.method || req.method === "GET")) {
         return Promise.resolve(okJson([dirASkill]));
       }
       if (req.path.startsWith("/api/skills/content?name=r5-ver-race") && (!req.method || req.method === "GET")) {
@@ -432,7 +432,7 @@ describe("Wave 2C-UI Astra R5 real-transport microtask/version-check & 404 singl
       if (req.path.startsWith("/api/skills/bundled")) {
         return Promise.resolve(errJson(404, { detail: "Not Found" }));
       }
-      if (req.path === "/api/skills" && (!req.method || req.method === "GET")) {
+      if ((req.path === "/api/skills" || req.path === "/api/skills?include_meta=true") && (!req.method || req.method === "GET")) {
         listGetCount += 1;
         if (put404Sent) {
           post404ListGets += 1;
@@ -506,7 +506,7 @@ describe("Wave 2C-UI Astra R5 real-transport microtask/version-check & 404 singl
       if (req.path.startsWith("/api/skills/bundled")) {
         return Promise.resolve(errJson(404, { detail: "Not Found" }));
       }
-      if (req.path === "/api/skills" && (!req.method || req.method === "GET")) {
+      if ((req.path === "/api/skills" || req.path === "/api/skills?include_meta=true") && (!req.method || req.method === "GET")) {
         return Promise.resolve(okJson([skillA]));
       }
       if (req.path.startsWith("/api/skills/content?name=r5-legit") && (!req.method || req.method === "GET")) {

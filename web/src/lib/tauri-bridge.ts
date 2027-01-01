@@ -22,6 +22,7 @@ import type {
   FilePickerResult,
   FileUploadInput,
   GuideState,
+  SeedProfileCuratedSkillsResult,
 } from "@hermes/protocol";
 import type {
   ClassifiedDroppedPath,
@@ -102,7 +103,16 @@ export {
   resolveBootstrapOverlayTone,
   showBootstrapOverlay,
 };
-export type { BootstrapOverlayTone, TauriIpcError };
+export type { BootstrapOverlayTone, SeedProfileCuratedSkillsResult, TauriIpcError };
+
+export async function seedProfileCuratedSkills(
+  profileName?: string | null,
+): Promise<SeedProfileCuratedSkillsResult | null> {
+  if (typeof window === "undefined") return null;
+  const seed = window.hermesDesktop?.seedProfileCuratedSkills;
+  if (typeof seed !== "function") return null;
+  return seed(profileName ?? null);
+}
 
 export async function classifyDroppedPaths(paths: string[]): Promise<ClassifiedDroppedPath[] | null> {
   if (typeof window === "undefined") return null;

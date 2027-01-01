@@ -651,6 +651,7 @@ pub fn run_with_extensions(
             commands::runtime_manager::managed_runtime_uninstall,
             commands::runtime_manager::managed_runtime_reinstall,
             commands::profiles::switch_profile,
+            commands::profiles::seed_profile_curated_skills,
             commands::autostart::autostart_status,
             commands::autostart::set_autostart,
             commands::background::background_status,

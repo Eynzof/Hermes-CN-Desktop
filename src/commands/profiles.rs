@@ -125,6 +125,168 @@ pub(crate) fn require_named_profiles(inner: &crate::state::AppStateInner) -> Res
     Ok(())
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeedProfileCuratedSkillsResult {
+    pub seeded: usize,
+    pub updated: usize,
+    pub skipped: bool,
+}
+
+impl SeedProfileCuratedSkillsResult {
+    fn skipped() -> Self {
+        Self {
+            seeded: 0,
+            updated: 0,
+            skipped: true,
+        }
+    }
+}
+
+fn ensure_real_dir(path: &Path, missing_msg: String, invalid_msg: String) -> Result<(), AppError> {
+    let meta = fs::symlink_metadata(path).map_err(|_| AppError::InvalidRequest(missing_msg))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(AppError::InvalidRequest(invalid_msg));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn seed_profile_curated_skills(
+    profile_name: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SeedProfileCuratedSkillsResult, AppError> {
+    use tauri::Manager;
+
+    let resource_dir = app.path().resource_dir().ok();
+    let app_handle = app.clone();
+    seed_profile_curated_skills_with(&state, profile_name, resource_dir, move || {
+        app_handle
+            .state::<AppState>()
+            .inner
+            .lock()
+            .is_ok_and(|inner| {
+                inner.connection_mode == crate::connection::ConnectionMode::Managed
+                    && !inner
+                        .dashboard_handle
+                        .as_ref()
+                        .is_some_and(|h| !h.is_managed())
+            })
+    })
+    .await
+}
+
+pub(crate) async fn seed_profile_curated_skills_with<F>(
+    state: &AppState,
+    profile_name: Option<String>,
+    resource_dir: Option<PathBuf>,
+    is_still_managed: F,
+) -> Result<SeedProfileCuratedSkillsResult, AppError>
+where
+    F: Fn() -> bool + Send + 'static,
+{
+    let target_profile = match profile_name {
+        None => "default".to_string(),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed != raw || !is_valid_profile_name(trimmed) {
+                return Err(AppError::InvalidRequest(format!("无效的档案名称：{raw}")));
+            }
+            trimmed.to_string()
+        }
+    };
+    let is_named = target_profile != "default";
+
+    let base = {
+        let inner = state.inner.lock()?;
+        if inner.connection_mode != crate::connection::ConnectionMode::Managed
+            || inner
+                .dashboard_handle
+                .as_ref()
+                .is_some_and(|h| !h.is_managed())
+        {
+            return Ok(SeedProfileCuratedSkillsResult::skipped());
+        }
+        if is_named && !allows_named_profiles(&inner) {
+            return Ok(SeedProfileCuratedSkillsResult::skipped());
+        }
+        if inner.hermes_home_base.trim().is_empty() {
+            return Ok(SeedProfileCuratedSkillsResult::skipped());
+        }
+        PathBuf::from(&inner.hermes_home_base)
+    };
+
+    tokio::task::spawn_blocking(move || {
+        if !is_still_managed() {
+            return Ok(SeedProfileCuratedSkillsResult::skipped());
+        }
+
+        ensure_real_dir(
+            &base,
+            "找不到托管档案根目录".into(),
+            "托管档案根目录路径无效".into(),
+        )?;
+
+        let profile_home = if is_named {
+            let profiles_dir = base.join("profiles");
+            ensure_real_dir(
+                &profiles_dir,
+                format!("找不到档案目录：{target_profile}"),
+                "档案父目录路径无效".into(),
+            )?;
+            let dir = profiles_dir.join(&target_profile);
+            ensure_real_dir(
+                &dir,
+                format!("找不到档案目录：{target_profile}"),
+                format!("档案目录路径无效：{target_profile}"),
+            )?;
+            dir
+        } else {
+            base
+        };
+
+        let Some(source) =
+            crate::process::runtime::bundled_curated_skills_dir(resource_dir.as_deref())
+        else {
+            return Ok(SeedProfileCuratedSkillsResult::skipped());
+        };
+
+        if !crate::profile_name::can_seed_curated_skills(&profile_home, is_named) {
+            return Ok(SeedProfileCuratedSkillsResult::skipped());
+        }
+
+        // Bypass the process-lifetime fast-path cache so an explicit manual sync
+        // or opt-out recovery reconciles against disk and the current manifest.
+        crate::bundled_skills_ledger::invalidate_seeded_root(&profile_home.join("skills"));
+        let batch = crate::bundled_skills_ledger::SeedBatch::new(&source);
+        let Some(report) = batch.seed_profile(&profile_home, is_named, &is_still_managed) else {
+            return Ok(SeedProfileCuratedSkillsResult::skipped());
+        };
+
+        let seeded = report.installed.len();
+        let updated = report.updated.len();
+        if !report.errors.is_empty() {
+            log::warn!(
+                "Curated skills manual seed for {} had errors: {:?}",
+                profile_home.display(),
+                report.errors
+            );
+            if seeded == 0 && updated == 0 {
+                return Err(AppError::FileError("同步精选技能失败，请稍后重试".into()));
+            }
+        }
+
+        Ok(SeedProfileCuratedSkillsResult {
+            seeded,
+            updated,
+            skipped: false,
+        })
+    })
+    .await
+    .map_err(|err| AppError::FileError(format!("精选技能同步任务异常结束：{err}")))?
+}
+
 #[tauri::command]
 pub async fn switch_profile(
     input: SwitchProfileInput,
@@ -443,5 +605,264 @@ mod tests {
             sandbox.pure_offline(),
             "unified gateway soft switch must sync preview_sandbox to target profile"
         );
+    }
+
+    // -------- seed_profile_curated_skills_with --------
+
+    const CURATED_OVERRIDE_ENV: &str = "HERMES_DESKTOP_BUNDLED_CURATED_SKILLS_DIR";
+
+    struct ClearCuratedOverride(Option<std::ffi::OsString>);
+
+    impl ClearCuratedOverride {
+        fn new() -> Self {
+            let prev = std::env::var_os(CURATED_OVERRIDE_ENV);
+            std::env::remove_var(CURATED_OVERRIDE_ENV);
+            Self(prev)
+        }
+    }
+
+    impl Drop for ClearCuratedOverride {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var(CURATED_OVERRIDE_ENV, v),
+                None => std::env::remove_var(CURATED_OVERRIDE_ENV),
+            }
+        }
+    }
+
+    fn stage_single_curated_skill(resources: &Path) -> PathBuf {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("curated-skills");
+        let bundle = resources.join("bundled-curated-skills");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
+        manifest["skills"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|s| s["name"] == "evidence-gate");
+        let target = bundle.join("evidence-gate");
+        fs::create_dir_all(&target).unwrap();
+        for file in ["SKILL.md", "LICENSE"] {
+            fs::copy(
+                source.join("vendor/evidence-gate").join(file),
+                target.join(file),
+            )
+            .unwrap();
+        }
+        fs::write(bundle.join("manifest.json"), manifest.to_string()).unwrap();
+        bundle
+    }
+
+    fn managed_state_for_base(base: &Path) -> AppState {
+        let state = AppState::new();
+        let mut inner = state.inner.lock().unwrap();
+        inner.connection_mode = crate::connection::ConnectionMode::Managed;
+        inner.hermes_home_base = base.to_string_lossy().to_string();
+        inner.hermes_home = base.to_string_lossy().to_string();
+        mock_managed_gateway(&mut inner);
+        drop(inner);
+        state
+    }
+
+    #[tokio::test]
+    async fn seed_curated_skills_is_noop_in_remote_and_local_modes() {
+        let dir = TempDir::new().unwrap();
+        for mode in [
+            crate::connection::ConnectionMode::Remote,
+            crate::connection::ConnectionMode::Local,
+        ] {
+            let state = AppState::new();
+            {
+                let mut inner = state.inner.lock().unwrap();
+                inner.connection_mode = mode;
+                inner.hermes_home_base = dir.path().to_string_lossy().to_string();
+            }
+            let res =
+                seed_profile_curated_skills_with(&state, Some("researcher".into()), None, || false)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                res,
+                SeedProfileCuratedSkillsResult {
+                    seeded: 0,
+                    updated: 0,
+                    skipped: true,
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn seed_curated_skills_rejects_invalid_and_traversal_profile_names() {
+        let dir = TempDir::new().unwrap();
+        let state = managed_state_for_base(dir.path());
+        for bad in [
+            "",
+            "   ",
+            "../etc",
+            "a/b",
+            " research",
+            "-bad",
+            &"a".repeat(65),
+        ] {
+            let err = seed_profile_curated_skills_with(&state, Some(bad.into()), None, || true)
+                .await
+                .expect_err(&format!("must reject profile name {bad:?}"));
+            assert!(
+                matches!(err, AppError::InvalidRequest(_)),
+                "expected InvalidRequest for {bad:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn seed_curated_skills_respects_opt_out_and_seeds_immediately_after_opt_out_cleared() {
+        let _env = ClearCuratedOverride::new();
+        let dir = TempDir::new().unwrap();
+        let resources = TempDir::new().unwrap();
+        stage_single_curated_skill(resources.path());
+
+        let researcher = dir.path().join("profiles").join("researcher");
+        fs::create_dir_all(&researcher).unwrap();
+        fs::write(researcher.join("config.yaml"), "{}\n").unwrap();
+        fs::write(researcher.join(".no-bundled-skills"), "").unwrap();
+
+        let state = managed_state_for_base(dir.path());
+
+        // While opted out, seeding is skipped and nothing is installed.
+        let skipped = seed_profile_curated_skills_with(
+            &state,
+            Some("researcher".into()),
+            Some(resources.path().to_path_buf()),
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            skipped,
+            SeedProfileCuratedSkillsResult {
+                seeded: 0,
+                updated: 0,
+                skipped: true,
+            }
+        );
+        assert!(!researcher.join("skills/evidence-gate/SKILL.md").exists());
+
+        // Once Core clears `.no-bundled-skills`, re-seeding installs immediately.
+        fs::remove_file(researcher.join(".no-bundled-skills")).unwrap();
+        let seeded = seed_profile_curated_skills_with(
+            &state,
+            Some("researcher".into()),
+            Some(resources.path().to_path_buf()),
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded,
+            SeedProfileCuratedSkillsResult {
+                seeded: 1,
+                updated: 0,
+                skipped: false,
+            }
+        );
+        assert!(researcher.join("skills/evidence-gate/SKILL.md").is_file());
+        assert!(researcher
+            .join(crate::bundled_skills_ledger::LEDGER_FILE)
+            .is_file());
+
+        // Repeating the call is idempotent with 0 newly seeded entries.
+        let repeat = seed_profile_curated_skills_with(
+            &state,
+            Some("researcher".into()),
+            Some(resources.path().to_path_buf()),
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            repeat,
+            SeedProfileCuratedSkillsResult {
+                seeded: 0,
+                updated: 0,
+                skipped: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn seed_curated_skills_targets_default_home_and_skips_when_bundle_missing() {
+        let _env = ClearCuratedOverride::new();
+        let dir = TempDir::new().unwrap();
+        let empty_resources = TempDir::new().unwrap();
+        let resources = TempDir::new().unwrap();
+        stage_single_curated_skill(resources.path());
+
+        let state = managed_state_for_base(dir.path());
+
+        // Missing curated bundle is a clean no-op.
+        let no_bundle = seed_profile_curated_skills_with(
+            &state,
+            None,
+            Some(empty_resources.path().to_path_buf()),
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(no_bundle, SeedProfileCuratedSkillsResult::skipped());
+
+        // None and Some("default") target managed hermes-home directly.
+        let seeded = seed_profile_curated_skills_with(
+            &state,
+            Some("default".into()),
+            Some(resources.path().to_path_buf()),
+            || true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded,
+            SeedProfileCuratedSkillsResult {
+                seeded: 1,
+                updated: 0,
+                skipped: false,
+            }
+        );
+        assert!(dir.path().join("skills/evidence-gate/SKILL.md").is_file());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn seed_curated_skills_rejects_missing_named_profile_dir() {
+        let _env = ClearCuratedOverride::new();
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("profiles")).unwrap();
+        let state = managed_state_for_base(dir.path());
+
+        let err = seed_profile_curated_skills_with(&state, Some("missing".into()), None, || true)
+            .await
+            .expect_err("missing named profile must be rejected");
+        assert!(matches!(err, AppError::InvalidRequest(_)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn seed_curated_skills_rejects_symlink_profile_dir() {
+        let _env = ClearCuratedOverride::new();
+        let dir = TempDir::new().unwrap();
+        let external = TempDir::new().unwrap();
+        fs::write(external.path().join("config.yaml"), "{}\n").unwrap();
+        let profiles_dir = dir.path().join("profiles");
+        fs::create_dir_all(&profiles_dir).unwrap();
+        std::os::unix::fs::symlink(external.path(), profiles_dir.join("linked")).unwrap();
+
+        let state = managed_state_for_base(dir.path());
+        let err = seed_profile_curated_skills_with(&state, Some("linked".into()), None, || true)
+            .await
+            .expect_err("symlinked profile directory must be rejected");
+        assert!(matches!(err, AppError::InvalidRequest(_)));
+        assert!(!external.path().join("skills").exists());
     }
 }

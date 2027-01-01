@@ -42,6 +42,7 @@ import type {
   GuideState,
   RuntimeInstallUpdateResult,
   RuntimeUpdateCheckResult,
+  SeedProfileCuratedSkillsResult,
   SetYoloModeInput,
   SetYoloModeResult,
   SwitchProfileInput,
@@ -324,6 +325,14 @@ export const tauriRuntimeBridge = {
 
   async switchProfile(input: SwitchProfileInput): Promise<SwitchProfileResult> {
     return invokeCommand<SwitchProfileResult>("switch_profile", { input });
+  },
+
+  async seedProfileCuratedSkills(
+    profileName?: string | null,
+  ): Promise<SeedProfileCuratedSkillsResult> {
+    return invokeCommand<SeedProfileCuratedSkillsResult>("seed_profile_curated_skills", {
+      profileName: profileName ?? null,
+    });
   },
 
   async getConnectionConfig(): Promise<ConnectionConfigView> {

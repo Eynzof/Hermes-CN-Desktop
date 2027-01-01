@@ -114,7 +114,7 @@ describe("Wave 2C-UI Astra R6 dispatch-instant signal getter & dispatch-identity
         if (req.path.startsWith("/api/skills/bundled")) {
           return Promise.resolve(errJson(404, { detail: "Not Found" }));
         }
-        if (req.path === "/api/skills" && (!req.method || req.method === "GET")) {
+        if ((req.path === "/api/skills" || req.path === "/api/skills?include_meta=true") && (!req.method || req.method === "GET")) {
           return Promise.resolve(okJson([skillA]));
         }
         if (
@@ -254,7 +254,7 @@ describe("Wave 2C-UI Astra R6 dispatch-instant signal getter & dispatch-identity
         if (req.path.startsWith("/api/skills/bundled")) {
           return Promise.resolve(errJson(404, { detail: "Not Found" }));
         }
-        if (req.path === "/api/skills" && (!req.method || req.method === "GET")) {
+        if ((req.path === "/api/skills" || req.path === "/api/skills?include_meta=true") && (!req.method || req.method === "GET")) {
           return Promise.resolve(okJson([skillA]));
         }
         if (
@@ -384,7 +384,7 @@ describe("Wave 2C-UI Astra R6 dispatch-instant signal getter & dispatch-identity
       if (url.includes("/api/skills/bundled")) {
         return Promise.resolve(jsonResponse({ detail: "Not Found" }, 404));
       }
-      if (url.endsWith("/api/skills") && method === "GET") {
+      if ((url.endsWith("/api/skills") || url.endsWith("/api/skills?include_meta=true")) && method === "GET") {
         if (holdList) {
           holdList = false;
           return new Promise<Response>((resolve) => {
