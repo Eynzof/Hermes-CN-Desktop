@@ -77,6 +77,11 @@ function hasItemDetails(item: EnvironmentCheckItem): boolean {
   return Boolean(item.version || item.path || item.details || item.recommendation);
 }
 
+function isUrlPath(value: string | undefined): boolean {
+  if (!value) return false;
+  return /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(value.trim());
+}
+
 function defaultExpandedForItem(item: EnvironmentCheckItem): boolean {
   return hasItemDetails(item) && (item.status === "error" || item.status === "warning");
 }
@@ -183,7 +188,10 @@ export function EnvironmentSection({ showHeading = true }: { showHeading?: boole
           variant="outline"
           size="md"
           type="button"
-          onClick={() => void query.refetch()}
+          onClick={() => {
+            setRowOverrides(new Map());
+            void query.refetch();
+          }}
           disabled={!hasBridge}
           loading={query.isFetching}
           leadingIcon={<ImRefreshIcon size={12} aria-hidden="true" />}
@@ -366,7 +374,7 @@ function EnvironmentItemRow({
         )}
 
         <div className={s.checkRowRight}>
-          {item.path && canOpenPath && (
+          {item.path && canOpenPath && !isUrlPath(item.path) && (
             <Button
               type="button"
               variant="ghost"
@@ -423,11 +431,12 @@ function OverviewPathRow({
     <div className={s.overviewPathRow}>
       <span className={s.overviewPathLabel}>{label}</span>
       <span className={s.overviewPathValue}>{display}</span>
-      {value && canOpenPath && (
+      {value && canOpenPath && !isUrlPath(value) && (
         <Button
           type="button"
           variant="ghost"
           size="xs"
+          className={s.overviewOpenPathBtn}
           aria-label={`打开${label}`}
           leadingIcon={<DocFolderOpenIcon size={12} aria-hidden="true" />}
           onClick={() => void onOpenPath(value)}

@@ -280,7 +280,7 @@
 
 .pathsToggle:focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--h-accent) 26%, transparent);
+  box-shadow: inset var(--h-focus-shadow);
 }
 
 .pathsToggleLeft {
@@ -387,7 +387,7 @@
 }
 
 .checkRow:has(.checkRowToggle:focus-visible) {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--h-accent) 26%, transparent);
+  box-shadow: inset var(--h-focus-shadow);
 }
 
 /* Full-row accessible toggle button without nesting interactive children. */
@@ -646,6 +646,7 @@
 .detailRow dd[data-mono="true"] {
   font-family: var(--h-font-mono);
   font-size: 11px;
+  white-space: pre-wrap;
 }
 
 @keyframes envDetailEnter {
@@ -680,6 +681,10 @@
   .overviewPathRow {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
+  }
+
+  .overviewOpenPathBtn {
+    justify-self: start;
   }
 
   .checkRow {

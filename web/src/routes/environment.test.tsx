@@ -209,4 +209,98 @@ describe("EnvironmentSection compact collapsible rows", () => {
     // "7.1.1" is NOT in "ffmpeg 可用，音视频处理能力可用", so it appears inline.
     expect(screen.getByText("7.1.1")).toBeTruthy();
   });
+
+  it("hides inline 打开路径 button for http/ws URL paths while keeping filesystem paths clickable", async () => {
+    const base = makeResult();
+    (window.hermesDesktop!.environmentCheck as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...base,
+      items: [
+        ...base.items,
+        {
+          id: "dashboard-api",
+          category: "runtime",
+          label: "内核服务",
+          status: "ok",
+          required: true,
+          summary: "服务在线",
+          path: "http://127.0.0.1:9120",
+        },
+      ],
+    });
+    renderSection();
+    await waitFor(() => expect(screen.getByText("内核服务")).toBeTruthy());
+
+    expect(screen.queryByRole("button", { name: "打开实时连接路径" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "打开内核服务路径" })).toBeNull();
+    expect(screen.getByRole("button", { name: "打开内核程序路径" })).toBeTruthy();
+  });
+
+  it("clears collapsed overrides on explicit 重新检查 so newly warned/errored items auto-expand", async () => {
+    const initial = makeResult();
+    const updated: EnvironmentCheckResult = {
+      ...initial,
+      items: initial.items.map((item) =>
+        item.id === "ffmpeg"
+          ? {
+              ...item,
+              status: "warning",
+              summary: "ffmpeg 版本过旧",
+              recommendation: "请升级 ffmpeg 后重试",
+            }
+          : item,
+      ),
+    };
+    const envCheck = window.hermesDesktop!.environmentCheck as ReturnType<typeof vi.fn>;
+    envCheck.mockResolvedValueOnce(initial).mockResolvedValueOnce(updated);
+
+    renderSection();
+    await waitFor(() => expect(screen.getByText("ffmpeg")).toBeTruthy());
+
+    // Collapse everything explicitly, creating false overrides for expandable items.
+    fireEvent.click(screen.getByRole("button", { name: "展开全部详情" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起全部详情" }));
+    expect(screen.queryByText(CODEX_REC)).toBeNull();
+    expect(screen.queryByText("请升级 ffmpeg 后重试")).toBeNull();
+
+    // Explicit re-check clears rowOverrides so warning/error items expand again.
+    fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
+    await waitFor(() => expect(screen.getByText("请升级 ffmpeg 后重试")).toBeTruthy());
+    expect(screen.getByText(CODEX_REC)).toBeTruthy();
+  });
+
+  it("suppresses inline version badge when version is already in summary or longer than 24 chars", async () => {
+    const base = makeResult();
+    (window.hermesDesktop!.environmentCheck as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...base,
+      items: [
+        {
+          id: "git-dup",
+          category: "tools",
+          label: "Git",
+          status: "ok",
+          required: false,
+          summary: "git 2.47.1 可用",
+          version: "2.47.1",
+        },
+        {
+          id: "long-ver",
+          category: "tools",
+          label: "LongVerTool",
+          status: "ok",
+          required: false,
+          summary: "工具可用",
+          version: "1.2.3-build.20270101.abcdef1234",
+        },
+      ],
+    });
+    renderSection();
+    await waitFor(() => expect(screen.getByText("Git")).toBeTruthy());
+
+    expect(screen.queryByText("2.47.1")).toBeNull();
+    expect(screen.queryByText("1.2.3-build.20270101.abcdef1234")).toBeNull();
+
+    // Full version still appears when expanded.
+    fireEvent.click(screen.getByRole("button", { name: /^LongVerTool/ }));
+    expect(screen.getByText("1.2.3-build.20270101.abcdef1234")).toBeTruthy();
+  });
 });
