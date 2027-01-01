@@ -216,7 +216,7 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
     expect(screen.getByTestId("topbar-preview-rail-btn")).toBeTruthy();
   });
 
-  it("renders neutral top-right YOLO pills for session and global modes and handles click actions", () => {
+  it("H356b: does not duplicate Composer YOLO pill in the header while keeping SessionYoloToggle inside the options popover", () => {
     const onToggle = vi.fn();
     const onOpenGlobalSettings = vi.fn();
 
@@ -247,11 +247,17 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
       </MemoryRouter>,
     );
 
-    const sessionPill = screen.getByTestId("session-yolo-active-pill");
-    expect(sessionPill.textContent).toBe("完全权限");
-    expect(sessionPill.getAttribute("title")).toContain("YOLO");
-    fireEvent.click(sessionPill);
+    expect(screen.queryByTestId("session-yolo-active-pill")).toBeNull();
+    expect(screen.queryByTestId("session-yolo-global-badge")).toBeNull();
+
+    // Options popover still exposes SessionYoloToggle for per-session toggle.
+    fireEvent.click(screen.getByTestId("chat-options-menu-trigger"));
+    const sessionToggle = screen.getByTestId("session-yolo-toggle");
+    expect(sessionToggle.textContent).toBe("完全权限");
+    fireEvent.click(sessionToggle);
     expect(onToggle).toHaveBeenCalledWith(false);
+    // Close popover before switching to global YOLO mode.
+    fireEvent.click(screen.getByTestId("chat-options-menu-trigger"));
 
     rerender(
       <MemoryRouter initialEntries={["/tasks/s1"]}>
@@ -280,11 +286,16 @@ describe("ChatFrostedHeader + ShellFloatingToolbar top-right order", () => {
       </MemoryRouter>,
     );
 
-    const globalPill = screen.getByTestId("session-yolo-global-badge");
-    expect(globalPill.textContent).toBe("全局完全权限");
-    expect(globalPill.getAttribute("data-global")).toBe("true");
-    expect(globalPill.getAttribute("title")).toContain("YOLO");
-    fireEvent.click(globalPill);
+    // Header bar itself still does not render a duplicate global YOLO badge.
+    const header = screen.getByTestId("chat-frosted-header");
+    expect(header.querySelector('[data-testid="session-yolo-global-badge"]')).toBeNull();
+    expect(header.querySelector('[data-testid="session-yolo-active-pill"]')).toBeNull();
+
+    // Options popover still exposes the global YOLO entry to jump to settings.
+    fireEvent.click(screen.getByTestId("chat-options-menu-trigger"));
+    const globalBadgeInPopover = screen.getByTestId("session-yolo-global-badge");
+    expect(globalBadgeInPopover.textContent).toBe("全局完全权限");
+    fireEvent.click(globalBadgeInPopover);
     expect(onOpenGlobalSettings).toHaveBeenCalledTimes(1);
   });
 });

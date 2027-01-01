@@ -449,6 +449,50 @@ describe("TerminalWorkspace unified /console & right-rail surface (V2.1)", () =>
     expect(css).not.toMatch(/\.dock\[data-resizing="true"\]/);
   });
 
+  it("H356a: keeps docked right-rail terminal toolbar flat without left-edge cutout, panel shadow, or double focus border", () => {
+    const termCss = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/console/terminal-workspace.module.css"),
+      "utf8",
+    );
+    const resizeCss = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/panel-resize.module.css"),
+      "utf8",
+    );
+    const railShellCss = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/chat/preview-rail/preview-rail-shell.module.css"),
+      "utf8",
+    );
+
+    // Resize handle must paint above terminal .toolbar (preventing left-edge cutout)
+    // while staying below SubagentDrilldown (27) and ShellFloatingToolbar (30).
+    const toolbarZ = Number(termCss.match(/\.toolbar\s*\{[^}]*z-index:\s*(\d+)/s)?.[1]);
+    const handleZ = Number(resizeCss.match(/\.handle\s*\{[^}]*z-index:\s*(\d+)/s)?.[1]);
+    expect(handleZ).toBeGreaterThan(toolbarZ);
+    expect(handleZ).toBeLessThan(27);
+
+    // Docked split rail must remain flat (box-shadow: none on base .inner);
+    // shadow applies only during opening/closing transitions or overlay mode.
+    const innerBlock = railShellCss.match(/\.inner\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(innerBlock).toContain("box-shadow: none;");
+    expect(innerBlock).not.toContain("--h-shadow-raised");
+    expect(railShellCss).toMatch(
+      /\.shell\[data-state="opening"\]\s*>\s*\.inner,\s*\.shell\[data-state="closing"\]\s*>\s*\.inner\s*\{[^}]*box-shadow:\s*var\(--h-shadow-raised\);/s,
+    );
+    expect(railShellCss).toMatch(
+      /\.shell\[data-overlay="true"\]\s*>\s*\.inner\s*\{[^}]*box-shadow:\s*var\(--h-shadow-float\);/s,
+    );
+
+    // Rail toolbar uses flat pane surface in light mode and cohesive dark surface in dark/force-dark mode,
+    // without the harsh 1px dark focus-edge bar beneath .toolbar.
+    expect(termCss).toMatch(
+      /\.workspace\[data-variant="rail"\]\[data-terminal-appearance="light"\]\s+\.toolbar\s*\{[^}]*background:\s*var\(--h-bg-pane\);[^}]*border-bottom-color:\s*var\(--h-line-soft\);/s,
+    );
+    expect(termCss).toMatch(
+      /\.workspace\[data-variant="rail"\]\[data-terminal-appearance="dark"\]\s+\.toolbar\s*\{[^}]*background:\s*var\(--h-term-bg\);[^}]*border-bottom-color:\s*var\(--h-term-border-soft\);/s,
+    );
+    expect(termCss).not.toContain("--h-term-focus-edge");
+  });
+
   it("H320 Item 2: rail TerminalWorkspace forwards explicit ownerProfile to EmbeddedTerminal and openExternal", async () => {
     const store = createStore();
     render(

@@ -6,7 +6,6 @@ import {
   DocCodeIcon,
   DocMarkdownIcon,
   SysClockIcon,
-  SysShieldAlertIcon,
 } from "@hermes/icons";
 import { Popover } from "@hermes/shared-ui";
 import type { ConversationWidthMode } from "@/stores/ui";
@@ -78,8 +77,6 @@ export function ChatFrostedHeader({
 }: ChatFrostedHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const toolbarSlot = useShellToolbarSlot();
-
-  const showYoloPill = sessionYolo.globalYolo || sessionYolo.sessionYolo;
 
   const trailingActions = (
     <>
@@ -247,41 +244,6 @@ export function ChatFrostedHeader({
 
         <div className={s.actions} data-no-drag>
           {homeChannelAction}
-          {showYoloPill ? (
-            <button
-              type="button"
-              className={s.yoloPill}
-              data-global={sessionYolo.globalYolo ? "true" : undefined}
-              data-testid={
-                sessionYolo.globalYolo
-                  ? "session-yolo-global-badge"
-                  : "session-yolo-active-pill"
-              }
-              disabled={sessionYolo.busy || (!sessionYolo.globalYolo && Boolean(sessionYolo.disabled))}
-              title={
-                sessionYolo.globalYolo
-                  ? "全局审批模式已开启完全权限（YOLO）· 点击前往设置调整"
-                  : sessionYolo.disabled
-                    ? "当前为只读镜像会话，暂不支持切换审批模式"
-                    : "当前会话已开启完全权限（YOLO）免确认模式 · 点击关闭"
-              }
-              aria-label={
-                sessionYolo.globalYolo
-                  ? "全局完全权限（YOLO）已开启，前往审批模式设置"
-                  : "当前会话完全权限（YOLO）已开启，点击关闭"
-              }
-              onClick={() => {
-                if (sessionYolo.globalYolo) {
-                  sessionYolo.onOpenGlobalSettings();
-                } else if (!sessionYolo.disabled) {
-                  sessionYolo.onToggle(false);
-                }
-              }}
-            >
-              <SysShieldAlertIcon size={12} aria-hidden="true" />
-              <span>{sessionYolo.globalYolo ? "全局完全权限" : "完全权限"}</span>
-            </button>
-          ) : null}
 
           {toolbarSlot?.trailingSlot
             ? createPortal(trailingActions, toolbarSlot.trailingSlot)

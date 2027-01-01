@@ -42,11 +42,12 @@
   height: 100%;
   flex: 0 0 auto;
   background: var(--h-bg-pane);
-  box-shadow: var(--h-shadow-raised);
+  box-shadow: none;
 }
 
 .shell[data-state="opening"] > .inner,
 .shell[data-state="closing"] > .inner {
+  box-shadow: var(--h-shadow-raised);
   will-change: transform;
 }
 
