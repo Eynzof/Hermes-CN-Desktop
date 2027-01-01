@@ -2,10 +2,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getDefaultStore } from "jotai";
 import ReactDOMServer from "react-dom/server";
 import { HashRouter, MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
+import { applyThemeToDOM, themeAtom } from "@hermes/shared-ui";
+import { __resetRemoteConfigClientForTests, setRemoteConfigState } from "@/lib/remote-config";
 import { INITIAL_UPDATE_STATE } from "@/lib/software-update";
 import styles from "./offline-shell.module.css";
 import { OfflineShell } from "./offline-shell";
@@ -31,6 +34,10 @@ function renderRecovery(reason: "external-backend-unreachable" | "external-backe
 
 afterEach(() => {
   cleanup();
+  __resetRemoteConfigClientForTests();
+  document.documentElement.removeAttribute("data-theme");
+  document.documentElement.style.removeProperty("color-scheme");
+  localStorage.clear();
   vi.clearAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -127,23 +134,116 @@ function mountPage(path: string, info: object = {}, runtime: object = {}) {
   vi.stubGlobal("hermesDesktop", bridge);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["desktop-runtime-info"], { mode: "managed", ...info });
-  render(<QueryClientProvider client={client}><HashRouter><OfflineShell /></HashRouter></QueryClientProvider>);
-  return bridge;
+  const view = render(<QueryClientProvider client={client}><HashRouter><OfflineShell /></HashRouter></QueryClientProvider>);
+  return { bridge, ...view };
 }
 
 it("renders V2 streamlined PE sidebar and replays onboarding without changing first-run state", () => {
   mountPage("/");
   expect(screen.getByText("PE 修复模式")).toBeTruthy();
-  for (const label of ["快速修复", "版本与更新", "数据备份", "连接方式", "高级排障", "外观与关于"]) {
+  for (const label of ["快速修复", "版本与更新", "数据备份", "社区交流群", "连接方式", "高级排障", "关于与支持"]) {
     expect(screen.getByRole("link", { name: label })).toBeTruthy();
   }
+  expect(screen.queryByRole("link", { name: "外观与关于" })).toBeNull();
   expect(screen.getByRole("heading", { name: "Hermes 当前未运行" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "打开新手引导" }));
   expect(window.location.hash).toBe("#/guide?replay=1");
 });
 
+it("locks PE mode to pure white light theme without overwriting saved dark-modern preference and restores on unmount", async () => {
+  const store = getDefaultStore();
+  const darkConfig = { theme: "dark-modern" as const, density: "comfortable" as const, scale: "md" as const };
+  localStorage.setItem("hermes-theme", JSON.stringify(darkConfig));
+  store.set(themeAtom, darkConfig);
+  applyThemeToDOM(darkConfig);
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark-modern");
+  expect(localStorage.getItem("hermes-theme-paint")).toBe("dark-modern");
+
+  const { unmount } = mountPage("/about");
+
+  expect(document.documentElement.getAttribute("data-theme")).toBe("light-modern");
+  expect(document.documentElement.style.colorScheme).toBe("light");
+  expect(localStorage.getItem("hermes-theme")).toBe(JSON.stringify(darkConfig));
+  expect(localStorage.getItem("hermes-theme-paint")).toBe("dark-modern");
+  expect(store.get(themeAtom).theme).toBe("dark-modern");
+
+  // Re-applying dark-modern while PE is mounted (e.g. App hydration effect) must immediately re-lock light-modern.
+  document.documentElement.setAttribute("data-theme", "dark-modern");
+  await waitFor(() => {
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light-modern");
+  });
+
+  unmount();
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark-modern");
+  expect(document.documentElement.style.colorScheme).toBe("");
+  expect(localStorage.getItem("hermes-theme")).toBe(JSON.stringify(darkConfig));
+  expect(store.get(themeAtom).theme).toBe("dark-modern");
+});
+
+it("removes theme customization card from /about and redirects /theme to home", () => {
+  mountPage("/about");
+  expect(screen.getByRole("heading", { name: "关于与支持" })).toBeTruthy();
+  expect(screen.queryByText("外观与主题")).toBeNull();
+  expect(screen.queryByRole("button", { name: "调整外观设置" })).toBeNull();
+  expect(document.body.textContent).not.toContain("调整外观");
+
+  cleanup();
+  mountPage("/theme");
+  expect(screen.getByRole("heading", { name: "Hermes 当前未运行" })).toBeTruthy();
+  expect(screen.queryByText("外观设置")).toBeNull();
+});
+
+it("renders hot-configurable QQ community group page at /community with copy feedback", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const openExternal = vi.fn(async () => ({ ok: true }));
+
+  const { bridge } = mountPage("/community");
+  (bridge as Record<string, unknown>).openExternalUrl = openExternal;
+
+  expect(screen.getByRole("heading", { name: "社区交流群" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "QQ 四群" })).toBeTruthy();
+  expect(screen.getByText("1126919837")).toBeTruthy();
+  expect(screen.getByText(/在群里发报错或截图并 @ 管理员/)).toBeTruthy();
+  expect(screen.getByRole("img", { name: /QQ 四群二维码/ })).toBeTruthy();
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "复制群号" }));
+  });
+  expect(writeText).toHaveBeenCalledWith("1126919837");
+  expect(screen.getByRole("button", { name: "已复制群号" })).toBeTruthy();
+
+  // Hot-config push updates QR, label and group number live in PE mode.
+  const hotQr = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+  act(() => {
+    setRemoteConfigState((prev) => ({
+      ...prev,
+      community: {
+        updatedAt: "2027-01-01",
+        groupsPageUrl: "https://hermesagent.org.cn/groups",
+        channels: [
+          {
+            id: "qq-5",
+            platform: "qq",
+            recommended: true,
+            label: "QQ 五群",
+            meta: "开放加入",
+            groupNumber: "99887766",
+            note: "扫码加入 QQ 五群。",
+            image: hotQr,
+          },
+        ],
+      },
+    }));
+  });
+
+  expect(await screen.findByRole("heading", { name: "QQ 五群" })).toBeTruthy();
+  expect(screen.getByText("99887766")).toBeTruthy();
+  expect(screen.getByRole("img", { name: /QQ 五群二维码/ }).getAttribute("src")).toBe(hotQr);
+});
+
 it("mounts the offline export-only backup view at /backup", async () => {
-  const bridge = mountPage("/backup");
+  const { bridge } = mountPage("/backup");
   const exportBackup = vi.fn(async () => ({
     ok: true,
     canceled: false,
@@ -222,7 +322,7 @@ it.each([false, true])("keeps online access controls (native=%s)", async (native
 
 it("opens both local PE directories and confirms the previous runtime rollback", async () => {
   rescue.rollback.mockResolvedValue({ phase: "completed" });
-  const bridge = mountPage("/kernel", {
+  const { bridge } = mountPage("/kernel", {
     runtimeRoot: "C:\\Hermes",
     lastError: "网关启动失败",
     current: { previousRuntimeVersion: "1.0.3-cn.16" },
@@ -238,7 +338,7 @@ it("opens both local PE directories and confirms the previous runtime rollback",
 });
 
 it("opens the actual managed home and omits rollback without a previous version", () => {
-  const bridge = mountPage("/kernel", { runtimeRoot: "/opt/runtime", process: { hermesHome: "/work/custom" } });
+  const { bridge } = mountPage("/kernel", { runtimeRoot: "/opt/runtime", process: { hermesHome: "/work/custom" } });
   fireEvent.click(screen.getByRole("button", { name: "打开数据目录" }));
   expect(bridge.openWorkspacePath).toHaveBeenCalledWith({ path: "/work/custom" });
   expect(screen.queryByRole("button", { name: "恢复上一版内核" })).toBeNull();

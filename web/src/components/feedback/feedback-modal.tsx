@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useAtom } from "jotai";
-import { Button, Dialog } from "@hermes/shared-ui";
+import { Button, CopyButton, Dialog } from "@hermes/shared-ui";
 import { useDemoModeSnapshot } from "@/demo/flag";
+import { useCommunityFeed } from "@/hooks/use-community-feed";
+import { selectPrimaryQqCommunityChannel } from "@/lib/community-feed";
 import { debugBus } from "@/lib/debug-bus";
 import {
   feedbackCategories, feedbackError, previewInput, rememberSubmission,
@@ -34,6 +36,8 @@ function size(bytes: number) {
 }
 
 export function FeedbackModal({ seed = {}, onClose }: { seed?: FeedbackSeed; onClose: () => void }) {
+  const communityFeed = useCommunityFeed();
+  const qqChannel = selectPrimaryQqCommunityChannel(communityFeed);
   const [category, setCategory] = useState<Category>(seed.category ?? "ui_freeze_or_bug");
   const [frequency, setFrequency] = useState<Reproducibility>("first");
   const [description, setDescription] = useState(seed.description ?? "");
@@ -139,6 +143,38 @@ export function FeedbackModal({ seed = {}, onClose }: { seed?: FeedbackSeed; onC
                   : config?.enabled ? "无需登录。提交前请核对诊断摘要和附件，描述中请勿填写密码、密钥或聊天内容。"
                   : config ? "当前未启用在线反馈。你可以导出反馈包，检查后手动分享。" : "正在准备本机诊断…"}
               </Dialog.Description>
+              <section className={s.communityCard} aria-label="社区交流群">
+                {qqChannel.image && (
+                  <div className={s.communityQrFrame}>
+                    <img
+                      className={s.communityQrImg}
+                      src={qqChannel.image}
+                      alt={`Hermes Agent 中文社区${qqChannel.label}二维码`}
+                    />
+                  </div>
+                )}
+                <div className={s.communityInfo}>
+                  <strong className={s.communityTitle}>扫码加入 {qqChannel.label}</strong>
+                  <p className={s.communityDesc}>遇到问题直接来群里发消息并 @ 群主即可，排查响应更快。</p>
+                  {qqChannel.groupNumber && (
+                    <div className={s.communityMetaRow}>
+                      <span className={s.communityGroupTag}>
+                        <span className={s.communityGroupLabel}>群号</span>
+                        <span className={s.communityGroupNumber}>{qqChannel.groupNumber}</span>
+                      </span>
+                      <CopyButton
+                        variant="outline"
+                        tone="neutral"
+                        size="xs"
+                        text={qqChannel.groupNumber}
+                        copiedLabel="已复制"
+                      >
+                        复制群号
+                      </CopyButton>
+                    </div>
+                  )}
+                </div>
+              </section>
               {receipt ? (
                 <section className={s.panel}>
                   <div className={s.row}>

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { canGiveFeedback } from "@/lib/feedback";
 import { openFeedback } from "@/stores/feedback";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -11,25 +12,80 @@ import {
   SysInfoIcon,
   SysOfflineIcon,
   SysShieldOkIcon,
-  UiPaletteIcon,
+  UiCommunityIcon,
   UiUpdateIcon,
 } from "@hermes/icons";
-import { Button } from "@hermes/shared-ui";
+import { Button, CopyButton } from "@hermes/shared-ui";
 import { HermesLogoMark } from "@/components/brand/hermes-logo-mark";
 import { SoftwareUpdateStatus } from "@/components/app-shell/software-update-status";
 import { PeBackupView } from "@/components/pe-rescue/pe-backup-view";
 import { PeRescueHome } from "@/components/pe-rescue/pe-rescue-home";
+import { useCommunityFeed } from "@/hooks/use-community-feed";
+import { COMMUNITY_GROUPS_URL, selectPrimaryQqCommunityChannel } from "@/lib/community-feed";
+import { startRemoteConfigPoller } from "@/lib/remote-config";
 import { onWindowDragMouseDown } from "@/lib/window-drag";
 import { openExternalUrl } from "@/lib/external-links";
-import { enterDemoMode } from "@/demo/flag";
+import { enterDemoMode, isDemoMode, isWebDemoBuild } from "@/demo/flag";
 import { trackDemoModeEntryClick } from "@/lib/telemetry-hooks";
 import { DebugRoute } from "./debug";
 import { ManagedRuntimePanel } from "./managed-runtime-panel";
 import { MobileAccessRoute } from "./mobile-access";
-import { ThemeSection } from "./settings";
 import { ConnectionSection } from "./settings-connection-section";
 import { UpdatesRoute } from "./updates";
 import s from "./offline-shell.module.css";
+
+const PE_LIGHT_THEME = "light-modern";
+
+/**
+ * Locks PE mode (including body-portaled dialogs like FeedbackModal) strictly to
+ * the pure-white light theme without mutating the user's persisted theme preference.
+ * Restores the previous document theme cleanly when PE mode unmounts.
+ */
+function usePeLightThemeLock() {
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    let savedTheme = root.getAttribute("data-theme");
+    const savedColorScheme = root.style.colorScheme;
+
+    const applyLight = () => {
+      if (root.getAttribute("data-theme") !== PE_LIGHT_THEME) {
+        root.setAttribute("data-theme", PE_LIGHT_THEME);
+      }
+      if (root.style.colorScheme !== "light") {
+        root.style.colorScheme = "light";
+      }
+    };
+
+    applyLight();
+
+    let observer: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      observer = new MutationObserver(() => {
+        const currentTheme = root.getAttribute("data-theme");
+        if (currentTheme !== PE_LIGHT_THEME) {
+          savedTheme = currentTheme;
+          applyLight();
+        }
+      });
+      observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    }
+
+    return () => {
+      observer?.disconnect();
+      if (savedTheme === null) {
+        root.removeAttribute("data-theme");
+      } else {
+        root.setAttribute("data-theme", savedTheme);
+      }
+      if (savedColorScheme) {
+        root.style.colorScheme = savedColorScheme;
+      } else {
+        root.style.removeProperty("color-scheme");
+      }
+    };
+  }, []);
+}
 
 function OfflinePage({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
   return (
@@ -128,15 +184,77 @@ function OfflineHome() {
   return <PeRescueHome mode="offline" />;
 }
 
+function OfflineCommunity() {
+  const feed = useCommunityFeed();
+  const channel = selectPrimaryQqCommunityChannel(feed);
+  const groupsPageUrl = feed.groupsPageUrl || COMMUNITY_GROUPS_URL;
+
+  return (
+    <OfflinePage
+      title="社区交流群"
+      sub="扫码加入官方社区交流群，遇到安装、启动或使用问题可直接在群里联系管理员。"
+    >
+      <section className={s.communityCard} aria-label={channel.label}>
+        {channel.image && (
+          <div className={s.communityQrFrame}>
+            <img
+              className={s.communityQrImg}
+              src={channel.image}
+              alt={`Hermes Agent 中文社区${channel.label}二维码`}
+            />
+          </div>
+        )}
+        <div className={s.communityBody}>
+          <div className={s.communityHeader}>
+            <h2>{channel.label}</h2>
+            {channel.meta && <span className={s.communityMeta}>{channel.meta}</span>}
+          </div>
+          {channel.groupNumber && (
+            <div className={s.communityNumberRow}>
+              <span className={s.communityNumberBadge}>
+                <span className={s.communityNumberLabel}>群号</span>
+                <span className={s.communityNumberValue}>{channel.groupNumber}</span>
+              </span>
+              <CopyButton
+                variant="outline"
+                tone="neutral"
+                size="sm"
+                text={channel.groupNumber}
+                copiedLabel="已复制群号"
+              >
+                复制群号
+              </CopyButton>
+            </div>
+          )}
+          <p className={s.communityGuide}>
+            遇到安装、启动或使用问题，可以直接扫码加入社区交流群，在群里发报错或截图并 @ 管理员，我们会第一时间协助排查。
+          </p>
+          <div className={s.communityActions}>
+            <Button
+              variant="outline"
+              tone="neutral"
+              size="sm"
+              onClick={() => void openExternalUrl(groupsPageUrl)}
+            >
+              <NavExternalIcon size={12} aria-hidden="true" />
+              查看全部社群入口
+            </Button>
+          </div>
+        </div>
+      </section>
+    </OfflinePage>
+  );
+}
+
 function OfflineAbout() {
   const navigate = useNavigate();
   const feedbackAvailable = canGiveFeedback();
   return (
     <OfflinePage
-      title="外观与关于"
+      title="关于与支持"
       sub={feedbackAvailable
-        ? "在 PE 模式下也可以调整外观、提交反馈、导出诊断文件或查看内核管理。"
-        : "在 PE 模式下也可以调整外观、导出诊断文件或查看内核管理。"}
+        ? "在 PE 模式下也可以提交反馈、导出诊断文件或查看内核管理。"
+        : "在 PE 模式下也可以导出诊断文件或查看内核管理。"}
     >
       <div className={s.cards}>
         <article>
@@ -153,12 +271,6 @@ function OfflineAbout() {
             )}
             <Button variant="outline" onClick={() => navigate("/debug")}>前往调试与排障</Button>
           </div>
-        </article>
-        <article>
-          <UiPaletteIcon size={20} />
-          <h2>外观与主题</h2>
-          <p>切换浅色或深色主题，调整整个界面的缩放与阅读字号。</p>
-          <Button variant="outline" onClick={() => navigate("/theme")}>调整外观设置</Button>
         </article>
         <article>
           <ImDriveIcon size={20} />
@@ -186,10 +298,16 @@ function OfflineAbout() {
 }
 
 export function OfflineShell() {
+  usePeLightThemeLock();
+  useEffect(() => {
+    if (isWebDemoBuild() || isDemoMode()) return;
+    return startRemoteConfigPoller();
+  }, []);
+
   const { pathname } = useLocation();
-  const aboutActive = pathname === "/about" || pathname === "/theme" || pathname === "/kernel" || pathname === "/mobile-access";
+  const aboutActive = pathname === "/about" || pathname === "/kernel" || pathname === "/mobile-access";
   return (
-    <div className={s.shell}>
+    <div className={s.shell} data-theme={PE_LIGHT_THEME}>
       <aside aria-label="PE 模式导航">
         <div className={s.brand} data-window-drag onMouseDown={onWindowDragMouseDown}>
           <HermesLogoMark className={s.brandMark} size={32} />
@@ -212,6 +330,10 @@ export function OfflineShell() {
             <AiBackupIcon size={16} aria-hidden="true" />
             <span>数据备份</span>
           </Link>
+          <Link data-active={pathname === "/community" ? "true" : undefined} to="/community">
+            <UiCommunityIcon size={16} aria-hidden="true" />
+            <span>社区交流群</span>
+          </Link>
         </nav>
 
         <nav className={s.navSecondary} aria-label="其他选项">
@@ -226,7 +348,7 @@ export function OfflineShell() {
           </Link>
           <Link data-active={aboutActive ? "true" : undefined} to="/about">
             <SysInfoIcon size={16} aria-hidden="true" />
-            <span>外观与关于</span>
+            <span>关于与支持</span>
           </Link>
         </nav>
       </aside>
@@ -237,9 +359,9 @@ export function OfflineShell() {
             <Route path="/" element={<OfflineHome />} />
             <Route path="/updates" element={<UpdatesRoute showHubTabs={false} />} />
             <Route path="/backup" element={<PeBackupView />} />
+            <Route path="/community" element={<OfflineCommunity />} />
             <Route path="/connection" element={<OfflinePage title="连接方式" sub="连接本机或远程服务器上的 Hermes。"><ConnectionSection showHeading={false} /></OfflinePage>} />
             <Route path="/kernel" element={<OfflinePage title="内置内核" sub="安装、启动、卸载或重装内置内核。"><ManagedRuntimePanel /></OfflinePage>} />
-            <Route path="/theme" element={<OfflinePage title="外观设置" sub="调整整个界面的缩放、对话正文的字号和主题。"><ThemeSection showHeading={false} /></OfflinePage>} />
             <Route path="/mobile-access" element={<MobileAccessRoute offlineMode showHubTabs={false} />} />
             <Route path="/about" element={<OfflineAbout />} />
             <Route path="/debug" element={<DebugRoute showHubTabs={false} />} />

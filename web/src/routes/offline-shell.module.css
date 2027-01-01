@@ -1,5 +1,6 @@
 .shell {
   --h-floating-toolbar-w: 0px;
+  color-scheme: light;
   width: 100vw;
   height: 100vh;
   display: grid;
@@ -255,6 +256,118 @@
   line-height: 1.6;
 }
 
+.communityCard {
+  max-width: 640px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 24px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-lg);
+  background: var(--h-bg-pane);
+  box-shadow: none;
+}
+
+.communityQrFrame {
+  flex: 0 0 auto;
+  padding: 8px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-color-bg-qr);
+  line-height: 0;
+}
+
+.communityQrImg {
+  display: block;
+  width: 180px;
+  height: 180px;
+  border-radius: var(--h-radius-xs);
+}
+
+.communityBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.communityHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.communityHeader h2 {
+  margin: 0;
+  font-size: var(--h-font-size-xl);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--h-text);
+}
+
+.communityMeta {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--h-radius-xs);
+  border: 1px solid var(--h-line-soft);
+  background: var(--h-bg-soft);
+  color: var(--h-text-3);
+  font-size: var(--h-font-size-xs);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.communityNumberRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.communityNumberBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--h-button-height-sm);
+  padding: 0 12px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-sm);
+  background: var(--h-bg-soft);
+  font-size: var(--h-font-size-sm);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.communityNumberLabel {
+  color: var(--h-text-3);
+}
+
+.communityNumberValue {
+  color: var(--h-text);
+  font-weight: 600;
+}
+
+.communityGuide {
+  margin: 0;
+  color: var(--h-text-2);
+  font-size: var(--h-font-size-sm);
+  line-height: 1.65;
+}
+
+.communityActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
 .updateFooter {
   flex: none;
   height: 36px;
@@ -302,5 +415,10 @@
 
   .cards {
     grid-template-columns: 1fr;
+  }
+
+  .communityCard {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
