@@ -47,6 +47,7 @@ describe("@hermes/icons", () => {
     const nonCanonicalExports = new Set([
       "HermesIcon",
       "createHermesIcon",
+      "CodingAgentBrandIcon",
       "ImPlatformIcon",
       "ModelBrandIcon",
       "ModelFamilyIcon",

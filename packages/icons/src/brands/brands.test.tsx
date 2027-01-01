@@ -4,11 +4,14 @@ import { createRef } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  CODING_AGENT_BRAND_IDS,
+  CodingAgentBrandIcon,
   IM_PLATFORM_IDS,
   ImPlatformIcon,
   MODEL_BRAND_IDS,
   ModelBrandIcon,
   ModelFamilyIcon,
+  resolveCodingAgentBrand,
   resolveImPlatform,
   resolveModelBrand,
 } from "../index";
@@ -253,5 +256,79 @@ describe("ImPlatformIcon", () => {
 
     const { container: fallback } = render(<ImPlatformIcon platform="custom-webhook" />);
     expect(fallback.querySelector("svg")?.getAttribute("data-hermes-icon")).toBe("im-chat-bubble");
+  });
+});
+
+describe("resolveCodingAgentBrand", () => {
+  it("normalizes all 15 canonical brand IDs and common agent ID aliases", () => {
+    expect(CODING_AGENT_BRAND_IDS).toHaveLength(15);
+    expect(resolveCodingAgentBrand("dsh")).toBe("deepseek");
+    expect(resolveCodingAgentBrand("codex")).toBe("openai");
+    expect(resolveCodingAgentBrand("agy")).toBe("antigravity");
+    expect(resolveCodingAgentBrand("antigravity-cli")).toBe("antigravity");
+    expect(resolveCodingAgentBrand("claude-code")).toBe("claude");
+    expect(resolveCodingAgentBrand("gemini-cli")).toBe("gemini");
+    expect(resolveCodingAgentBrand("opencode")).toBe("opencode");
+    expect(resolveCodingAgentBrand("pi")).toBe("pi");
+    expect(resolveCodingAgentBrand("zcode")).toBe("zcode");
+    expect(resolveCodingAgentBrand("glm")).toBe("zcode");
+    expect(resolveCodingAgentBrand("qwen-code")).toBe("qwen");
+    expect(resolveCodingAgentBrand("kimi-code")).toBe("kimi");
+    expect(resolveCodingAgentBrand("qodercli")).toBe("qoder");
+    expect(resolveCodingAgentBrand("codebuddy")).toBe("codebuddy");
+    expect(resolveCodingAgentBrand("traecli")).toBe("trae");
+    expect(resolveCodingAgentBrand("mcode")).toBe("minimax");
+    expect(resolveCodingAgentBrand("cursor-agent")).toBe("cursor");
+    expect(resolveCodingAgentBrand("unknown-future-cli")).toBeNull();
+  });
+});
+
+describe("CodingAgentBrandIcon", () => {
+  it("renders all 15 brands cleanly on 24x24 viewBox without filters, titles, or opaque backgrounds", () => {
+    for (const brand of CODING_AGENT_BRAND_IDS) {
+      for (const variant of ["color", "mono"] as const) {
+        const { container, unmount } = render(
+          <CodingAgentBrandIcon brand={brand} variant={variant} size={20} />,
+        );
+        const svg = container.querySelector("svg");
+        expect(svg).not.toBeNull();
+        expect(svg?.getAttribute("viewBox")).toBe("0 0 24 24");
+        expect(svg?.getAttribute("width")).toBe("20");
+        expect(svg?.getAttribute("height")).toBe("20");
+        expect(svg?.getAttribute("data-coding-agent-brand")).toBe(brand);
+        expect(svg?.getAttribute("data-brand-variant")).toBe(variant);
+        expect(svg?.getAttribute("aria-hidden")).toBe("true");
+        expect(svg?.querySelector("filter")).toBeNull();
+        expect(svg?.querySelector("title")).toBeNull();
+        expect(svg?.textContent).toBe("");
+        unmount();
+      }
+    }
+  });
+
+  it("assigns unique gradient IDs across repeated Antigravity and CodeBuddy instances", () => {
+    const { container } = render(
+      <>
+        <CodingAgentBrandIcon brand="antigravity" />
+        <CodingAgentBrandIcon brand="antigravity" />
+        <CodingAgentBrandIcon brand="codebuddy" />
+        <CodingAgentBrandIcon brand="codebuddy" />
+      </>,
+    );
+    const ids = Array.from(container.querySelectorAll("linearGradient")).map((el) => el.id);
+    expect(ids.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("falls back to AiTerminalIcon for unknown brands and forwards ref/aria-label", () => {
+    const ref = createRef<SVGSVGElement>();
+    const { container: fallback } = render(
+      <CodingAgentBrandIcon ref={ref} brand="future-custom-cli" size={20} aria-label="自定义 CLI" />,
+    );
+    const svg = fallback.querySelector("svg");
+    expect(ref.current).toBe(svg);
+    expect(svg?.getAttribute("data-hermes-icon")).toBe("ai-terminal");
+    expect(svg?.getAttribute("data-coding-agent-brand")).toBe("unknown");
+    expect(svg?.getAttribute("aria-label")).toBe("自定义 CLI");
   });
 });

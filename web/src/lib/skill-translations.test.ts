@@ -54,6 +54,32 @@ describe("curated skill translations", () => {
     expect(translateCategory("general")).toBe("通用");
   });
 
+  it("provides Chinese display names and descriptions for all 15 built-in coding agent delegation skills", () => {
+    const codingAgentSkills = [
+      "dsh",
+      "codex",
+      "antigravity-cli",
+      "claude-code",
+      "gemini-cli",
+      "opencode",
+      "pi",
+      "zcode",
+      "qwen-code",
+      "kimi-code",
+      "qoder",
+      "codebuddy",
+      "traecli",
+      "mcode",
+      "cursor-agent",
+    ];
+    for (const name of codingAgentSkills) {
+      const tr = translateSkill(name, "fallback");
+      expect(tr.displayName, `missing translation for ${name}`).not.toBe(name);
+      expect(/[\u4e00-\u9fff]/.test(tr.displayName), `${name} displayName`).toBe(true);
+      expect(/[\u4e00-\u9fff]/.test(tr.description), `${name} description`).toBe(true);
+    }
+  });
+
   it("covers swarm-it and all 106 Core v1.0-stable optional skills with Chinese copy", () => {
     const expectedSkills = [
       "swarm-it",

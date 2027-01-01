@@ -396,6 +396,11 @@ export function createDemoEcosystem(nowMs: number): DemoEcosystemSeed {
     { name: "meeting-to-kanban", description: "提取例会行动项、负责人与阻塞风险并自动同步到看板列", category: "协同管理", enabled: true, provenance: "hub", usage: 13 },
     { name: "feishu-doc-sync", description: "通过飞书 MCP 读取群纪要并回传定时简报摘要", category: "协同管理", enabled: true, provenance: "hub", usage: 10 },
     { name: "competitor-brief", description: "每日检索社区与行业动态，去重整理成 3 分钟可读简报", category: "信息检索", enabled: false, provenance: "bundled", usage: 5 },
+    { name: "dsh", description: "委托 DeepSeek Harness (dsh) CLI 完成代码开发、重构与审查", category: "autonomous-ai-agents", enabled: true, provenance: "bundled", usage: 16 },
+    { name: "codex", description: "委托 OpenAI Codex CLI 完成代码开发、重构与 PR 审查", category: "autonomous-ai-agents", enabled: true, provenance: "bundled", usage: 15 },
+    { name: "claude-code", description: "委托 Claude Code CLI 完成代码任务（功能开发、PR）", category: "autonomous-ai-agents", enabled: true, provenance: "bundled", usage: 19 },
+    { name: "pi", description: "委托 Pi Coding Agent (pi) 完成代码开发、重构与多模型编程任务", category: "autonomous-ai-agents", enabled: true, provenance: "hub", usage: 8 },
+    { name: "gemini-cli", description: "委托 Google Gemini CLI 完成代码任务（功能开发、重构、PR 审查）", category: "autonomous-ai-agents", enabled: false, provenance: "bundled", usage: 4 },
   ];
 
   const skillContents: Record<string, string> = Object.fromEntries(

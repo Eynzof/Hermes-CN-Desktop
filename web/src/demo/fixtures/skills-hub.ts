@@ -338,6 +338,55 @@ export function createDemoSkillsHubSeed(): DemoSkillsHubSeed {
     },
   ];
 
+  const codingAgentOfflineDefs: ReadonlyArray<readonly [string, string]> = [
+    ["antigravity-cli", "委托 Google Antigravity CLI (agy) 开发功能、重构代码或审查变更"],
+    ["opencode", "委托 OpenCode CLI 完成多模型代码开发与 PR 审查"],
+    ["zcode", "委托智谱 Z Code CLI 完成代码开发、重构与问题排查"],
+    ["qwen-code", "委托阿里通义千问 Qwen Code CLI 完成代码开发、重构与审查"],
+    ["kimi-code", "委托月之暗面 Kimi Code CLI 处理长上下文代码库理解与开发任务"],
+    ["qoder", "委托阿里云 Qoder CLI (qodercli) 完成功能开发与代码修改"],
+    ["codebuddy", "委托腾讯云 CodeBuddy CLI 完成代码编写、调试与审查任务"],
+    ["traecli", "委托字节跳动 TRAE CLI (traecli) 执行非交互式代码开发与审查"],
+    ["mcode", "委托 MiniMax Code CLI (mcode) 完成功能开发与代码重构"],
+    ["cursor-agent", "委托 Cursor CLI (cursor-agent) 完成代码开发、修复与重构任务"],
+  ];
+
+  for (const [name, description] of codingAgentOfflineDefs) {
+    const identifier = `official/autonomous-ai-agents/${name}`;
+    officialSkills.push({
+      item: {
+        name,
+        description,
+        source: "official",
+        identifier,
+        trust_level: "builtin",
+        repo: "Eynzof/Hermes-CN-Core",
+        tags: ["编程 Agent", "委派技能"],
+        category: "autonomous-ai-agents",
+        installed: false,
+        offline_available: true,
+      },
+      version: "1.1.2",
+      license: "MIT",
+      repo: "Eynzof/Hermes-CN-Core",
+      files: {
+        "SKILL.md": `---\nname: ${name}\ncategory: autonomous-ai-agents\nversion: 1.1.2\n---\n\n# ${name}\n\n${description}。\n`,
+      },
+      scan: {
+        name,
+        identifier,
+        source: "official",
+        trust_level: "builtin",
+        verdict: "safe",
+        summary: "静态扫描通过：官方内置离线委派技能，无敏感外连。",
+        policy: "allow",
+        policy_reason: "官方离线签名技能，未发现安全风险。",
+        findings: [],
+        severity_counts: { critical: 0, high: 0, medium: 0, low: 0 },
+      },
+    });
+  }
+
   const cnRegistrySkills: SkillHubResult[] = [
     {
       name: "cn-release-checklist",

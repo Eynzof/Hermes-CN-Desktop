@@ -25,7 +25,7 @@ pub async fn coding_agents_check(
         .get_or_try_probe("global", force, move || async move {
             tokio::task::spawn_blocking(move || {
                 // 与 environment_check 同款：缓存未命中或强制刷新时同步刷新 PATH，
-                // 让新装好的 claude/codex 无需重启应用即可被识别。
+                // 让新装好的编程 Agent CLI 无需重启应用即可被识别。
                 let _ = crate::path_resolver::refresh_blocking(
                     crate::path_resolver::SHELL_PROBE_TIMEOUT,
                     force,

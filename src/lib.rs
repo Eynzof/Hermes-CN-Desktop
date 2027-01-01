@@ -8,6 +8,7 @@ pub mod bundled_skills_ledger;
 mod capability_registry;
 pub mod clipboard_media;
 pub mod coding_agents;
+pub mod coding_agents_registry;
 pub mod commands;
 pub mod connection;
 pub mod cron_runs;

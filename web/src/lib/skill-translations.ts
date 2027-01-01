@@ -107,6 +107,42 @@ export const skillTranslations: Record<string, SkillTranslation> = {
     displayName: "OpenCode 代写",
     description: "委托 OpenCode CLI 完成代码任务（功能开发、PR 审查）。",
   },
+  pi: {
+    displayName: "Pi Coding Agent 代写",
+    description: "委托 Pi Coding Agent (pi) 完成代码开发、重构与多模型编程任务。",
+  },
+  zcode: {
+    displayName: "Z Code 代写",
+    description: "委托智谱 Z Code CLI 完成代码开发、重构与问题排查。",
+  },
+  "qwen-code": {
+    displayName: "Qwen Code 代写",
+    description: "委托阿里通义千问 Qwen Code CLI 完成代码开发、重构与审查。",
+  },
+  "kimi-code": {
+    displayName: "Kimi Code CLI 代写",
+    description: "委托月之暗面 Kimi Code CLI 处理长上下文代码库理解与开发任务。",
+  },
+  qoder: {
+    displayName: "Qoder CLI 代写",
+    description: "委托阿里云 Qoder CLI (qodercli) 完成功能开发与代码修改。",
+  },
+  codebuddy: {
+    displayName: "CodeBuddy CLI 代写",
+    description: "委托腾讯云 CodeBuddy CLI 完成代码编写、调试与审查任务。",
+  },
+  traecli: {
+    displayName: "TRAE CLI 代写",
+    description: "委托字节跳动 TRAE CLI (traecli) 执行非交互式代码开发与审查。",
+  },
+  mcode: {
+    displayName: "MiniMax Code CLI 代写",
+    description: "委托 MiniMax Code CLI (mcode) 完成功能开发与代码重构。",
+  },
+  "cursor-agent": {
+    displayName: "Cursor CLI 代写",
+    description: "委托 Cursor CLI (cursor-agent) 完成代码开发、修复与重构任务。",
+  },
   "swarm-it": {
     displayName: "蜂群并行协作",
     description: "将复杂任务拆分给多个子任务并行处理，并汇总各自结果。",

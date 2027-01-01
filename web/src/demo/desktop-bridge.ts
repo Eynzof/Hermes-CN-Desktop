@@ -13,6 +13,7 @@ import {
 } from "./desktop-bridge-v111";
 import { emitDemoNotice } from "./flag";
 import { DEMO_WORKSPACE_ROOT } from "./fixtures/media";
+import { DEMO_CODING_AGENTS } from "./fixtures/coding-agents";
 import type { DemoStore } from "./store";
 
 type DesktopBridge = NonNullable<Window["hermesDesktop"]>;
@@ -308,7 +309,7 @@ export function createDemoDesktopBridge(
     codingAgentsCheck: async (): Promise<CodingAgentsCheckResult> => ({
       generatedAtMs: Date.now(),
       platform: "macos",
-      agents: [],
+      agents: DEMO_CODING_AGENTS.map((agent) => ({ ...agent })),
     }),
     localSubscriptionsDiscover: async (): Promise<LocalSubscriptionPresenceResult> => ({
       generatedAtMs: Date.now(),
