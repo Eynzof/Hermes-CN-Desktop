@@ -8,7 +8,7 @@ import { isAgentTaskLocation, usePassiveAgents } from "./agent-route-memory";
 import { useActiveTopTab } from "./use-active-top-tab";
 import {
   WorkbenchExtensionSidebarPane,
-  isStandaloneKnowledgeRailOnly,
+  isWorkbenchRailOnlyRoute,
   resolveMatchingSidebarPane,
 } from "./workbench-extension-slots";
 import { WorkbenchRailNav } from "./workbench-rail-nav";
@@ -57,7 +57,7 @@ function AppSidebarInner() {
   }, [activeProfile, location, passiveAgents]);
 
   const activeRailView = manualRailView ?? routeRailView;
-  const railOnly = isStandaloneKnowledgeRailOnly(location.pathname, activeTab, extensions);
+  const railOnly = isWorkbenchRailOnlyRoute(location.pathname, activeTab, extensions);
 
   const renderPaneBody = () => {
     if (activeTab === "skills") return <CapabilitySidebar />;
