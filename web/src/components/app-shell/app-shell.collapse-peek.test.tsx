@@ -321,17 +321,19 @@ describe("AppShell Arc-style collapse & edge peek (1.14)", () => {
     expect(screen.getByTestId("sidebar-resize-handle")).toBeTruthy();
   });
 
-  it("P1-5: reserves macOS Tauri traffic-light clearance for edgePeekZone, collapsed mainSlot, and rail-only seam", () => {
+  it("P1-5: reserves macOS Tauri traffic-light clearance for collapsed sidebar and keeps rail-only /knowledge locked at 72px with no left seam", () => {
     const cssPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "app-shell.module.css");
     const css = fs.readFileSync(cssPath, "utf8");
     expect(css).toContain('body[data-hermes-host-os="macos"][data-hermes-window-type="tauri"]');
     expect(css).toContain("top: var(--h-shell-top-strip-h);");
     expect(css).toContain("--h-window-control-safe-left: 80px;");
     expect(css).toContain("padding-left: var(--h-window-control-safe-left);");
-    expect(css).toContain('.shell[data-sidebar-rail-only="true"][data-sidebar-visible="true"]');
-    expect(css).toContain("grid-template-columns: 80px minmax(0, 1fr);");
-    expect(css).toContain("justify-content: center;");
-    expect(css).toContain(".mainSlot::before");
+    expect(css).toMatch(
+      /\.shell\[data-sidebar-rail-only="true"\]\s+\.mainSlot\s*\{\s*border-left:\s*none;\s*\}/s,
+    );
+    expect(css).not.toContain("grid-template-columns: 80px");
+    expect(css).not.toContain(".mainSlot::before");
+    expect(css).not.toMatch(/\[data-sidebar-rail-only="true"\][^}]*justify-content:\s*center/s);
   });
 
   it("H282b: enforces strict global z-index layering ladder (26 < 27 < 28 < 30 < 40 < 44 < 45 < 50)", () => {
