@@ -38,7 +38,12 @@ import { markRecentlySentUserMessage } from "@/components/chat/send-transition";
 import { submitRecoverablePrompt } from "@/lib/prompt-delivery";
 import { resolvePersistentSessionId } from "@/lib/session-map";
 import { getGatewayClient } from "@/lib/gateway-client";
-import { buildComposerDisplayText, prepareComposerPrompt } from "@/lib/composer-prompt";
+import {
+  buildComposerDisplayAttachments,
+  buildComposerDisplayText,
+  prepareComposerPrompt,
+} from "@/lib/composer-prompt";
+import { formatAttachmentFallbackSummary } from "@/lib/user-attachments";
 import {
   isReservedSlashCommandToken,
   parseLeadingSlashCommand,
@@ -124,6 +129,9 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
     requireOriginalProfile();
     let sessionId = target.sessionId;
     const optimisticDisplayText = buildComposerDisplayText(payload);
+    const optimisticDisplayAttachments = buildComposerDisplayAttachments(payload);
+    const noticeDisplayText =
+      optimisticDisplayText || formatAttachmentFallbackSummary(optimisticDisplayAttachments);
     const optimisticDisplayImages = await Promise.all(payload.attachments
       .filter((attachment) => attachment.kind === "image")
       .map(async (attachment) => ({
@@ -157,6 +165,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
         false,
         initialSubmissionId,
         ownerProfile,
+        optimisticDisplayAttachments,
       );
       if (workspacePath) {
         rememberWorkspaceProject(workspacePath, undefined, { implicit: true });
@@ -350,6 +359,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             sameAttempt,
             attemptSubmissionId,
             ownerProfile,
+            optimisticDisplayAttachments,
           );
           optimisticSessionId = sessionId;
         }
@@ -521,6 +531,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             },
             displayText: prepared.displayText,
             displayImages: prepared.displayImages,
+            displayAttachments: prepared.displayAttachments,
             attachments: prepared.attachments,
             skipOptimisticStart: true,
           });
@@ -635,7 +646,7 @@ export function useSubmitRecoverablePrompt(gateway: ReturnType<typeof useGateway
             profile: ownerProfile, sessionId: target.sessionId,
             ...(target.kind === "existing" && target.queuedEntryId ? { queuedEntryId: target.queuedEntryId } : {}),
             ...(target.recoveryGroupId ? { recoveryGroupId: target.recoveryGroupId } : {}),
-            ...notice, messageId: userId, text: optimisticDisplayText, refreshAfterTurn,
+            ...notice, messageId: userId, text: noticeDisplayText, refreshAfterTurn,
           };
           else delete next[noticeKey];
           return next;

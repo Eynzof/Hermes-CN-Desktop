@@ -259,6 +259,37 @@
   right: 16px;
 }
 
+.inlineTextViewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 24px;
+  background: var(--h-bg-soft);
+}
+
+.inlineTextSheet {
+  max-width: 840px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 20px 24px;
+  border: 1px solid var(--h-line);
+  border-radius: var(--h-radius-md);
+  background: var(--h-bg-pane);
+  box-sizing: border-box;
+}
+
+.inlineTextPre {
+  margin: 0;
+  color: var(--h-text);
+  font-family: var(--h-font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .thumbStrip {
   flex: 0 0 auto;
   display: flex;

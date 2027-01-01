@@ -1,0 +1,184 @@
+/* Sent user message attachments — Monoid-inspired vertical stack above the blue bubble.
+   4px grid & discrete small-radius layout. */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.stackCompact {
+  align-items: flex-start;
+  margin-bottom: 8px;
+}
+
+.imageGrid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.stackCompact .imageGrid,
+.stackCompact .fileGrid {
+  justify-content: flex-start;
+}
+
+.imageCell {
+  display: inline-flex;
+  max-width: min(100%, 360px);
+}
+
+.imageCell :global([data-testid="message-image-trigger"]),
+.imageCell :global([data-testid="message-image-trigger"]) img {
+  max-width: min(100%, 360px);
+  max-height: 280px;
+}
+
+.fileGrid {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.card,
+.cardStatic {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 136px;
+  max-width: min(240px, 100%);
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 1px solid var(--h-line);
+  border-radius: 10px;
+  background: var(--h-bg-soft);
+  color: var(--h-text);
+  font-family: var(--h-font-cn);
+  text-align: left;
+  transition:
+    background-color var(--h-duration-fast) var(--h-ease-standard),
+    border-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+:global([data-theme="dark-modern"]) .card,
+:global([data-theme="dark-modern"]) .cardStatic {
+  background: var(--h-bg-elevated);
+}
+
+.card {
+  cursor: pointer;
+}
+
+.card:hover:not(:disabled) {
+  background: var(--h-bg-chip);
+  border-color: var(--h-line-strong);
+}
+
+:global([data-theme="dark-modern"]) .card:hover:not(:disabled) {
+  background: var(--h-bg-chip);
+  border-color: var(--h-line-strong);
+}
+
+.card:focus-visible {
+  box-shadow: var(--h-focus-shadow);
+  border-color: var(--h-accent-border);
+}
+
+.iconWell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--h-bg-chip);
+  color: var(--h-text-2);
+}
+
+:global([data-theme="dark-modern"]) .iconWell {
+  background: var(--h-bg-thumb);
+}
+
+.iconWell[data-tone="folder"] {
+  background: var(--h-warn-soft);
+  color: var(--h-warn);
+}
+
+.iconWell[data-tone="pdf"] {
+  background: var(--h-err-soft);
+  color: var(--h-err);
+}
+
+.iconWell[data-tone="code"],
+.iconWell[data-tone="markdown"] {
+  background: var(--h-info-soft);
+  color: var(--h-info);
+}
+
+.iconWell[data-tone="media"] {
+  background: var(--h-ok-soft);
+  color: var(--h-ok);
+}
+
+.meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 0;
+}
+
+.name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.subtitle {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--h-text-3);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.subtitle[data-feedback-tone="ok"] {
+  color: var(--h-ok);
+}
+
+.subtitle[data-feedback-tone="error"] {
+  color: var(--h-err);
+}
+
+.feedbackRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .cardStatic {
+    transition: none;
+  }
+}

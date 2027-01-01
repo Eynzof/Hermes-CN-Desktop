@@ -936,7 +936,7 @@ export function DetailRoute() {
   const resendLastPrompt = useCallback(async (): Promise<boolean> => {
     const lastUser = [...chatMessages]
       .reverse()
-      .find((message) => message.role === "user" && (message.text?.trim() || message.images?.length));
+      .find((m) => m.role === "user" && (m.text?.trim() || m.images?.length || m.attachments?.length));
     const recorded = getRecordedPromptForSession([taskId, restSessionId, runtimeSessionId], ownerProfile);
     const retryPayload = buildRetryPromptPayload(lastUser, recorded);
     if (!retryPayload) return false;

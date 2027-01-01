@@ -7,6 +7,7 @@ import type {
   MoaTurnMetadata,
 } from "@hermes/protocol";
 import type { AssistantTurnBlock, ImageEntry, ToolEntry } from "@/stores/chat";
+import type { UserMessageAttachment } from "@/lib/user-attachments";
 
 export type ChatRole = "user" | "assistant" | "system" | "tool";
 
@@ -53,6 +54,10 @@ export interface ChatMessage {
   text?: string;
   reasoning?: string;
   images?: ChatImageItem[];
+  /** H367: structured file/directory/fallback-image attachments extracted from user messages. */
+  attachments?: UserMessageAttachment[];
+  /** H367: original wire attachment lines preserved for inline edit-resend fidelity. */
+  preservedAttachmentMarkers?: string[];
   tools?: ChatToolItem[];
   blocks?: AssistantTurnBlock[];
   status?: "streaming" | "complete" | "error";

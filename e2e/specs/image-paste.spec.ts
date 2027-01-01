@@ -74,8 +74,12 @@ test("paste a PDF → it stays a file attachment, not a PNG preview", async ({ p
   // against the optimistic composer row.
   await page.reload();
   const lastUser = page.getByRole("log").locator('[data-role="user"]').last();
-  await expect(lastUser).toContainText("附件：report.pdf", { timeout: 10_000 });
+  const fileCard = lastUser.locator('[data-part="user-attachment-card"][data-kind="file"]');
+  await expect(fileCard).toContainText("report.pdf", { timeout: 10_000 });
+  await expect(lastUser).toContainText("总结这个 PDF");
   await expect(lastUser.getByRole("img", { name: /report\.pdf/i })).toHaveCount(0);
+  await expect(lastUser).not.toContainText("[User attached");
+  await expect(lastUser).not.toContainText("@file:");
   await expect(lastUser).not.toContainText("clipboard-");
 });
 

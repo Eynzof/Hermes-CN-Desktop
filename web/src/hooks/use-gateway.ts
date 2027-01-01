@@ -391,10 +391,10 @@ export function useGateway() {
   );
 
   const beginPrompt = useCallback(
-    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean, clientMessageId?: string, ownerProfile?: string) => {
+    (sessionId: string, text: string, now?: number, images?: ImageEntry[], retry?: boolean, clientMessageId?: string, ownerProfile?: string, attachments?: import("@/lib/user-attachments").UserMessageAttachment[]) => {
       ensureSubscribed();
       ensureChatSession(sessionId);
-      startPrompt({ sessionId, text, now, images, retry, clientMessageId, ownerProfile });
+      startPrompt({ sessionId, text, now, images, retry, clientMessageId, ownerProfile, attachments });
     },
     [ensureChatSession, ensureSubscribed, startPrompt],
   );
@@ -431,6 +431,7 @@ export function useGateway() {
         images?: string[];
         attachments?: Array<{ path: string; mime: string }>;
         displayImages?: ImageEntry[];
+        displayAttachments?: import("@/lib/user-attachments").UserMessageAttachment[];
         skipOptimisticStart?: boolean;
         afterStop?: boolean;
         dispatch?: GatewayDispatchObserver;
@@ -451,6 +452,7 @@ export function useGateway() {
           text: options?.displayText ?? text,
           clientMessageId: options?.submissionId,
           images: options?.displayImages,
+          attachments: options?.displayAttachments,
         });
       }
 

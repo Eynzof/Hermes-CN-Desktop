@@ -697,9 +697,9 @@ export function RichCopyButton({ message, collapsible = false }: { message: Chat
 }
 
 export function InlineUserEditBox({
-  initialText, disabled, onSave, onCancel,
+  initialText, disabled, allowEmpty = false, onSave, onCancel,
 }: {
-  initialText: string; disabled: boolean; onSave: (nextText: string, keepOriginal: boolean) => Promise<void>; onCancel: () => void;
+  initialText: string; disabled: boolean; allowEmpty?: boolean; onSave: (nextText: string, keepOriginal: boolean) => Promise<void>; onCancel: () => void;
 }) {
   const [draft, setDraft] = useState(initialText);
   const [keepOriginal, setKeepOriginal] = useState(false);
@@ -711,7 +711,7 @@ export function InlineUserEditBox({
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
-  const canSubmit = draft.trim().length > 0 && !disabled;
+  const canSubmit = (allowEmpty || draft.trim().length > 0) && !disabled;
   const escDiscard = useEscDiscard({ isDirty: draft !== initialText, onDiscard: onCancel });
   useEffect(() => { escDiscard.reset(); }, [disabled, escDiscard.reset]);
   const submitDraft = () => {

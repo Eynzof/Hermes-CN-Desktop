@@ -198,5 +198,27 @@ describe("workbench-session-summary", () => {
       message_count: 2,
     });
     expect(resolveWorkbenchRowSummary(imageWithCaptionSess, completed)).toBe("帮我检查按钮边距");
+
+    // H367: sidebar row 2 never leaks [User attached file/directory: ...] or @file: markers
+    const fileWithCaptionSess = makeSession({
+      title: "日志排查",
+      preview: "[User attached directory: /Users/enzo/work/logs] 帮我找出 502 来源",
+      message_count: 4,
+    });
+    expect(resolveWorkbenchRowSummary(fileWithCaptionSess, completed)).toBe("帮我找出 502 来源");
+
+    const fileOnlySess = makeSession({
+      title: "PDF 审阅",
+      preview: "[User attached file: /Users/enzo/docs/report.pdf]",
+      message_count: 2,
+    });
+    expect(resolveWorkbenchRowSummary(fileOnlySess, completed)).toBe("文件：report.pdf");
+
+    const atFileTruncatedSess = makeSession({
+      title: "接口文档",
+      preview: "@file:.hermes/desktop-attachments/openapi.yaml 检查鉴权字段",
+      message_count: 2,
+    });
+    expect(resolveWorkbenchRowSummary(atFileTruncatedSess, completed)).toBe("检查鉴权字段");
   });
 });

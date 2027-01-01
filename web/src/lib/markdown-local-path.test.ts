@@ -4,6 +4,8 @@ import {
   findBareLocalPathsInText,
   isExecutableLocalPath,
   isHomeRelativePath,
+  isSafeLocalOpenDefaultPath,
+  isSafeLocalRevealPath,
 } from "./markdown-local-path";
 
 describe("markdown-local-path helpers (#602)", () => {
@@ -116,5 +118,25 @@ describe("markdown-local-path helpers (#602)", () => {
       "/Users/enzo/Desktop/report.pdf",
       "C:\\Users\\enzo\\out.xlsx",
     ]);
+  });
+
+  it("P1-5: fails closed on URI schemes in isSafeLocalRevealPath and isSafeLocalOpenDefaultPath", () => {
+    for (const scheme of [
+      "javascript:alert(1)",
+      "  javascript:alert(1)",
+      "file:///etc/passwd",
+      "https://evil.example/file.pdf",
+      "http://127.0.0.1/a.txt",
+      "data:text/html,<script>alert(1)</script>",
+      "   ",
+    ]) {
+      expect(isSafeLocalRevealPath(scheme), scheme).toBe(false);
+      expect(isSafeLocalOpenDefaultPath(scheme), scheme).toBe(false);
+    }
+    expect(isSafeLocalRevealPath("/Users/enzo/work/logs")).toBe(true);
+    expect(isSafeLocalRevealPath("/ws/space.txt ")).toBe(true);
+    expect(isSafeLocalOpenDefaultPath("/ws/space.txt ")).toBe(false);
+    expect(isSafeLocalRevealPath("C:\\Users\\enzo\\logs")).toBe(true);
+    expect(isSafeLocalOpenDefaultPath("/Users/enzo/docs/report.pdf")).toBe(true);
   });
 });

@@ -30,7 +30,6 @@ import { MobileOriginBadge } from "@/components/session-origin-badge";
 import { isMobileClientKind } from "@/lib/source-meta";
 import type { SpeechPlaybackControls } from "@/hooks/use-speech-playback";
 import { isSkillInvocationText } from "@/lib/skill-invocation";
-import { formatUserClampToggleLabel, shouldClampUserText } from "@/lib/user-bubble-clamp";
 import type { ChatMessage } from "../chat-types";
 import { AssistantProfileCard } from "../assistant-profile-card";
 import profileCard from "../assistant-profile-card.module.css";
@@ -62,6 +61,7 @@ import {
 import { MessageStatsFooter, sessionUsageFallbackStats } from "./message-stats";
 import { RetryModelSwitchButton, type RetryModelSwitchAction } from "./retry-model-switch-button";
 import { CompressedSummaryNotice, ErrorNotice } from "./message-system-notices";
+import { UserMessageAttachments, UserProseBody } from "./user-message-attachments";
 
 export interface TimelineMessageActionsProps {
   capabilities: MessageActionCapabilities;
@@ -149,7 +149,6 @@ export const MessageBubble = memo(function MessageBubble({
   const assistantAvatarDataUrl = identity?.avatarUrl ?? globalAvatarDataUrl;
   const avatarBtnRef = useRef<HTMLButtonElement | null>(null);
   const bubbleElRef = useRef<HTMLDivElement | null>(null);
-  const [userExpanded, setUserExpanded] = useState(false);
   const isUser = message.role === "user";
   const isToolOnly = message.role === "tool";
   const isSystem = message.role === "system";
@@ -220,8 +219,6 @@ export const MessageBubble = memo(function MessageBubble({
     bubbleElRef.current = node;
     if (isUser) sendEnter.bubbleRef.current = node;
   }, [isUser, sendEnter.bubbleRef]);
-  const shouldClampUser = isUser && !editing && shouldClampUserText(message.text);
-  const userCollapsed = shouldClampUser && !userExpanded;
   const assistantSendEnter = useCompanionAssistantSendEnter(
     message.id,
     !isUser && !isSystem && !isToolOnly && !teammate && !hasSkillInvocation,
@@ -428,12 +425,14 @@ export const MessageBubble = memo(function MessageBubble({
     );
   }
 
+  const hasUserMedia = isUser && Boolean(message.images?.length || message.attachments?.length);
+  const hasUserProse = isUser && Boolean(message.text?.trim());
   const bubbleSendEnterClass = sendEnter.origin && sendEnter.useFallbackCss
     ? sendTransitionStyles.userBubbleFallbackEnter
     : "";
   const bubbleClassName = [
     s.bubble,
-    isUser && !editing ? b.userBubble : "",
+    isUser && !editing ? (hasUserMedia ? b.userBubbleStack : b.userBubble) : "",
     bubbleSendEnterClass,
   ].filter(Boolean).join(" ");
   const assistantStaggerClass = assistantSendEnter.staggerOrigin === "home"
@@ -513,15 +512,27 @@ export const MessageBubble = memo(function MessageBubble({
           onAnimationEnd={sendEnter.origin ? sendEnter.onAnimationEnd : undefined}
         >
           {editing && isUser && actionPlan && actions?.onEditResend ? (
-            <InlineUserEditBox
-              initialText={message.text ?? ""}
-              disabled={actions.busyMessageId === message.id}
-              onCancel={() => onCancelEdit?.(message.id)}
-              onSave={async (nextText, keepOriginal) => {
-                const ok = await actions.onEditResend!(message, nextText, actionPlan, { keepOriginal });
-                if (ok) onCancelEdit?.(message.id);
-              }}
-            />
+            <>
+              {hasUserMedia ? (
+                <UserMessageAttachments
+                  images={message.images}
+                  attachments={message.attachments}
+                  sessionId={sessionId}
+                  profile={profile}
+                  compact
+                />
+              ) : null}
+              <InlineUserEditBox
+                initialText={message.text ?? ""}
+                allowEmpty={Boolean(message.preservedAttachmentMarkers?.length)}
+                disabled={actions.busyMessageId === message.id}
+                onCancel={() => onCancelEdit?.(message.id)}
+                onSave={async (nextText, keepOriginal) => {
+                  const ok = await actions.onEditResend!(message, nextText, actionPlan, { keepOriginal });
+                  if (ok) onCancelEdit?.(message.id);
+                }}
+              />
+            </>
           ) : hasBlocks ? (
             <>
               <MessageBlocks
@@ -544,40 +555,35 @@ export const MessageBubble = memo(function MessageBubble({
                 />
               ) : null}
             </>
+          ) : isUser && hasUserMedia ? (
+            <>
+              <UserMessageAttachments
+                images={message.images}
+                attachments={message.attachments}
+                sessionId={sessionId}
+                profile={profile}
+              />
+              {hasUserProse ? (
+                <div className={b.userTextBubble} data-part="user-text-bubble">
+                  <UserProseBody
+                    text={message.text!}
+                    streaming={streaming}
+                    editing={editing}
+                    bubbleElRef={bubbleElRef}
+                  />
+                </div>
+              ) : null}
+            </>
           ) : (
             <>
               {message.text ? (
-                shouldClampUser ? (
-                  <>
-                    <div
-                      className={userCollapsed ? b.userBubbleClamped : undefined}
-                      data-clamped={userCollapsed ? "true" : undefined}
-                    >
-                      <MessageText text={message.text} streaming={streaming} />
-                    </div>
-                    <button
-                      type="button"
-                      className={b.userClampToggle}
-                      data-testid="user-bubble-clamp-toggle"
-                      aria-expanded={userExpanded}
-                      onMouseDown={(event) => event.stopPropagation()}
-                      onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setUserExpanded((open) => {
-                          if (open) {
-                            try { bubbleElRef.current?.scrollIntoView?.({ block: "nearest" }); } catch {}
-                          }
-                          return !open;
-                        });
-                      }}
-                    >
-                      {formatUserClampToggleLabel(message.text, userExpanded)}
-                    </button>
-                  </>
-                ) : isUser ? (
-                  <MessageText text={message.text} streaming={streaming} />
+                isUser ? (
+                  <UserProseBody
+                    text={message.text}
+                    streaming={streaming}
+                    editing={editing}
+                    bubbleElRef={bubbleElRef}
+                  />
                 ) : (
                   <div data-rich-copy-surface="reply">
                     <MessageText text={message.text} streaming={streaming} />

@@ -2,45 +2,22 @@ import { useCallback, useRef, useState } from "react";
 import { atom, useAtom, useSetAtom } from "jotai";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import type {
-  MessagesResponse,
-  RollbackRestoreResult,
-  SessionSummary,
-  SessionsResponse,
-} from "@hermes/protocol";
+import type { MessagesResponse, RollbackRestoreResult, SessionSummary, SessionsResponse } from "@hermes/protocol";
 import type { ChatMessage } from "@/components/chat/chat-types";
 import type { ComposerModelSelection } from "@/components/chat/composer-types";
-import type {
-  RewindConfirmDecision,
-  RewindConfirmRequest,
-} from "@/components/chat/rewind-confirm-dialog";
+import type { RewindConfirmDecision, RewindConfirmRequest } from "@/components/chat/rewind-confirm-dialog";
 import { appendNoticeAtom } from "@/stores/chat";
-import {
-  deletePendingRouteSubmission,
-  recordSessionRouteAtom,
-  registerPendingRouteSubmission,
-  setRouteMismatchAtom,
-} from "@/stores/session-route";
+import { deletePendingRouteSubmission, recordSessionRouteAtom, registerPendingRouteSubmission, setRouteMismatchAtom } from "@/stores/session-route";
 import { activeSessionIdAtom } from "@/stores/ui";
-import {
-  makeActionSubmissionId,
-  recordActionRouteMismatch,
-  resolveActionRouteForWrite,
-  restoreBoundCheckpointBeforeHistory,
-  type ConfirmedWriteRoute,
-} from "./message-action-route-guard";
+import { makeActionSubmissionId, recordActionRouteMismatch, resolveActionRouteForWrite, restoreBoundCheckpointBeforeHistory, type ConfirmedWriteRoute } from "./message-action-route-guard";
 import { useOptionalConfirm } from "@/lib/use-confirm";
 import { fetchSessionMessages } from "@/hooks/use-sessions";
 import type { useGateway } from "@/hooks/use-gateway";
-import {
-  buildForkFallbackSpine,
-  computeSameRoleOrdinal,
-  resolveForkThroughRowId,
-  withOptimisticBranch,
-} from "@/lib/session-branch";
+import { buildForkFallbackSpine, computeSameRoleOrdinal, resolveForkThroughRowId, withOptimisticBranch } from "@/lib/session-branch";
 import { rememberSessionWorkspace } from "@/lib/workspaces";
 import { launchProfile, sessionRoute } from "@/lib/session-profile";
 import { formatChangedFilesSummary, formatRollbackRestoreSummary } from "@/lib/rollback-slash";
+import { composeEditedMessageWithMarkers, extractUserMessageAttachments } from "@/lib/user-attachments";
 import {
   buildEditConfirmSpec,
   buildRegenerateConfirmSpec,
@@ -178,7 +155,8 @@ export function useMessageActions({
       options?: { keepOriginal?: boolean },
     ): Promise<boolean> => {
       const cleanText = nextText.trim();
-      if (!cleanText || message.rowId === undefined || busyMessageId) return false;
+      const wireText = composeEditedMessageWithMarkers(cleanText, message.preservedAttachmentMarkers);
+      if (!wireText || message.rowId === undefined || busyMessageId) return false;
       const keepOriginal = Boolean(options?.keepOriginal);
 
       const fallbackSpec = buildEditConfirmSpec(plan, keepOriginal);
@@ -226,7 +204,7 @@ export function useMessageActions({
         }
         const editParams = {
           rowId: message.rowId,
-          text: cleanText,
+          text: wireText,
           keepOriginal,
           originalText: message.text,
           userOrdinal: plan.userOrdinal,
@@ -240,7 +218,7 @@ export function useMessageActions({
           expectedProvider: frozen.provider,
           expectedToken: frozen.expectedRoute,
           rewindCompleted: true,
-          submittedText: cleanText,
+          submittedText: wireText,
           editParams,
           createdAt: Date.now(),
         });
@@ -288,10 +266,10 @@ export function useMessageActions({
           expectedToken: frozen.expectedRoute,
           actionKind: "edit",
           submissionId,
-          submittedText: cleanText,
+          submittedText: wireText,
           editParams: {
             rowId: message.rowId,
-            text: cleanText,
+            text: wireText,
             keepOriginal,
             originalText: message.text,
             userOrdinal: plan.userOrdinal,
@@ -366,9 +344,13 @@ export function useMessageActions({
       };
       const profile = ownerProfile ?? launchProfile();
       const submissionId = makeActionSubmissionId("regen");
+      const srcUser = plan.regenerateSourceUser;
+      const regenWireText = srcUser
+        ? composeEditedMessageWithMarkers(srcUser.text ?? "", srcUser.preservedAttachmentMarkers)
+        : "";
       const regenerateParams = {
-        targetRowId: plan.regenerateSourceUser?.rowId,
-        targetText: plan.regenerateSourceUser?.text,
+        targetRowId: srcUser?.rowId,
+        targetText: regenWireText || srcUser?.text,
         userOrdinal: plan.userOrdinal,
         isLastTurn: plan.regenerateIsLastTurn,
       };
@@ -395,26 +377,26 @@ export function useMessageActions({
           expectedProvider: frozen.provider,
           expectedToken: frozen.expectedRoute,
           rewindCompleted: true,
-          submittedText: plan.regenerateSourceUser?.text?.trim(),
+          submittedText: regenWireText || srcUser?.text?.trim(),
           regenerateParams,
           createdAt: Date.now(),
         });
 
         if (plan.regenerateIsLastTurn) {
           await gateway.regenerateSessionMessage(sessionId, {
-            targetRowId: plan.regenerateSourceUser?.rowId,
-            targetText: plan.regenerateSourceUser?.text,
+            targetRowId: srcUser?.rowId,
+            targetText: regenWireText || srcUser?.text,
             userOrdinal: plan.userOrdinal,
             expectedRoute: frozen.expectedRoute,
             submissionId,
             persistentSessionId: restSessionId,
             profile: ownerProfile,
           });
-        } else if (plan.regenerateSourceUser?.rowId !== undefined && plan.regenerateSourceUser.text?.trim()) {
+        } else if (srcUser?.rowId !== undefined && regenWireText) {
           await gateway.editSessionMessage(sessionId, {
-            rowId: plan.regenerateSourceUser.rowId,
-            text: plan.regenerateSourceUser.text.trim(),
-            originalText: plan.regenerateSourceUser.text,
+            rowId: srcUser.rowId,
+            text: regenWireText,
+            originalText: srcUser.text,
             userOrdinal: plan.userOrdinal,
             expectedRoute: frozen.expectedRoute,
             submissionId,
@@ -455,7 +437,7 @@ export function useMessageActions({
           expectedToken: frozen.expectedRoute,
           actionKind: "regenerate",
           submissionId,
-          submittedText: plan.regenerateSourceUser?.text?.trim(),
+          submittedText: regenWireText || srcUser?.text?.trim(),
           regenerateParams,
           recordSessionRoute,
           setRouteMismatch,
@@ -690,9 +672,11 @@ export function useMessageActions({
 
         const shouldPrefill = plan.rewindRole === "user" || !plan.rewindKeepsCurrentTurn;
         if (shouldPrefill) {
+          const cleanedServer = result.text ? extractUserMessageAttachments(result.text).text : "";
           const refillText =
-            (plan.rewindRole === "user" ? message.text?.trim() : undefined) ||
-            result.text?.trim();
+            plan.rewindRole === "user"
+              ? (message.text?.trim() || (message.attachments?.length ? "" : cleanedServer))
+              : cleanedServer;
           if (refillText) onPrefillComposer?.(refillText);
         }
 

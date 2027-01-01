@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAtomValue, useSetAtom } from "jotai";
-import { CtrlCloseIcon } from "@hermes/icons";
+import { ChatCopyIcon, CtrlCheckIcon, CtrlCloseIcon } from "@hermes/icons";
 import { Button } from "@hermes/shared-ui";
 import { hasBlockingOverlay, registerEscapeHandler } from "@/lib/shortcut-registry";
 import { clampGalleryIndex } from "./model";
@@ -27,6 +27,8 @@ export function UnifiedPreviewModal() {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const wasOpenRef = useRef(false);
   const returnFocusElRef = useRef<HTMLElement | null>(null);
+  const [inlineCopyState, setInlineCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const copyTimerRef = useRef<number | null>(null);
 
   const isOpen = Boolean(slot && slot.items.length > 0);
   if (isOpen && slot?.returnFocusEl) {
@@ -36,6 +38,35 @@ export function UnifiedPreviewModal() {
   const handleClose = useCallback(() => {
     closeModal();
   }, [closeModal]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
+
+  const currentItem = isOpen && slot
+    ? slot.items[clampGalleryIndex(slot.activeIndex, slot.items.length)] ?? null
+    : null;
+  const currentItemId = currentItem?.id ?? "";
+
+  useEffect(() => {
+    setInlineCopyState("idle");
+  }, [currentItemId]);
+
+  const handleCopyInlineText = useCallback(async (text: string) => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    try {
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(text);
+      setInlineCopyState("copied");
+    } catch {
+      setInlineCopyState("error");
+    }
+    if (typeof window !== "undefined") {
+      copyTimerRef.current = window.setTimeout(() => setInlineCopyState("idle"), 1800);
+    }
+  }, []);
 
   // Unified shortcut-registry Escape stack (capture: true, priority 70, IME-safe).
   // Capture ensures first Escape closes UnifiedPreviewModal before reaching any
@@ -157,6 +188,67 @@ export function UnifiedPreviewModal() {
           onIndexChange={setModalIndex}
           onClose={handleClose}
         />
+      ) : current.source.kind === "inline-text" ? (
+        <>
+          <header className={s.modalHeader} data-testid="unified-preview-header">
+            <div className={s.headerMeta}>
+              <h2 className={s.headerTitle} id="unified-preview-modal-title">
+                {current.title}
+              </h2>
+              {current.subtitle ? (
+                <span className={s.headerCounter}>{current.subtitle}</span>
+              ) : null}
+            </div>
+            <div className={s.headerActions}>
+              <Button
+                size="sm"
+                variant="outline"
+                className={`${s.toolbarControl} ${s.copyControl}`}
+                data-copy-state={inlineCopyState}
+                data-testid="unified-preview-copy-text-btn"
+                onClick={() => void handleCopyInlineText(current.source.kind === "inline-text" ? current.source.text : "")}
+                leadingIcon={
+                  inlineCopyState === "copied" ? (
+                    <CtrlCheckIcon size={12} aria-hidden="true" />
+                  ) : (
+                    <ChatCopyIcon size={12} aria-hidden="true" />
+                  )
+                }
+              >
+                {inlineCopyState === "copied"
+                  ? "已复制"
+                  : inlineCopyState === "error"
+                    ? "复制失败"
+                    : "复制内容"}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className={s.toolbarControl}
+                data-testid="unified-preview-close-btn"
+                aria-label="关闭全屏预览"
+                onClick={handleClose}
+                leadingIcon={<CtrlCloseIcon size={12} aria-hidden="true" />}
+              >
+                关闭
+              </Button>
+            </div>
+          </header>
+          <div className={s.stageBody}>
+            <div
+              className={s.inlineTextViewport}
+              onClick={(event) => {
+                if (event.target === event.currentTarget) handleClose();
+              }}
+            >
+              <div className={s.inlineTextSheet}>
+                <pre className={s.inlineTextPre} data-testid="unified-preview-inline-text">
+                  {current.source.text}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </>
       ) : (
         <>
           <header className={s.modalHeader} data-testid="unified-preview-header">

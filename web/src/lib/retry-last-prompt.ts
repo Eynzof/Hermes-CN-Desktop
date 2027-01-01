@@ -202,10 +202,13 @@ export function buildRetryPromptPayload(
   recorded: RecordedPromptSubmission | undefined,
 ): ComposerSubmitPayload | null {
   const lastUserText = lastUser?.text?.trim() ?? "";
+  const strippedLastUserText = lastUserText.replace(/(?:^|\n)附件：[^\n]*$/, "").trim();
   if (
     recorded &&
     (!lastUser ||
       lastUserText === recorded.displayText.trim() ||
+      lastUserText === recorded.text.trim() ||
+      strippedLastUserText === recorded.text.trim() ||
       (!lastUserText && recorded.attachments.length > 0))
   ) {
     return {
@@ -220,7 +223,20 @@ export function buildRetryPromptPayload(
   }
 
   if (!lastUser) return null;
-  const attachments = attachmentsFromChatImages(lastUser.images);
+  const imageAttachments = attachmentsFromChatImages(lastUser.images);
+  const fileAttachments: ComposerAttachment[] = (lastUser.attachments ?? [])
+    .filter((item) => item.kind !== "image" && Boolean(item.path))
+    .map((item, index) => ({
+      id: `retry-att-${index}-${item.name}`,
+      source: "path" as const,
+      path: item.path!,
+      name: item.name,
+      kind: item.kind === "directory" ? "directory" : "file",
+      ...(item.size !== undefined ? { size: item.size } : {}),
+      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+      status: "ready" as const,
+    }));
+  const attachments = [...imageAttachments, ...fileAttachments];
   const text = stripAttachmentDisplaySuffix(
     lastUserText,
     attachments.map((item) => item.name),

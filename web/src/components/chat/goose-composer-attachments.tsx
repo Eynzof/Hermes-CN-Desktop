@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { useSetAtom } from "jotai";
+import { useSetAtom, useStore } from "jotai";
 import type { PendingRouteView } from "@hermes/protocol";
-import { DocFolderIcon } from "@hermes/icons";
 import { Button, LoadingIndicator } from "@hermes/shared-ui";
 import { MicrophonePermissionRecovery } from "@/components/microphone-permission-recovery";
 import {
   closePreviewModalAtom,
   isSafeRasterImageDataUrl,
   openPreviewModalAtom,
+  previewModalSlotAtom,
   syncPreviewModalItemsAtom,
   type PreviewItem,
 } from "@/features/preview";
@@ -17,8 +17,13 @@ import { isSafeLocalRevealPath } from "@/lib/markdown-local-path";
 import { SAVED_MICROPHONE_BLOCK } from "@/lib/microphone-permission";
 import { reasoningEffortShortLabel, type ReasoningEffort } from "@/lib/reasoning-effort";
 import { readAttachmentDataUrl } from "@/lib/transport";
-import { truncateMiddle } from "@/lib/truncate-middle";
 import { isVoiceSetupErrorMessage } from "@/lib/voice";
+import {
+  ComposerFileAttachmentCard,
+  ComposerImageTile,
+  ComposerPastedTextCard,
+} from "./composer-attachment-card";
+import c from "./composer-attachment-card.module.css";
 import type { ComposerAttachment, ComposerModelSelection } from "./composer-types";
 import type { RetryModelSwitchAction } from "./timeline/retry-model-switch-button";
 import { formatVoiceElapsed, type ComposerVoiceStatus } from "./use-composer-voice";
@@ -294,8 +299,10 @@ export function AttachmentTray({
   ownerProfile?: string;
 }) {
   const trayOriginKey = `composer-tray:${useId()}`;
+  const inlineOriginKey = `${trayOriginKey}:inline`;
   const activeProfile = useActiveProfileName();
   const resolvedOwnerProfile = ownerProfile?.trim() || activeProfile?.trim() || "default";
+  const store = useStore();
   const openModal = useSetAtom(openPreviewModalAtom);
   const syncModalItems = useSetAtom(syncPreviewModalItemsAtom);
   const closeModal = useSetAtom(closePreviewModalAtom);
@@ -421,9 +428,26 @@ export function AttachmentTray({
     });
   }, [previewableImages, syncModalItems, trayOriginKey]);
 
+  const inlinePreviewIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const att of attachments) ids.add(`composer-file:${att.id}`);
+    for (const card of pastedTexts ?? []) ids.add(`composer-paste:${card.id}`);
+    return ids;
+  }, [attachments, pastedTexts]);
+
+  useEffect(() => {
+    const slot = store.get(previewModalSlotAtom);
+    if (!slot || slot.originKey !== inlineOriginKey) return;
+    const activeItem = slot.items[slot.activeIndex];
+    if (!activeItem || !inlinePreviewIds.has(activeItem.id)) {
+      closeModal(inlineOriginKey);
+    }
+  }, [closeModal, inlineOriginKey, inlinePreviewIds, store]);
+
   useEffect(() => () => {
     closeModal(trayOriginKey);
-  }, [closeModal, trayOriginKey]);
+    closeModal(inlineOriginKey);
+  }, [closeModal, inlineOriginKey, trayOriginKey]);
 
   const handleOpenAttachmentPreview = useCallback(
     (attachmentId: string, triggerEl: HTMLElement) => {
@@ -439,144 +463,78 @@ export function AttachmentTray({
     [openModal, previewableImages, trayOriginKey],
   );
 
+  const handleOpenInlinePreview = useCallback(
+    (item: PreviewItem, triggerEl: HTMLElement) => {
+      openModal({
+        items: [item],
+        activeIndex: 0,
+        originKey: inlineOriginKey,
+        returnFocusEl: triggerEl,
+      });
+    },
+    [inlineOriginKey, openModal],
+  );
+
   const hasPasted = Boolean(pastedTexts?.length);
   if (!attachments.length && !hasPasted) return null;
 
   return (
-    <div className={s.attachmentTray}>
+    <div className={`${s.attachmentTray} ${c.tray}`} data-part="composer-attachment-tray">
       {attachments.map((attachment) => {
+        const busy = isAttachmentBusy(attachment);
         const indeterminate = isIndeterminateUpload(attachment);
-        const displayName = truncateMiddle(attachment.name, 28);
-        const previewEntry = previewableImages.find((entry) => entry.attachment.id === attachment.id);
+        const detailText = attachmentDetail(attachment);
+
+        if (attachment.kind === "image") {
+          const previewEntry = previewableImages.find((entry) => entry.attachment.id === attachment.id);
+          const thumbUrl = previewEntry?.thumbUrl;
+          const thumbFailed = Boolean(thumbUrl && failedThumbKeys[`${attachment.id}:${thumbUrl}`]);
+          return (
+            <ComposerImageTile
+              key={attachment.id}
+              attachment={attachment}
+              thumbUrl={thumbUrl}
+              thumbFailed={thumbFailed}
+              canOpenPreview={Boolean(previewEntry)}
+              busy={busy}
+              indeterminate={indeterminate}
+              detailText={detailText}
+              onThumbError={() => {
+                if (!thumbUrl) return;
+                const failedKey = `${attachment.id}:${thumbUrl}`;
+                setFailedThumbKeys((prev) => (prev[failedKey] ? prev : { ...prev, [failedKey]: true }));
+              }}
+              onOpenPreview={(triggerEl) => handleOpenAttachmentPreview(attachment.id, triggerEl)}
+              onRetry={onRetry ? () => onRetry(attachment.id) : undefined}
+              onRemove={() => onRemove(attachment.id)}
+            />
+          );
+        }
+
         return (
-          <span
+          <ComposerFileAttachmentCard
             key={attachment.id}
-            className={s.attachmentChip}
-            data-kind={attachment.kind}
-            data-status={attachment.status}
-            title={attachment.error || attachment.path || attachment.name}
-          >
-            {previewEntry ? (
-              <button
-                type="button"
-                className={a.previewButton}
-                onClick={(event) => handleOpenAttachmentPreview(attachment.id, event.currentTarget)}
-                aria-label={`预览图片 ${attachment.name}`}
-                title={`点击放大预览 ${attachment.name}`}
-              >
-                {previewEntry.thumbUrl && !failedThumbKeys[`${attachment.id}:${previewEntry.thumbUrl}`] ? (
-                  <span className={s.attachmentPreview}>
-                    <img
-                      src={previewEntry.thumbUrl}
-                      alt={attachment.name}
-                      onError={() => {
-                        const failedKey = `${attachment.id}:${previewEntry.thumbUrl}`;
-                        setFailedThumbKeys((prev) => (prev[failedKey] ? prev : { ...prev, [failedKey]: true }));
-                      }}
-                    />
-                  </span>
-                ) : (
-                  <span className={s.attachmentIcon} aria-hidden="true">▧</span>
-                )}
-              </button>
-            ) : (
-              <span
-                className={attachment.kind === "directory" ? `${s.attachmentIcon} ${a.directoryIcon}` : s.attachmentIcon}
-                aria-hidden="true"
-              >
-                {attachment.kind === "directory" ? (
-                  <DocFolderIcon size={16} aria-hidden="true" />
-                ) : attachment.kind === "image" ? "▧" : "▤"}
-              </span>
-            )}
-            <span className={s.attachmentMeta}>
-              <span className={s.attachmentName}>{displayName}</span>
-              <span className={s.attachmentDetail}>
-                {indeterminate || attachment.status === "processing" ? (
-                  <span className={a.uploadStatusRow}>
-                    <LoadingIndicator size="xs" />
-                    <span>{attachmentDetail(attachment)}</span>
-                  </span>
-                ) : (
-                  attachmentDetail(attachment)
-                )}
-              </span>
-              {attachment.status === "uploading" ? (
-                indeterminate ? (
-                  <span className={a.indeterminateBar} aria-hidden="true" data-indeterminate="true">
-                    <span />
-                  </span>
-                ) : (
-                  <span className={s.attachmentProgress} aria-hidden="true">
-                    <span
-                      style={{
-                        transform: `scaleX(${Math.max(0, Math.min(100, attachment.progress ?? 0)) / 100})`,
-                      }}
-                    />
-                  </span>
-                )
-              ) : null}
-            </span>
-            <span className={a.pastedActions}>
-              {attachment.status === "error" && onRetry ? (
-                <button
-                  type="button"
-                  className={a.retryButton}
-                  onClick={() => onRetry(attachment.id)}
-                  aria-label={`重试 ${attachment.name}`}
-                >
-                  ↻ 重试
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={() => onRemove(attachment.id)}
-                disabled={isAttachmentBusy(attachment)}
-                aria-label={`移除 ${attachment.name}`}
-              >
-                ×
-              </button>
-            </span>
-          </span>
+            attachment={attachment}
+            busy={busy}
+            indeterminate={indeterminate}
+            detailText={detailText}
+            ownerProfile={resolvedOwnerProfile}
+            onOpenInlinePreview={handleOpenInlinePreview}
+            onRetry={onRetry ? () => onRetry(attachment.id) : undefined}
+            onRemove={() => onRemove(attachment.id)}
+          />
         );
       })}
 
       {pastedTexts?.map((card) => (
-        <span
+        <ComposerPastedTextCard
           key={card.id}
-          className={a.pastedCard}
-          data-kind="pasted-text"
-          data-testid="pasted-text-card"
-          title={card.preview}
-        >
-          <span className={a.pastedIcon} aria-hidden="true">▤</span>
-          <span className={a.pastedMeta}>
-            <span className={a.pastedPreview}>{card.preview}</span>
-            <span className={a.pastedStats}>{`${card.lineCount} 行 · ${card.charCount} 字`}</span>
-          </span>
-          <span className={a.pastedActions}>
-            {onExpandPastedText ? (
-              <button
-                type="button"
-                className={a.expandButton}
-                onClick={() => onExpandPastedText(card.id)}
-                aria-label="展开为正文"
-              >
-                ✎ 展开为正文
-              </button>
-            ) : null}
-            {onRemovePastedText ? (
-              <button
-                type="button"
-                className={a.removeButton}
-                onClick={() => onRemovePastedText(card.id)}
-                aria-label="移除粘贴文本"
-              >
-                ×
-              </button>
-            ) : null}
-          </span>
-        </span>
+          card={card}
+          ownerProfile={resolvedOwnerProfile}
+          onOpenInlinePreview={handleOpenInlinePreview}
+          onExpand={onExpandPastedText ? () => onExpandPastedText(card.id) : undefined}
+          onRemove={onRemovePastedText ? () => onRemovePastedText(card.id) : undefined}
+        />
       ))}
     </div>
   );

@@ -62,11 +62,16 @@ export function imagePartToEntry(part: HermesImagePart): ChatImageItem {
 }
 
 
-export function textFromParts(parts: HermesMessagePart[]): string | undefined {
+export function rawTextFromParts(parts: HermesMessagePart[]): string | undefined {
   const text = parts
     .filter((part): part is Extract<HermesMessagePart, { type: "text" }> => part.type === "text")
     .map((part) => part.text)
     .join("");
+  return text ? text : undefined;
+}
+
+export function textFromParts(parts: HermesMessagePart[]): string | undefined {
+  const text = rawTextFromParts(parts);
   return normalizeContent(text);
 }
 

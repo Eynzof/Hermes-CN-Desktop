@@ -8,8 +8,30 @@
   color: var(--h-user-bubble-fg);
 }
 
+.userBubbleStack[data-role="user"]:not([data-editing="true"]) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--h-text);
+}
+
+.userTextBubble {
+  width: fit-content;
+  max-width: 100%;
+  padding: 12px 16px;
+  border-radius: var(--h-radius-bubble) var(--h-radius-bubble) var(--h-radius-sm) var(--h-radius-bubble);
+  background: var(--h-user-bubble-bg);
+  color: var(--h-user-bubble-fg);
+}
+
 .userBubble ::selection,
-.userBubble::selection {
+.userBubble::selection,
+.userTextBubble ::selection,
+.userTextBubble::selection {
   background: var(--h-user-bubble-selection-bg);
   color: var(--h-user-bubble-selection-fg);
 }
@@ -22,39 +44,56 @@
 .userBubble li,
 .userBubble blockquote,
 .userBubble th,
-.userBubble td {
+.userBubble td,
+.userTextBubble h1,
+.userTextBubble h2,
+.userTextBubble h3,
+.userTextBubble h4,
+.userTextBubble p,
+.userTextBubble li,
+.userTextBubble blockquote,
+.userTextBubble th,
+.userTextBubble td {
   color: var(--h-user-bubble-fg);
 }
 
-.userBubble blockquote {
+.userBubble blockquote,
+.userTextBubble blockquote {
   border-left-color: var(--h-user-bubble-code-border);
 }
 
-.userBubble a {
+.userBubble a,
+.userTextBubble a {
   color: var(--h-user-bubble-link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.userBubble code {
+.userBubble code,
+.userTextBubble code {
   background: var(--h-user-bubble-code-bg);
   color: var(--h-user-bubble-fg);
 }
 
-.userBubble :global([data-streamdown="code-block"]) {
+.userBubble :global([data-streamdown="code-block"]),
+.userTextBubble :global([data-streamdown="code-block"]) {
   border-color: var(--h-user-bubble-code-border);
   background: var(--h-user-bubble-code-bg);
   color: var(--h-user-bubble-fg);
 }
 
-.userBubble :global([data-streamdown="code-block-header"]) {
+.userBubble :global([data-streamdown="code-block-header"]),
+.userTextBubble :global([data-streamdown="code-block-header"]) {
   border-bottom-color: var(--h-user-bubble-code-border);
   color: var(--h-user-bubble-fg);
 }
 
 .userBubble :global(.shiki),
 .userBubble :global(.shiki span),
-.userBubble :global([data-streamdown="code-block-body"] span[data-syn]) {
+.userBubble :global([data-streamdown="code-block-body"] span[data-syn]),
+.userTextBubble :global(.shiki),
+.userTextBubble :global(.shiki span),
+.userTextBubble :global([data-streamdown="code-block-body"] span[data-syn]) {
   background: transparent !important;
   color: var(--h-user-bubble-fg) !important;
 }
@@ -209,6 +248,8 @@
 .userClampToggle {
   display: inline-flex;
   align-items: center;
+  height: auto;
+  min-height: 0;
   margin-top: 8px;
   padding: 4px 8px;
   border: 1px solid var(--h-user-bubble-code-border);
