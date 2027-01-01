@@ -1166,8 +1166,14 @@ pub(crate) fn current_runtime_with_cli() -> Option<(RuntimeInstallRecord, Result
     Some((record, cli))
 }
 
+mod checkpoint;
+
 fn publish_current_record(record: &RuntimeInstallRecord) -> Result<(), String> {
     let _guard = CLI_REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    // Both staged installs and explicit switches publish through this lock.
+    // Read the old pointer directly, even if its executable has been moved.
+    let previous = read_json_file::<RuntimeInstallRecord>(&current_record_path());
+    checkpoint::before_switch(&runtime_root(), previous.as_ref(), record);
     write_json_file(&current_record_path(), record)?;
     let _ = refresh_managed_cli(record);
     Ok(())
@@ -4293,6 +4299,48 @@ mod tests {
             artifact_sha256: None,
             previous_runtime_version: None,
         }
+    }
+
+    #[test]
+    #[serial]
+    fn checkpoint_precedes_changed_runtime_only_and_never_blocks_publication() {
+        let root = TempDir::new().unwrap();
+        let previous = std::env::var_os(RUNTIME_ROOT_ENV);
+        std::env::set_var(RUNTIME_ROOT_ENV, root.path());
+        let base = root.path().join("hermes-home");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("SOUL.md"), "before").unwrap();
+        let checkpoint_dir = root.path().join("pre-upgrade-checkpoints");
+        let old = fixture_install_record("0.21.0", 18);
+        publish_current_record(&old).unwrap();
+        publish_current_record(&old).unwrap();
+        assert!(!checkpoint_dir.exists());
+        let mut next = fixture_install_record("0.21.0", 19);
+        publish_current_record(&next).unwrap();
+        let first = fs::read_dir(&checkpoint_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(first
+            .to_string_lossy()
+            .ends_with("-0.21.0-cn.18-to-0.21.0-cn.19"));
+        assert_eq!(fs::read(first.join("SOUL.md")).unwrap(), b"before");
+        next.kernel_version = "0.22.0".into();
+        publish_current_record(&next).unwrap();
+        assert_eq!(fs::read_dir(&checkpoint_dir).unwrap().count(), 2);
+        fs::remove_dir_all(&checkpoint_dir).unwrap();
+        fs::write(&checkpoint_dir, "unwritable").unwrap();
+        let result = publish_current_record(&old);
+        let current = read_json_file::<RuntimeInstallRecord>(&current_record_path()).unwrap();
+        if let Some(value) = previous {
+            std::env::set_var(RUNTIME_ROOT_ENV, value);
+        } else {
+            std::env::remove_var(RUNTIME_ROOT_ENV);
+        }
+        assert!(result.is_ok());
+        assert_eq!(current.runtime_version, old.runtime_version);
     }
 
     #[test]

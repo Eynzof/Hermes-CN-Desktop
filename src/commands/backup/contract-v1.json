@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "excluded_dirs": [
+    ".cache",
+    ".git",
+    ".mypy_cache",
+    ".nox",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".venv",
+    "__pycache__",
+    "backups",
+    "browser-profile",
+    "browser-profiles",
+    "checkpoints",
+    "hermes-agent",
+    "node_modules",
+    "site-packages",
+    "state-snapshots",
+    "venv"
+  ],
+  "excluded_root_dirs": [
+    "installs",
+    "models",
+    "node",
+    "runtimes",
+    "tools"
+  ],
+  "excluded_backup_root_dirs": [
+    "browser_profiles",
+    "bws_cache.enc.json",
+    "bws_cache.json",
+    "op_cache.json",
+    "photon-sidecar.json"
+  ],
+  "cn_excluded_root_dirs": [
+    "extensions",
+    "overrides"
+  ],
+  "host_managed_root_dirs": [
+    "lost+found",
+    "portal-recovery"
+  ],
+  "kept_cache_subdirs": [
+    "audio",
+    "citations",
+    "documents",
+    "generated",
+    "images",
+    "screenshots",
+    "videos"
+  ],
+  "sqlite_sidecar_suffixes": [
+    ".db-journal",
+    ".db-shm",
+    ".db-wal",
+    ".sqlite-journal",
+    ".sqlite-shm",
+    ".sqlite-wal",
+    ".sqlite3-journal",
+    ".sqlite3-shm",
+    ".sqlite3-wal"
+  ],
+  "excluded_suffixes": [
+    ".pyc",
+    ".pyo",
+    ".sock",
+    ".tmp"
+  ],
+  "excluded_names": [
+    ".backup.lock",
+    "cron.pid",
+    "gateway.pid",
+    "proxy_token"
+  ],
+  "excluded_prefixes": [
+    "state.db.pre-update-emergency-",
+    "state.db.replaced-",
+    "state.db.retired-wal-"
+  ],
+  "secret_files": [
+    ".anthropic_oauth.json",
+    ".env",
+    ".op.env",
+    "auth.json"
+  ],
+  "credential_store_dirs": [
+    "backend_migration",
+    "matrix/store",
+    "mcp-tokens",
+    "pairing",
+    "platforms/matrix/store",
+    "platforms/pairing",
+    "platforms/whatsapp/session",
+    "vault",
+    "whatsapp/session"
+  ],
+  "installation_shared_files": [
+    "shared-state.db"
+  ]
+}

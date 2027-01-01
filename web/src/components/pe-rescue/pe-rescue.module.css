@@ -472,6 +472,12 @@
   color: var(--h-text-2);
 }
 
+.backupWarnings {
+  margin: 0;
+  padding-inline-start: 16px;
+  overflow-wrap: anywhere;
+}
+
 .backupRow {
   display: flex;
   align-items: center;
