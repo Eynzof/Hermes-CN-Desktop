@@ -14,6 +14,7 @@ import {
 } from "../observatory-helpers";
 import { WikiArchivePlaquesModal } from "../components/WikiArchivePlaquesModal";
 import { WikiMemoryPlateModal } from "../components/WikiMemoryPlateModal";
+import { WikiObservatoryBar } from "../components/WikiObservatoryBar";
 import { WikiWorkspacePanel } from "../components/WikiWorkspacePanel";
 import { resolveExactHumanBatchId } from "../components/wiki-workspace-utils";
 import { stepObservatoryFrame, type FrameStepContext } from "../components/wiki-canvas-camera";
@@ -865,5 +866,33 @@ describe("Memory Observatory v2 Security, Sovereignty & Interactive Workflows", 
     fireEvent.click(unlocked);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onSelectTargetPage).toHaveBeenCalledWith("pg_rule");
+  });
+
+  it("renders concise 4-char plate button label with full title tooltip", () => {
+    render(
+      <WikiObservatoryBar
+        title="个人记忆星图"
+        view="graph"
+        status={sampleStatus()}
+        journey={sampleJourney()}
+        openClarifyCount={0}
+        loading={false}
+        maintaining={false}
+        privacyMasked={false}
+        privacyShortcutLabel="⇧⌘H"
+        canReplay
+        onChangeView={vi.fn()}
+        onReplayGrowth={vi.fn()}
+        onOpenPlaques={vi.fn()}
+        onOpenPlate={vi.fn()}
+        onTogglePrivacyMask={vi.fn()}
+        onMaintainNow={vi.fn()}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const plateBtn = screen.getByTestId("wiki-plate-btn");
+    expect(plateBtn.textContent).toBe("星图名片");
+    expect(plateBtn.getAttribute("title")).toBe("生成星图名片");
   });
 });

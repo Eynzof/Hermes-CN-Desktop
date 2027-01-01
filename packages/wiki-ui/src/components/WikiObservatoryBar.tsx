@@ -177,9 +177,10 @@ export function WikiObservatoryBar({
           type="button"
           className="wk-btn wk-btn--xs wk-btn--primary"
           data-testid="wiki-plate-btn"
+          title="生成星图名片"
           onClick={onOpenPlate}
         >
-          生成星图名片
+          星图名片
         </button>
 
         <button

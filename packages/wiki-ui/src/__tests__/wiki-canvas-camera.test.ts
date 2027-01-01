@@ -140,4 +140,58 @@ describe("wiki-canvas-camera hudInsets & narrow viewport styles", () => {
     expect(drawBlock).not.toContain("getBoundingClientRect");
     expect(drawBlock).toContain("st.hudInsets");
   });
+
+  it("centers whisper banner and cold-start card without transform or backdrop-filter", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/styles/wiki-observatory.css"),
+      "utf8",
+    );
+    expect(css).not.toContain("translateX(-50%)");
+
+    const whisperBlock = css.match(/\.wk-whisper-banner\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(whisperBlock).not.toBe("");
+    expect(whisperBlock).not.toContain("translateX(-50%)");
+    expect(whisperBlock).not.toContain("backdrop-filter");
+    expect(whisperBlock).toContain("margin-inline: auto;");
+    expect(whisperBlock).toContain("left: 24px;");
+    expect(whisperBlock).toContain("right: 24px;");
+    expect(whisperBlock).toContain("background: var(--h-bg-elevated);");
+
+    const shiftedBlock = css.match(/\.wk-whisper-banner--shifted\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(shiftedBlock).toContain("left: 24px;");
+    expect(shiftedBlock).toContain("right: 424px;");
+    expect(shiftedBlock).toContain("max-width: calc(100% - 448px);");
+
+    const narrow720Block = css.match(/@container\s*\(max-width:\s*720px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(narrow720Block).not.toContain("transform: none;");
+    expect(narrow720Block).toContain("left: 12px;");
+    expect(narrow720Block).toContain("right: 12px;");
+    expect(narrow720Block).toContain("max-width: calc(100% - 24px);");
+
+    const coldStartBlock = css.match(/\.wk-cold-start-card\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(coldStartBlock).not.toBe("");
+    expect(coldStartBlock).not.toContain("translateX(-50%)");
+    expect(coldStartBlock).not.toContain("backdrop-filter");
+    expect(coldStartBlock).toContain("margin-inline: auto;");
+    expect(coldStartBlock).toContain("left: 16px;");
+    expect(coldStartBlock).toContain("right: 16px;");
+    expect(coldStartBlock).toContain("background: var(--h-bg-pane);");
+
+    const narrow520Block = css.match(/@container\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(narrow520Block).toMatch(/\.wk-cold-start-card\s*\{[^}]*left:\s*8px;/);
+    expect(narrow520Block).toMatch(/\.wk-cold-start-card\s*\{[^}]*right:\s*8px;/);
+  });
+
+  it("unifies observatory bar right action button height and min-width", () => {
+    const css = fs.readFileSync(
+      path.resolve(process.cwd(), "src/styles/wiki-observatory.css"),
+      "utf8",
+    );
+    const barBtnBlock = css.match(/\.wk-obs-bar-right\s+\.wk-btn\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(barBtnBlock).not.toBe("");
+    expect(barBtnBlock).toContain("height: var(--h-button-height-sm);");
+    expect(barBtnBlock).toContain("min-width: 72px;");
+    expect(barBtnBlock).toContain("padding: 0 8px;");
+    expect(barBtnBlock).toContain("font-size: var(--h-font-size-xs);");
+  });
 });
