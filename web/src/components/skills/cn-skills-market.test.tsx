@@ -195,6 +195,9 @@ describe("CnSkillsMarketPanel (via SkillMarket)", () => {
 
     expect(await screen.findByTestId("cn-skills-market")).toBeTruthy();
     expect(await screen.findByText("每日资讯速览")).toBeTruthy();
+    expect(
+      screen.getByTestId("cn-skill-card-daily-brief").querySelector("[data-catalog-icon]"),
+    ).toBeTruthy();
     expect(screen.getByText("已内置")).toBeTruthy();
     expect(screen.getByText("已安装")).toBeTruthy();
     expect(screen.getByText("v1.0.0")).toBeTruthy();

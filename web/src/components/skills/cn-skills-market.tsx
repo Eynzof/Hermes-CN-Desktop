@@ -8,6 +8,7 @@ import {
 } from "@hermes/icons";
 import type { SkillHubResult } from "@hermes/protocol";
 import { Alert, Badge, Button, LoadingState } from "@hermes/shared-ui";
+import { CatalogItemIcon } from "@/components/catalog";
 import { PlacementSlot } from "@/components/remote-config/placement-slot";
 import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
 import {
@@ -473,13 +474,23 @@ function CnSkillsMarketPanelScoped({
                 onClick={openReview}
               >
                 <div className={s.cardHead}>
-                  <div className={s.cardTitleGroup}>
-                    <h2 className={s.cardTitle}>{title}</h2>
-                    {title !== entry.name ? (
-                      <span className={s.cardId} title={entry.identifier}>
-                        {entry.name}
-                      </span>
-                    ) : null}
+                  <div className={s.cardIdentity}>
+                    <CatalogItemIcon
+                      name={entry.name}
+                      title={title}
+                      description={`${summary} ${entry.description || ""}`.trim()}
+                      category={cat}
+                      tags={entry.tags}
+                      size={40}
+                    />
+                    <div className={s.cardTitleGroup}>
+                      <h2 className={s.cardTitle}>{title}</h2>
+                      {title !== entry.name ? (
+                        <span className={s.cardId} title={entry.identifier}>
+                          {entry.name}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                   <div className={s.cardAction} onClick={(e) => e.stopPropagation()}>
                     {isBundled ? (

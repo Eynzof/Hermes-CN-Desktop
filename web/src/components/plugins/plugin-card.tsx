@@ -1,5 +1,6 @@
 import { Badge, Button, Switch } from "@hermes/shared-ui";
 import { ChatDeleteIcon, UiUpdateIcon } from "@hermes/icons";
+import { CatalogItemIcon } from "@/components/catalog";
 import {
   PROVENANCE_LABELS,
   capabilityBadgesSummary,
@@ -49,6 +50,10 @@ export function PluginCard({
       ? plugin.name
       : null;
 
+  const iconCategory =
+    plugin.catalogCategory ||
+    (plugin.apiName.includes("/") ? plugin.apiName.split("/")[0] : null);
+
   return (
     <article
       className={s.pluginCard}
@@ -56,7 +61,16 @@ export function PluginCard({
       data-status={plugin.runtimeStatus}
       onClick={() => onSelect(plugin)}
     >
-      <div className={s.cardMain}>
+      <div className={s.pluginBody}>
+        <CatalogItemIcon
+          name={plugin.catalogName || plugin.apiName || plugin.name}
+          title={plugin.displayName}
+          description={plugin.description}
+          category={iconCategory}
+          tags={plugin.capabilities.provides_tools}
+          size={40}
+        />
+        <div className={s.cardMain}>
         <div className={s.cardHeaderRow}>
           <button
             type="button"
@@ -124,6 +138,7 @@ export function PluginCard({
             ) : null}
           </div>
         ) : null}
+      </div>
       </div>
 
       <div

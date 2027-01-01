@@ -234,10 +234,20 @@
   gap: 12px;
 }
 
+.cardIdentity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
 .cardTitleGroup {
   min-width: 0;
+  min-height: 40px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 4px;
 }
 
@@ -261,6 +271,9 @@
 
 .cardAction {
   flex: 0 0 auto;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
 }
 
 .cardDesc {
