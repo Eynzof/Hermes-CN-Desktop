@@ -16,7 +16,7 @@ const STAGE_LABEL = { models: "连通性与模型列表", chat: "对话生成", 
 const REASONS: Record<DiagnosticResult["kind"], string> = {
   ok: "通过",
   listUnavailable: "未提供模型列表，跳过此项",
-  invalidUrl: "请使用不含凭据、查询参数或片段的 HTTPS 地址。本机服务可以使用 HTTP。",
+  invalidUrl: "请填写不含凭据、查询参数或片段的 HTTP 或 HTTPS 地址。",
   missingModel: "请先填写模型名称。",
   credential: "无法读取已保存的密钥，请重新输入 API Key。",
   network: "无法连接服务，请检查网络、代理和服务地址。",
@@ -42,10 +42,13 @@ const REASONS: Record<DiagnosticResult["kind"], string> = {
 function ResultRow({ result }: { result: DiagnosticResult }) {
   const { kind, requestId, status } = result;
   const failed = kind !== "ok" && kind !== "listUnavailable";
+  const reason = kind === "invalidUrl" && !window.hermesDesktop?.externalRequest
+    ? "请使用不含凭据、查询参数或片段的 HTTPS 地址。浏览器仅可通过 HTTP 诊断本机服务。"
+    : REASONS[kind];
   return (
     <div className={s.result} data-outcome={failed ? "failed" : kind}>
       <span role={failed ? "alert" : undefined}>
-        {status && status >= 300 ? `HTTP ${status} · ` : ""}{REASONS[kind]}
+        {status && status >= 300 ? `HTTP ${status} · ` : ""}{reason}
       </span>
       {requestId && (
         <div className={s.request}>

@@ -22,8 +22,8 @@ use std::time::Duration;
 use base64::Engine;
 use hermes_agent_cn::commands::api_proxy::{
     api_request_impl, api_request_impl_native_gateway, api_request_impl_oauth,
-    api_request_impl_with_home_base, api_request_impl_with_mode, download_external_image_impl,
-    external_request, external_request_impl, upload_file_impl,
+    api_request_impl_with_home_base, api_request_impl_with_mode, download_external_image,
+    download_external_image_impl, external_request, external_request_impl, upload_file_impl,
     upload_file_impl_with_gateway_ticket, ApiRequestInput, DownloadExternalImageInput,
     UploadFileInput,
 };
@@ -36,6 +36,7 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 fn input_get(p: &str) -> ApiRequestInput {
     ApiRequestInput {
+        allow_model_endpoint: false,
         path: p.to_string(),
         method: Some("GET".to_string()),
         headers: None,
@@ -62,6 +63,7 @@ async fn absolute_url_outside_origin_is_rejected() {
     let home = tempdir();
     let result = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "https://evil.example.com/api/data".to_string(),
             method: Some("GET".to_string()),
             headers: None,
@@ -91,6 +93,7 @@ async fn absolute_url_same_origin_is_allowed() {
     let absolute = format!("{}/api/echo", server.uri());
     let result = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: absolute,
             method: Some("GET".to_string()),
             headers: None,
@@ -195,6 +198,7 @@ async fn caller_cannot_override_auth_header() {
 
     let _ = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/secure".to_string(),
             method: Some("GET".to_string()),
             headers: Some(h),
@@ -230,6 +234,7 @@ async fn forwards_non_auth_caller_headers() {
 
     let r = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/ping".to_string(),
             method: Some("GET".to_string()),
             headers: Some(h),
@@ -259,6 +264,7 @@ async fn post_body_is_forwarded_verbatim() {
     let home = tempdir();
     let result = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/sessions".to_string(),
             method: Some("POST".to_string()),
             headers: None,
@@ -354,6 +360,7 @@ async fn archive_intercept_writes_local_state_and_does_not_hit_dashboard() {
     let home = tempdir();
     let r = api_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/sessions/sess-1/archive".to_string(),
             method: Some("POST".to_string()),
             headers: None,
@@ -437,6 +444,7 @@ async fn external_request_returns_zero_status_on_unreachable() {
         .expect("valid mock URL");
     let result = external_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: target_url.to_string(),
             method: Some("GET".to_string()),
             headers: None,
@@ -470,6 +478,7 @@ async fn external_request_succeeds_against_mock_server() {
         .expect("valid mock URL");
     let result = external_request_impl(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: target_url.to_string(),
             method: Some("GET".to_string()),
             headers: None,
@@ -494,6 +503,7 @@ async fn external_request_command_allows_loopback_http() {
         .await;
 
     let result = external_request(ApiRequestInput {
+        allow_model_endpoint: false,
         path: format!("{}/v1/models", server.uri()),
         method: Some("GET".to_string()),
         headers: None,
@@ -505,6 +515,49 @@ async fn external_request_command_allows_loopback_http() {
     assert_eq!(result.status, 200);
     assert_eq!(result.body, r#"{"data":[{"id":"local"}]}"#);
     assert!(result.ok);
+}
+
+#[tokio::test]
+async fn model_request_reaches_localhost_without_following_redirects() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "/other"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/other"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let url = format!(
+        "http://model.localhost:{}/v1/models",
+        server.address().port()
+    );
+    let result = external_request(ApiRequestInput {
+        allow_model_endpoint: true,
+        ..input_get(&url)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.status, 302);
+}
+
+#[tokio::test]
+async fn image_downloads_never_honor_model_endpoint_opt_in() {
+    for url in [
+        "http://api.example.com/img.png",
+        "https://192.168.1.10/img.png",
+    ] {
+        let input = serde_json::from_value(serde_json::json!({
+            "url": url, "allowModelEndpoint": true
+        }))
+        .unwrap();
+        let err = download_external_image(input).await.unwrap_err();
+        assert!(matches!(err, AppError::InvalidRequest(_)), "{url}: {err}");
+    }
 }
 
 // --- download_external_image -----------------------------------------------
@@ -916,6 +969,7 @@ async fn native_gateway_proxy_injects_ticket_and_strips_origin_and_caller_auth()
 
     let res = api_request_impl_native_gateway(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/status".to_string(),
             method: Some("GET".to_string()),
             headers: Some(headers),
@@ -1039,6 +1093,7 @@ async fn oauth_remote_mode_blocks_local_disk_intercepts_and_forwards_archive() {
     // 3. POST /api/sessions/*/archive must forward to remote instead of writing local sqlite.
     let archive_res = api_request_impl_oauth(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/sessions/remote-sess-1/archive".to_string(),
             method: Some("POST".to_string()),
             headers: None,
@@ -1074,6 +1129,7 @@ async fn oauth_remote_mode_blocks_local_disk_intercepts_and_forwards_archive() {
     // 5. POST /api/hermes/update must be explicitly rejected (409) without running local updater.
     let update_res = api_request_impl_oauth(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/hermes/update".to_string(),
             method: Some("POST".to_string()),
             headers: None,
@@ -1157,6 +1213,7 @@ async fn token_remote_mode_blocks_local_disk_intercepts_and_forwards_archive() {
 
     let archive_res = api_request_impl_with_mode(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/sessions/remote-tok-1/archive".to_string(),
             method: Some("POST".to_string()),
             headers: None,
@@ -1189,6 +1246,7 @@ async fn token_remote_mode_blocks_local_disk_intercepts_and_forwards_archive() {
 
     let update_res = api_request_impl_with_mode(
         ApiRequestInput {
+            allow_model_endpoint: false,
             path: "/api/hermes/update".to_string(),
             method: Some("POST".to_string()),
             headers: None,

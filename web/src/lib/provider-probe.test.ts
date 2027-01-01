@@ -67,6 +67,16 @@ describe("probe error classification", () => {
   });
 });
 
+it.each([
+  probeChatCompletionsProvider, probeAnthropicMessagesProvider, probeResponsesProvider, probeGeminiProvider,
+])("opts in to the model endpoint policy for direct probe %#", async probe => {
+  mockedFetch.mockResolvedValueOnce({});
+  const baseUrl = "http://192.168.1.10:11434/v1";
+  await probe({ baseUrl, apiKey: "", model: "demo" });
+  expect(mockedFetch).toHaveBeenCalledWith(expect.stringContaining(baseUrl),
+    expect.objectContaining({ allowModelEndpoint: true }));
+});
+
 describe("probeChatCompletionsProvider", () => {
   it("POSTs a 1-token request with bearer auth", async () => {
     mockedFetch.mockResolvedValueOnce({});

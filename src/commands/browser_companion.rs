@@ -416,6 +416,7 @@ async fn proxy_desktop_api(
     let result = match api_request_from_state_for_caller(
         app,
         ApiRequestInput {
+            allow_model_endpoint: false,
             path,
             method: Some(method),
             headers: Some(headers),

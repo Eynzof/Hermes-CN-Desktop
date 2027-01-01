@@ -269,6 +269,7 @@ async function probeWithMinimalRequest(
   recordFeatureUsed("model_speed_test");
   try {
     await fetchExternalJSON<unknown>(buildUrl(baseUrl), {
+      allowModelEndpoint: true,
       method: "POST",
       headers,
       body: JSON.stringify(buildBody(model)),

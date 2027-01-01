@@ -140,6 +140,7 @@ mod tests {
     fn plugin_assets_use_only_the_exact_default_selector() {
         let request = |path: &str| {
             check(&ApiRequestInput {
+                allow_model_endpoint: false,
                 path: path.into(),
                 method: None,
                 headers: None,

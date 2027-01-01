@@ -457,6 +457,34 @@ describe("transport · debug-bus integration", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  it("only forwards an explicit model opt-in to the desktop JSON and probe calls", async () => {
+    const externalRequest = vi.fn().mockResolvedValue({
+      ok: true, status: 200, statusText: "OK", headers: {}, body: "{}",
+    });
+    window.hermesDesktop = { windowType: "tauri", request: vi.fn(), externalRequest };
+    const url = "http://192.168.1.10:11434/v1/models";
+    await fetchExternalJSON(url, { allowModelEndpoint: true });
+    await fetchExternalProbe(url, { method: "GET", headers: {}, allowModelEndpoint: true });
+    await fetchExternalJSON("https://config.example.com/config.json");
+    await fetchExternalProbe("https://news.example.com/feed", { method: "GET", headers: {} });
+    const [json, probe, config, feed] = externalRequest.mock.calls;
+    expect(json[0]).toMatchObject({ path: url, allowModelEndpoint: true });
+    expect(probe[0]).toMatchObject({ path: url, allowModelEndpoint: true });
+    expect(config[0]).not.toHaveProperty("allowModelEndpoint");
+    expect(feed[0]).not.toHaveProperty("allowModelEndpoint");
+  });
+
+  it("keeps the model IPC flag out of browser fetch options", async () => {
+    stubFetch(() => makeResponse(200, "{}"));
+    const url = "https://provider.example/v1/models";
+    await fetchExternalJSON(url, { allowModelEndpoint: true });
+    await fetchExternalProbe(url, { method: "GET", headers: {}, allowModelEndpoint: true });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of vi.mocked(globalThis.fetch).mock.calls) {
+      expect(init).not.toHaveProperty("allowModelEndpoint");
+    }
+  });
+
   it("fetchExternalJSON aborts a pending desktop externalRequest", async () => {
     type ExternalResult = {
       ok: boolean;
