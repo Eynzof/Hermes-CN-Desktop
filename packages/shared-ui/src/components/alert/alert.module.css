@@ -73,9 +73,11 @@
 
 .alert[data-layout="inline"] {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  row-gap: 8px;
+  column-gap: 12px;
 }
 
 .main {
@@ -84,6 +86,10 @@
   gap: 8px;
   min-width: 0;
   flex: 1;
+}
+
+.alert[data-layout="inline"] .main {
+  min-inline-size: min(220px, 100%);
 }
 
 .alert[data-layout="inline"]:not([data-has-title="true"]) .main {
@@ -184,6 +190,13 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.alert[data-layout="inline"] .actions {
+  flex: 0 1 auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-start;
 }
 
 .alert[data-layout="stack"] .actions {

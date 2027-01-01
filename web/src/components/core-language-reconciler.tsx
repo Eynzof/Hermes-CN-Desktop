@@ -129,7 +129,7 @@ export function ExternalCoreLanguageBanner() {
           <strong className={s.title}>{heading}</strong>
           <span className={s.subtitle}>是否将所连内核的语言切换为简体中文？</span>
         </div>
-        {error && <div className={s.detail} role="alert">{error}</div>}
+        {error && <div className={s.detail}>{error}</div>}
       </div>
       <div className={s.actions}>
         <Button

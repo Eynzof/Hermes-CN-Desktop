@@ -121,8 +121,12 @@ describe("Alert (H265 unified restrained visual system, default icons & inline a
     expect(css).toContain("var(--h-bg-soft)");
 
     // Inline layout centers icon, text and right actions on the same horizontal axis
+    // and wraps actions cleanly below readable copy before text collapses on narrow panes
     const inlineBlock = css.match(/\.alert\[data-layout="inline"\]\s*\{[\s\S]*?\}/)?.[0] ?? "";
     expect(inlineBlock).toContain("align-items: center;");
+    expect(inlineBlock).toContain("flex-wrap: wrap;");
+    expect(css).toMatch(/\.alert\[data-layout="inline"\]\s+\.main\s*\{[\s\S]*?min-inline-size:\s*min\(220px,\s*100%\);/);
+    expect(css).toMatch(/\.alert\[data-layout="inline"\]\s+\.actions\s*\{[\s\S]*?max-width:\s*100%;[\s\S]*?flex-wrap:\s*wrap;/);
     expect(css).toMatch(/\.alert\[data-layout="inline"\]:not\(\[data-has-title="true"\]\)\s+\.main\s*\{[\s\S]*?align-items:\s*center;/);
 
     // Explicit first-child / last-child <p> margin resets so page styles cannot shift vertical midpoint

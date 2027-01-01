@@ -1,7 +1,5 @@
 .banner {
   pointer-events: auto;
-  flex-wrap: wrap;
-  padding: 8px 12px;
 }
 
 .textStack {

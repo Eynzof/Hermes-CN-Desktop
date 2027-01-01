@@ -91,4 +91,28 @@ describe("ExternalCoreLanguageBanner", () => {
     expect(screen.queryByTestId("external-core-language-banner")).toBeNull();
     expect(mockFetchJSON).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes a single non-nested role='alert' when switching language fails", async () => {
+    window.__HERMES_RUNTIME__ = {
+      platform: "tauri",
+      apiBaseUrl: "http://127.0.0.1:8642",
+      connectionMode: "local",
+      nativeGateway: true,
+      backendReady: true,
+      currentProfile: "default",
+    };
+    mockFetchJSON.mockResolvedValueOnce({ display: { language: "en" } });
+    mockPutJSON.mockRejectedValueOnce(new Error("permission denied"));
+
+    renderBanner();
+    const banner = await screen.findByTestId("external-core-language-banner");
+    expect(banner.getAttribute("role")).toBe("status");
+
+    fireEvent.click(screen.getByRole("button", { name: "切换为中文" }));
+    await waitFor(() => {
+      expect(banner.getAttribute("role")).toBe("alert");
+    });
+    expect(banner.querySelectorAll('[role="alert"]').length).toBe(0);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
 });

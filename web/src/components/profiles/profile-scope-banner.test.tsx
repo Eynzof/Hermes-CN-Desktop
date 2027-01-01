@@ -45,7 +45,7 @@ describe("ProfileScopeBanner (H366)", () => {
     expect(onSelect).toHaveBeenCalledWith(null);
   });
 
-  it("keeps profile label on UI font instead of forcing monospace on Chinese labels (HDT-07)", () => {
+  it("keeps profile label on UI font instead of forcing monospace on Chinese labels for clean baseline alignment", () => {
     const css = fs.readFileSync(
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), "profiles.module.css"),
       "utf8",

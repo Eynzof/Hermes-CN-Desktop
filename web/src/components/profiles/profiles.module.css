@@ -508,8 +508,6 @@
 
 /* ── 管理范围横幅 ─────────────────────────────────────────── */
 .scopeBanner {
-  flex-wrap: wrap;
-  padding: 8px 16px;
   margin-bottom: 16px;
 }
 
@@ -528,6 +526,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
 }
 
 .scopeSelect {

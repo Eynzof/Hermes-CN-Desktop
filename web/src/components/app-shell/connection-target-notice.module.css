@@ -153,3 +153,39 @@
     display: none;
   }
 }
+
+@media (max-width: 960px) {
+  .notice {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .copy {
+    flex: 1 1 min(220px, 100%);
+    padding: 0;
+  }
+
+  .notice[data-tone="error"] .copy {
+    flex: 1 1 min(300px, 100%);
+  }
+
+  .detail {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .actions {
+    flex: 0 1 auto;
+    max-width: 100%;
+    flex-wrap: wrap;
+    margin-left: auto;
+  }
+
+  .notice[data-tone="error"] .actions {
+    margin-left: 0;
+    padding-left: 24px;
+  }
+}
