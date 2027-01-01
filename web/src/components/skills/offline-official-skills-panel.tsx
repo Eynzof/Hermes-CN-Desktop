@@ -9,6 +9,7 @@ import {
 } from "@hermes/icons";
 import type { OfficialSkillItem } from "@hermes/protocol";
 import { Alert, Badge, Button, LoadingState } from "@hermes/shared-ui";
+import { CatalogItemIcon } from "@/components/catalog";
 import { invalidateCommandsCatalogCache } from "@/hooks/use-commands-catalog";
 import { useActiveProfileName } from "@/hooks/use-profiles";
 import { useInstallOfficialSkill, useOfficialOfflineSkills } from "@/hooks/use-skills";
@@ -399,13 +400,23 @@ export function OfflineOfficialSkillsPanel({
                     onClick={openReview}
                   >
                     <div className={s.cardHead}>
-                      <div className={s.cardTitleGroup}>
-                        <h2 className={s.cardTitle}>{tr.displayName}</h2>
-                        {tr.displayName !== item.name ? (
-                          <span className={s.cardId} title={item.identifier}>
-                            {item.name}
-                          </span>
-                        ) : null}
+                      <div className={s.cardIdentity}>
+                        <CatalogItemIcon
+                          name={item.name}
+                          title={tr.displayName}
+                          description={`${tr.description} ${item.description}`.trim()}
+                          category={cat}
+                          tags={item.tags}
+                          size={40}
+                        />
+                        <div className={s.cardTitleGroup}>
+                          <h2 className={s.cardTitle}>{tr.displayName}</h2>
+                          {tr.displayName !== item.name ? (
+                            <span className={s.cardId} title={item.identifier}>
+                              {item.name}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                       <div className={s.cardAction} onClick={(e) => e.stopPropagation()}>
                         {hasUpdate ? (

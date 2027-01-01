@@ -10,6 +10,7 @@ import {
   UiUpdateIcon,
 } from "@hermes/icons";
 import type { PluginCatalogEntry } from "@hermes/protocol";
+import { CatalogItemIcon } from "@/components/catalog";
 import {
   CATALOG_PAGE_SIZE,
   CATEGORY_ORDER,
@@ -271,20 +272,31 @@ export function CatalogPanel({
                   onClick={() => onSelect(entry)}
                 >
                   <div className={s.catalogCardHead}>
-                    <div className={s.catalogCardTitleWrap}>
-                      <button
-                        type="button"
-                        className={s.cardTitleBtn}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onSelect(entry);
-                        }}
-                      >
-                        <span className={s.cardTitle}>{displayTitle}</span>
-                      </button>
-                      {displayTitle !== entry.name ? (
-                        <span className={s.cardSlug}>{entry.name}</span>
-                      ) : null}
+                    <div className={s.catalogCardIdentity}>
+                      <CatalogItemIcon
+                        name={entry.name}
+                        title={displayTitle}
+                        description={entry.description}
+                        category={entry.category}
+                        tags={entry.capabilities.provides_tools}
+                        imageUrl={entry.image}
+                        size={40}
+                      />
+                      <div className={s.catalogCardTitleWrap}>
+                        <button
+                          type="button"
+                          className={s.cardTitleBtn}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onSelect(entry);
+                          }}
+                        >
+                          <span className={s.cardTitle}>{displayTitle}</span>
+                        </button>
+                        {displayTitle !== entry.name ? (
+                          <span className={s.cardSlug}>{entry.name}</span>
+                        ) : null}
+                      </div>
                     </div>
                     <div
                       className={s.catalogCardAction}

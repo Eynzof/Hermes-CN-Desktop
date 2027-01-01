@@ -310,6 +310,14 @@
   border-color: var(--h-color-danger-border);
 }
 
+.pluginBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
 .cardMain {
   flex: 1;
   min-width: 0;
@@ -441,16 +449,27 @@
   min-width: 0;
 }
 
+.catalogCardIdentity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
 .catalogCardTitleWrap {
   flex: 1;
   min-width: 0;
+  min-height: 40px;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 4px;
 }
 
 .catalogCardAction {
   flex-shrink: 0;
+  min-height: 40px;
   display: flex;
   align-items: center;
 }

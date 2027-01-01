@@ -138,6 +138,7 @@ describe("OfflineOfficialSkillsPanel", () => {
     expect(screen.queryByText(/离线|Offline Official Skills|Core cn\.17/)).toBeNull();
     expect(screen.getByText("k8s-debug")).toBeTruthy();
     expect(screen.getByText("sql-tuning")).toBeTruthy();
+    expect(document.querySelector('[data-catalog-icon="kubernetes"]')).toBeTruthy();
     expect(screen.getByRole("button", { name: /审查并安装 k8s-debug/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /审查并安装 sql-tuning/ })).toBeNull();
     expect(screen.getAllByText("已启用").length).toBeGreaterThanOrEqual(1);
