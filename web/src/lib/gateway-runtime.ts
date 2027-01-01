@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { getDefaultStore } from "jotai";
 import type { GatewayEvent } from "@hermes/protocol";
+import { gatewayConnectTimer, notePerfActivity } from "@/lib/telemetry-perf-probes";
 import { subscribeAppVisibility } from "@/lib/app-visibility";
 import { getGatewayClient, parseGatewayFrameParams } from "@/lib/gateway-client";
 import { runtime } from "@/lib/runtime";
@@ -590,12 +591,9 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
   const bridge: GatewayRuntimeBridge = {
     client,
     leases: lease ? [lease] : [],
-    unsubscribeState: () => {},
-    unsubscribeAny: () => {},
-    unsubscribeDisconnect: () => {},
-    unsubscribeVisibleResync: () => {},
-    flushPendingDeltas: () => {},
-    dispatchEvent: () => {},
+    unsubscribeState: () => {}, unsubscribeAny: () => {},
+    unsubscribeDisconnect: () => {}, unsubscribeVisibleResync: () => {},
+    flushPendingDeltas: () => {}, dispatchEvent: () => {},
     applyEvent: () => {},
   };
 
@@ -610,6 +608,7 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
 
   const deliver = (event: GatewayEvent) => {
     const { store, queryClient } = primaryLease(bridge);
+    if (["message.delta", "reasoning.delta", "thinking.delta"].includes(event.type)) notePerfActivity();
     applyGatewayEventAndSync(event, store, queryClient);
   };
 
@@ -620,11 +619,12 @@ export function ensureGatewayRuntime(lease?: GatewayRuntimeLease): GatewayRuntim
 
   let needsResumeOnReopen = false;
   let isFirstConnect = true;
-
+  const timeConnect = gatewayConnectTimer();
   // onState synchronously reports an already-open socket. The first
   // recovery must see the acquiring store and its lease.
   runtimeBridge = bridge;
   bridge.unsubscribeState = client.onState((state) => {
+    timeConnect(state);
     const seenStores = new Set<JotaiStore>();
     for (const lease of [...bridge.leases]) {
       if (seenStores.has(lease.store)) continue;

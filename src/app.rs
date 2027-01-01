@@ -109,6 +109,7 @@ pub fn run_with_extensions(
     context: impl FnOnce() -> tauri::Context<tauri::Wry>,
     extend: impl FnOnce(tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>,
 ) {
+    let started = std::time::Instant::now();
     if let Some(code) = runtime::verify_runtime_zip_cli_if_requested() {
         std::process::exit(code);
     }
@@ -162,7 +163,12 @@ pub fn run_with_extensions(
         }
     };
 
-    let app_state = AppState::new();
+    let mut app_state = AppState::new();
+    app_state
+        .startup
+        .get_mut()
+        .unwrap_or_else(|e| e.into_inner())
+        .begin_process(started, &runtime::runtime_root());
     let quit_requested = Arc::new(AtomicBool::new(false));
     let close_quit_requested = Arc::clone(&quit_requested);
     let tray_available = Arc::new(AtomicBool::new(false));

@@ -15,12 +15,15 @@ import { startRemoteConfigPoller } from "@/lib/remote-config";
 import {
   PING_INTERVAL_MS,
   sendFeatureUsageTelemetryIfDue,
+  sendPerfTelemetryIfDue,
   sendStabilityTelemetryIfDue,
   sendTelemetryPingIfDue,
   sendTokenUsageTelemetryIfDue,
 } from "@/lib/telemetry";
 import { captureColdStartBucketOnce } from "@/lib/telemetry-payloads";
 import { clearTelemetryRouteContext, setTelemetryRouteContext } from "@/lib/telemetry-gate";
+import { PerfNavigation } from "@/lib/telemetry-perf-routes";
+import { installPerfProbes, schedulePerfCheck } from "@/lib/telemetry-perf-probes";
 import { useRouteVisitTelemetry } from "@/lib/telemetry-hooks";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { GatewayRuntime } from "@/components/gateway-runtime";
@@ -148,7 +151,7 @@ function BackendApp() {
     <>
       <WorkbenchStartupGates>
         <AppShell>
-          <Suspense fallback={<RouteLoadingFallback />}>
+          <PerfNavigation fallback={<RouteLoadingFallback />}>
             <Routes>
               <Route path="/" element={bound(<PanelRoute />)} />
               <Route path="/new" element={<NewTaskRedirect />} />
@@ -229,7 +232,7 @@ function BackendApp() {
               ) : null}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
-          </Suspense>
+          </PerfNavigation>
         </AppShell>
         <CommandPalette />
         <PendingMemoryDialogHost />
@@ -322,7 +325,14 @@ export function App() {
   useRouteVisitTelemetry(location.pathname, !isFirstRunGuide && keepingWorkbench);
   useEffect(() => afterFirstPaint(() => {
     if (isFirstRunGuide || isWebDemoBuild() || isDemoMode()) return;
+    const stopProbes = installPerfProbes();
+    let jitterElapsed = false;
+    const cancelInitial = schedulePerfCheck(() => {
+      jitterElapsed = true;
+      if (isAppVisible()) void sendPerfTelemetryIfDue();
+    });
     const check = () => {
+      if (jitterElapsed) void sendPerfTelemetryIfDue();
       void sendTelemetryPingIfDue();
       void sendStabilityTelemetryIfDue();
       if (backendReady) {
@@ -334,6 +344,8 @@ export function App() {
     const timer = window.setInterval(() => { if (isAppVisible()) check(); }, PING_INTERVAL_MS);
     const unsubscribe = subscribeAppVisibility((visible) => { if (visible) check(); });
     return () => {
+      cancelInitial();
+      stopProbes();
       window.clearInterval(timer);
       unsubscribe();
     };

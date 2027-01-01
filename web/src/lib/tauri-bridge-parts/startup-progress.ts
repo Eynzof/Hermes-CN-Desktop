@@ -5,6 +5,13 @@ export interface StartupStatus {
   message: string;
   elapsedMs?: number;
   stageElapsedMs?: number;
+  anchorRustMs?: number;
+  anchorNowMs?: number;
+  rustEnvMs?: number;
+  rustInstallMs?: number;
+  rustCoreMs?: number;
+  firstLaunchAfterUpdate?: boolean;
+  launchKind?: "cold_start" | "upgrade_install" | "warm_attach" | "failed";
 }
 
 const stages = {

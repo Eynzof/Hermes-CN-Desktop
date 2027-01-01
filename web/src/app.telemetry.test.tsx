@@ -25,6 +25,7 @@ function GuideStub() {
 
 const telemetryMocks = vi.hoisted(() => ({
   sendTelemetryPingIfDue: vi.fn().mockResolvedValue(true),
+  sendPerfTelemetryIfDue: vi.fn().mockResolvedValue(true),
   sendTokenUsageTelemetryIfDue: vi.fn().mockResolvedValue(true),
   sendFeatureUsageTelemetryIfDue: vi.fn().mockResolvedValue(true),
   sendStabilityTelemetryIfDue: vi.fn().mockResolvedValue(true),
@@ -40,6 +41,7 @@ vi.mock("@/lib/telemetry", async (importOriginal) => {
   return {
     ...actual,
     sendTelemetryPingIfDue: telemetryMocks.sendTelemetryPingIfDue,
+    sendPerfTelemetryIfDue: telemetryMocks.sendPerfTelemetryIfDue,
     sendTokenUsageTelemetryIfDue: telemetryMocks.sendTokenUsageTelemetryIfDue,
     sendFeatureUsageTelemetryIfDue: telemetryMocks.sendFeatureUsageTelemetryIfDue,
     sendStabilityTelemetryIfDue: telemetryMocks.sendStabilityTelemetryIfDue,
@@ -54,7 +56,8 @@ vi.mock("@/lib/telemetry-features", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/route-preload", () => ({
+vi.mock("@/lib/route-preload", async (original) => ({
+  routeKeyForPath: (await original<typeof import("./lib/route-preload")>()).routeKeyForPath,
   routeLoaders: {
     guide: async () => ({ GuideRoute: GuideStub }),
     panel: async () => ({ PanelRoute: () => <div data-testid="panel-stub">panel</div> }),
@@ -90,6 +93,7 @@ beforeEach(() => {
   setNativeWindowHidden(false);
   mockedExternalFetch.mockClear();
   telemetryMocks.sendTelemetryPingIfDue.mockClear();
+  telemetryMocks.sendPerfTelemetryIfDue.mockClear();
   telemetryMocks.sendTokenUsageTelemetryIfDue.mockClear();
   telemetryMocks.sendFeatureUsageTelemetryIfDue.mockClear();
   telemetryMocks.sendStabilityTelemetryIfDue.mockClear();
@@ -119,6 +123,7 @@ describe("App telemetry first-run gate (P0-1 & P1-2)", () => {
 
     // Pending first-run redirects to /guide and must not send telemetry.
     expect(telemetryMocks.sendTelemetryPingIfDue).not.toHaveBeenCalled();
+    expect(telemetryMocks.sendPerfTelemetryIfDue).not.toHaveBeenCalled();
     expect(telemetryMocks.sendTokenUsageTelemetryIfDue).not.toHaveBeenCalled();
     expect(telemetryMocks.sendFeatureUsageTelemetryIfDue).not.toHaveBeenCalled();
     expect(telemetryMocks.sendStabilityTelemetryIfDue).not.toHaveBeenCalled();
@@ -140,6 +145,7 @@ describe("App telemetry first-run gate (P0-1 & P1-2)", () => {
     reportPromoClick("deepseek");
     expect(mockedExternalFetch).not.toHaveBeenCalled();
     expect(telemetryMocks.sendTelemetryPingIfDue).not.toHaveBeenCalled();
+    expect(telemetryMocks.sendPerfTelemetryIfDue).not.toHaveBeenCalled();
     expect(telemetryMocks.sendFeatureUsageTelemetryIfDue).not.toHaveBeenCalled();
 
     // Navigating out of /guide to the workbench triggers due telemetry checks and enables callbacks.
@@ -154,6 +160,27 @@ describe("App telemetry first-run gate (P0-1 & P1-2)", () => {
 
     reportPromoClick("deepseek");
     expect(mockedExternalFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("jitters the initial performance check and cancels it on unmount", () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      window.__HERMES_RUNTIME__!.guideState = "completed";
+      const view = render(<MemoryRouter><App /></MemoryRouter>);
+      act(() => vi.advanceTimersByTime(14_999));
+      expect(telemetryMocks.sendPerfTelemetryIfDue).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(1));
+      expect(telemetryMocks.sendPerfTelemetryIfDue).toHaveBeenCalledTimes(1);
+      view.unmount();
+      const second = render(<MemoryRouter><App /></MemoryRouter>);
+      second.unmount();
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(telemetryMocks.sendPerfTelemetryIfDue).toHaveBeenCalledTimes(1);
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("records a canonical route visit only after >= 3s visible dwell, cancels on hide/opt-out, and requires a fresh 3s dwell after re-enable", () => {

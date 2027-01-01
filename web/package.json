@@ -68,6 +68,7 @@
     "rehype-sanitize": "^6.0.0",
     "streamdown": "^2.5.0",
     "sucrase": "^3.35.1",
+    "web-vitals": "^6.2.3",
     "yaml": "^2.8.3"
   },
   "devDependencies": {

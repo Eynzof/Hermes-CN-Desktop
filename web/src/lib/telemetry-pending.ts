@@ -134,7 +134,7 @@ export function isPlausibleTimestamp(value: unknown, now?: number): number | und
   return n;
 }
 
-function withinStoredSizeLimit(raw: unknown): boolean {
+export function withinStoredSizeLimit(raw: unknown): boolean {
   try {
     const json = JSON.stringify(raw);
     return typeof json === "string" && new TextEncoder().encode(json).byteLength <= MAX_STORED_PENDING_BYTES;
@@ -143,7 +143,7 @@ function withinStoredSizeLimit(raw: unknown): boolean {
   }
 }
 
-function validateBatchWindow(
+export function validateBatchWindow(
   rec: Record<string, unknown>,
   bounds?: PendingBatchBounds,
 ): { batchId: string; periodStartMs: number; periodEndMs: number } | null {

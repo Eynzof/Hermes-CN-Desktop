@@ -183,6 +183,7 @@ pub async fn export_debug_bundle(
 }
 
 fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnapshot> {
+    let startup = state.startup.lock()?.snapshot().waterfall;
     let (last_error, process, mut desktop_state) = {
         let inner = state.inner.lock()?;
         let dashboard = inner.dashboard_handle.as_ref();
@@ -212,6 +213,7 @@ fn capture_debug_state(state: &State<'_, AppState>) -> AppResult<DebugStateSnaps
         });
 
         let desktop_state = json!({
+            "startupWaterfall": startup,
             "appVersion": env!("CARGO_PKG_VERSION"),
             "packageName": env!("CARGO_PKG_NAME"),
             "os": std::env::consts::OS,
@@ -1492,7 +1494,10 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
             hermes_home_base: String::new(),
             current_profile: "default?token=privateManifest".into(),
             runtime_info: json!({"stderr": "Authorization: Basic cHJpdmF0ZQ=="}),
-            desktop_state: json!({"lastRuntimeError": "gateway failed ?token=privateError"}),
+            desktop_state: json!({
+                "lastRuntimeError": "gateway failed ?token=privateError",
+                "startupWaterfall": crate::bootstrap::progress::Startup::default().snapshot().waterfall,
+            }),
             selected_env: json!({"HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "privatePassword"}),
             smoke_failure_output: "stderr: API_SERVER_KEY=\"private smoke tail\"\nstdout: https://privateUser:privatePass@host?token=privateSmoke".into(),
         };
@@ -1524,6 +1529,14 @@ FOO_SECRET="a b c" BAR_TOKEN=privateToken OTHER_KEY=privateOther
             assert!(text.contains("***"), "{}: {text}", entry.name());
             if entry.name().ends_with(".json") {
                 serde_json::from_str::<Value>(&text).unwrap();
+            }
+            if entry.name() == "diagnostics/desktop-state.json" {
+                let state: Value = serde_json::from_str(&text).unwrap();
+                let boot = &state["startupWaterfall"];
+                assert_eq!(boot["phase"], "checking-env");
+                assert_eq!(boot["launchKind"], "cold_start");
+                assert!(boot["rustEnvMs"].is_u64());
+                assert!(boot.get("message").is_none());
             }
             if entry.name().ends_with("config.yaml.redacted.txt") {
                 assert!(text.contains("9120"));

@@ -1,6 +1,8 @@
 // 使用统计（Schema v3）。社区版上报到官方统计端点，企业版与纯净版 telemetryUrl 为空，
 // 零外联。默认开启，可在首次引导第 1 步或「高级 → 偏好设置 → 安全与隐私」关闭
 // （hermes.telemetry-enabled）。
+import { sendPerfDaily } from "./telemetry-perf-report";
+export { buildPerfTelemetryPayload, type PerfDailyTelemetryPayload } from "./telemetry-payloads";
 import { fetchExternalJSON } from "./transport";
 import { getUiTurnStatsWindow, readUiValue, writeUiValue } from "./ui-store";
 import {
@@ -738,6 +740,15 @@ export async function sendStabilityTelemetryIfDue(now = Date.now()): Promise<boo
     stabilityTelemetryInFlight = null;
   });
   return stabilityTelemetryInFlight;
+}
+
+export function sendPerfTelemetryIfDue(now = Date.now()): Promise<boolean> {
+  return sendPerfDaily(now, {
+    interval: PING_INTERVAL_MS,
+    floor: ensureUsageFloor,
+    measure: serializeAndMeasure,
+    post,
+  });
 }
 
 export function reportUpdateOutcome(input: UpdateOutcomeInput, now = Date.now()): void {

@@ -34,6 +34,7 @@ import {
 import { useSession, useSessionMessages, useSessions } from "@/hooks/use-sessions";
 import { useSkills } from "@/hooks/use-skills";
 import { useCommandsCatalog } from "@/hooks/use-commands-catalog";
+import { useChatOpenPerf } from "@/lib/telemetry-perf-routes";
 import { useMessageActions } from "@/hooks/use-message-actions";
 import { useCheckpointDrawerState } from "@/hooks/use-checkpoint-drawer-state";
 import { listWorkspaceFsEntries, useWorkspaceGitStatus } from "@/hooks/use-workspace-git-status";
@@ -589,6 +590,7 @@ export function DetailRoute() {
     return hermesUIMessagesToChatMessages(canonical, activeProjectionOptions);
   }, [activeProjectionOptions, isLiveSession, runtime.messages, storedMessages]);
   const recallHistory = useMemo(() => extractRecallHistory(chatMessages), [chatMessages]);
+  useChatOpenPerf(taskId === urlTaskId && (chatMessages.length > 0 || Boolean(messagesData)));
   const btw = useBtwSession({ ownerProfile, taskId, restSessionId, runtimeSessionId, sessionWorkspace: effectiveWorkspace, chatMessages, ensureGatewaySession, branchLiveSession, createBranchSession });
 
   const commandsCatalog = useCommandsCatalog({

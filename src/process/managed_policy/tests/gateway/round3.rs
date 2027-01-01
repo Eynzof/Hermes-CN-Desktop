@@ -335,7 +335,7 @@ pub(super) async fn assert_views(
     running: bool,
 ) {
     let control = runtime_manager::get_desktop_control_state(app.state()).unwrap();
-    let config = crate::commands::gateway::get_runtime_config(app.state()).unwrap();
+    let config = crate::commands::gateway::get_runtime_config(app.state(), None).unwrap();
     let info = runtime_manager::runtime_info(app.state()).await.unwrap();
     assert_eq!(control.running, running);
     assert_eq!(control.lifecycle_state, expected);

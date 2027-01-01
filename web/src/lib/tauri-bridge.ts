@@ -6,6 +6,7 @@ import { matchesAction } from "./keymap";
 // existing call sites (settings.tsx, projects.tsx, goose-composer.tsx, etc.)
 // work without any changes.
 
+import { markBridgeAnchor, markVersionVerified } from "./startup-perf";
 import type { StartupStatus } from "./tauri-bridge-parts/startup-progress";
 import { detectHostOS, runtime } from "./runtime";
 import { externalMemory } from "./tauri-bridge-parts/external-memory";
@@ -676,6 +677,7 @@ interface BootConfig {
   hostArch?: string;
   platformArch?: string;
   startup?: StartupStatus;
+  startupSampleClaimed?: boolean;
   managedRuntimeError?: string;
 }
 
@@ -769,7 +771,10 @@ async function waitForBootstrap(initial: BootConfig, overlay: BootstrapOverlay):
     if (settled) return;
     listen<StartupStatus>("runtime-status", ({ payload }) => {
       if (settled) return;
-      if (payload.phase === "error") return fail(payload.message);
+      if (payload.phase === "error") {
+        latestConfig = { ...latestConfig, startup: payload };
+        return fail(payload.message);
+      }
       lastStage = payload.phase;
       overlay.update(payload.phase, payload.message, payload);
       if (payload.phase === "ready" || payload.phase === "ready-offline") void check();
@@ -881,7 +886,7 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
   let coldStartFailure: { message: string; stage?: string; forced?: boolean } | undefined;
 
   if (forcedPe) {
-    config = await invokeCommand<BootConfig>("get_runtime_config").catch(
+    config = await invokeCommand<BootConfig>("get_runtime_config", { claimStartup: true }).catch(
       (): BootConfig => ({
         apiBaseUrl: "",
         gatewayUrl: "",
@@ -892,8 +897,9 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
     );
     coldStartFailure = { message: "已手动进入 PE 修复模式", stage: "forced-pe", forced: true };
   } else {
-    config = await invokeCommand<BootConfig>("get_runtime_config");
+    config = await invokeCommand<BootConfig>("get_runtime_config", { claimStartup: true });
   }
+  const claimed = config.startupSampleClaimed === true && config.guideState !== "pending";
 
   // Dev mode: WebView loads from Vite dev server (http://localhost:9545).
   // Don't set apiBaseUrl/gatewayUrl — let the browser use relative URLs that
@@ -922,6 +928,7 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
     if (!overlay) splash.dismiss();
   }
 
+  markBridgeAnchor(config.startup, claimed);
   // Mount the bridge before the version gate so that a mismatch can use the
   // native fatal-error dialog via hermesDesktop.fatalErrorAndExit. The bridge
   // is fully functional through Tauri invoke; window.__HERMES_RUNTIME__ is set
@@ -970,6 +977,7 @@ export async function installTauriBridge(overlay?: BootstrapOverlay): Promise<vo
     }
   }
 
+  markVersionVerified(Boolean(backendRecoveryReason));
   // Attached local/remote mode must keep the real URLs even in Vite dev: the
   // Vite proxy targets the managed dashboard port (9120), so relative URLs
   // would route traffic to the wrong backend. Managed dev still hides URLs and

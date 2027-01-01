@@ -1,3 +1,4 @@
+import { measurePerfRequest } from "./telemetry-perf";
 import { getDefaultStore } from "jotai";
 import { runtime } from "./runtime";
 import { debugBus } from "./debug-bus";
@@ -180,9 +181,12 @@ export async function fetchJSON<T>(
   }
   await ensureBackendCompatible();
   if (shouldUseNativeIpc(path)) {
-    return fetchViaElectron(path, init, parser);
+    return measurePerfRequest(path, init?.signal, () => fetchViaElectron(path, init, parser));
   }
+  return measurePerfRequest(path, init?.signal, () => fetchViaBrowser(path, init, parser));
+}
 
+async function fetchViaBrowser<T>(path: string, init?: RequestInit, parser?: Parser<T>): Promise<T> {
   const res = await fetch(runtime.getApiUrl(path), {
     credentials: "same-origin",
     ...init,

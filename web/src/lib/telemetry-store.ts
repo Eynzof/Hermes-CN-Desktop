@@ -5,6 +5,9 @@
 // state lives inside `hermes.telemetry-monthly-id` under a strictly validated,
 // bounded `v3` record alongside top-level `{ month, id }`.
 import {
+  validatePerfMetrics, validatePendingPerfBatch, type PerfMetric, type StoredPendingPerfBatch,
+} from "./telemetry-perf-contract";
+import {
   isValidGeneratedDeviceId,
   safeIsDemoMode,
   safeIsUiStoreReady,
@@ -109,6 +112,11 @@ export interface TelemetryV3GlobalState {
   featureLastReceiptUtcDay?: string;
   featurePending?: StoredPendingFeatureBatch;
   featureRetry?: TelemetryRetryState;
+  perf?: PerfMetric[];
+  perfLastSentAt?: number;
+  perfLastReceiptUtcDay?: string;
+  perfPending?: StoredPendingPerfBatch;
+  perfRetry?: TelemetryRetryState;
   stability?: StoredStabilityBucket[];
   stabilityLastSentAt?: number;
   stabilityLastReceiptUtcDay?: string;
@@ -185,6 +193,17 @@ function sanitizeV3State(raw: unknown, now?: number): TelemetryV3GlobalState {
   if (featurePending) out.featurePending = featurePending;
   const featureRetry = sanitizeRetryState(raw.featureRetry, now);
   if (featureRetry) out.featureRetry = featureRetry;
+
+  const perf = validatePerfMetrics(raw.perf);
+  if (perf) out.perf = perf;
+  const perfLastSentAt = isPlausibleTimestamp(raw.perfLastSentAt, now);
+  if (perfLastSentAt !== undefined) out.perfLastSentAt = perfLastSentAt;
+  const perfLastReceiptUtcDay = validUtcDay(raw.perfLastReceiptUtcDay, now);
+  if (perfLastReceiptUtcDay) out.perfLastReceiptUtcDay = perfLastReceiptUtcDay;
+  const perfPending = validatePendingPerfBatch(raw.perfPending);
+  if (perfPending) out.perfPending = perfPending;
+  const perfRetry = sanitizeRetryState(raw.perfRetry, now);
+  if (perfRetry) out.perfRetry = perfRetry;
 
   if (Array.isArray(raw.stability)) out.stability = raw.stability as StoredStabilityBucket[];
   const stabilityLastSentAt = isPlausibleTimestamp(raw.stabilityLastSentAt, now);
@@ -275,7 +294,7 @@ export function readGlobalV3State(now?: number): TelemetryV3GlobalState {
 }
 
 /** Raw check whether an unvalidated pending entry exists on disk (so corrupt entries can be cleaned up). */
-export function hasRawPendingField(field: "featurePending" | "stabilityPending" | "tokenPending"): boolean {
+export function hasRawPendingField(field: "perfPending" | "featurePending" | "stabilityPending" | "tokenPending"): boolean {
   const rawV3 = readRawMonthlyRecord()?.v3;
   return isPlainObj(rawV3) && rawV3[field] !== undefined;
 }
@@ -314,7 +333,7 @@ function buildCleanReenableMonthlyRecord(now: number, prevId?: string): MonthlyI
   return {
     month: telemetryMonth(now),
     id,
-    v3: { version: TELEMETRY_V3_STATE_VERSION, featureLastSentAt: now, stabilityLastSentAt: now },
+    v3: { version: TELEMETRY_V3_STATE_VERSION, featureLastSentAt: now, stabilityLastSentAt: now, perfLastSentAt: now },
   };
 }
 
