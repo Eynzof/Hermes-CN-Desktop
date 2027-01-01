@@ -12,7 +12,7 @@ Hermes Agent CN Desktop 是 Hermes Agent 中文社区推出的桌面客户端，
 
 官网与下载页见 [desktop.hermesagent.org.cn](https://desktop.hermesagent.org.cn)。桌面端隶属于 [Hermes Agent 中文社区](https://hermesagent.org.cn) 生态，社区主站提供中文文档、实践指南、社群入口和更多生态项目。
 
-> 当前版本是 `v1.1.1`（内置 `runtime-v1.0.3-cn.19` 与开箱内置个人记忆星图 `WanderMemory v0.2.1`）。完整更新内容见 [v1.1.1 发布说明](./docs/release/notes/v1.1.1.md)。
+> 当前版本是 `v1.1.2`（内置 `runtime-v1.0.3-cn.20` 与开箱内置个人记忆星图 `WanderMemory v0.2.1`）。完整更新内容见 [v1.1.2 发布说明](./docs/release/notes/v1.1.2.md)。
 
 ## ❤️赞助商
 
@@ -108,7 +108,7 @@ Hermes Agent 已经提供本地 Dashboard。本仓库专注于 Dashboard 之外�
 - **Bot 模式、多档案隔离与主流消息平台接入**：支持多智能体独立档案并行对话、小团子头像自定义、智能体卡片直达会话、常驻后台网关与开机自启（默认关），提供飞书、个人微信、企业微信、钉钉、QQ 机器人与 Telegram 图形化接入引导。
 - **多 Agent 群聊、蜂群协作与原生看板**：支持多角色群聊 `@` 接力协作、Swarm / Zerg 蜂群模式与子代理续接、`/goal` 长目标与 `/loop` 循环调度，以及应用内原生看板自动认领流转。
 - **电脑操控、全局代理、内置终端与轻量改动**：支持国内镜像一键拉取 `cua-driver` 开启电脑操控、按栈分流的全局网络代理、高级命令行与右侧终端三态融合、工作区轻量 Git 改动摘要与安全提交、统一图片/文件预览器、HEIC/HEIF 自动转图、冷启动 5 步进度条与极简离线 PE 自救，以及手机局域网 Web 抽屉适配。
-- **内置 `1.0.3-cn.19` 社区内核与强绑定更新**：内置 `Hermes-CN-Core`（`runtime-v1.0.3-cn.19`），支持前缀缓存工具面冻结、智能收敛门、探索/委派预算、外部约束账本、上下文占用分析器与签名社区中文技能库；桌面端与内核强绑定单步升级，支持 Ed25519 签名校验与国内 CNB 加速分发。
+- **内置 `1.0.3-cn.20` 社区内核与强绑定更新**：内置 `Hermes-CN-Core`（`runtime-v1.0.3-cn.20`），支持前缀缓存工具面冻结、智能收敛门、探索/委派预算、外部约束账本、上下文占用分析器与签名社区中文技能库；桌面端与内核强绑定单步升级，支持 Ed25519 签名校验与国内 CNB 加速分发。
 - **面向 Agent 的完整 UI**：支持按回合编号合并的流式聊天、附件、MCP 工具、Skills、Memory、Profiles、定时任务（含新结果通知）、模型收藏、LaTeX/Mermaid 渲染、`/analytics` 用量统计和运行时健康面板。
 - **中文模型与平台生态**：覆盖主流云端模型服务商（含火山方舟 Ark 等）和 Ollama、vLLM、LM Studio、llama.cpp 等本地部署方案；更多中文生态内容见 [Hermes Agent 中文社区](https://hermesagent.org.cn)。
 - **网关连接与后台运行**。Rust 代理 REST 和上传，通过 `/api/ws` 收发事件。切换档案保留主连接。普通退出和切换连接模式保留后台网关，停止服务、重启或更新时才协调退出。
@@ -120,14 +120,14 @@ Hermes Agent 已经提供本地 Dashboard。本仓库专注于 Dashboard 之外�
 
 安装包可以从 [桌面端官网](https://desktop.hermesagent.org.cn) 下载，也会同步发布在 [GitHub Releases](https://github.com/Eynzof/Hermes-CN-Desktop/releases) 页面。
 
-当前版本（`v1.1.1`）全四端安装包如下：
+当前版本（`v1.1.2`）全四端安装包如下：
 
-- macOS Apple Silicon（公证）：`Hermes_Agent_CN_Desktop_1.1.1_aarch64.dmg` / `Hermes.Agent.CN.Desktop_1.1.1_aarch64-macos-portable.zip`
-- macOS Intel（公证）：`Hermes_Agent_CN_Desktop_1.1.1_x64.dmg` / `Hermes.Agent.CN.Desktop_1.1.1_x64-macos-portable.zip`
-- Windows x64：`Hermes_Agent_CN_Desktop_1.1.1_x64-setup.exe` / `Hermes.Agent.CN.Desktop_1.1.1_x64-windows-portable.zip`
-- Linux x64：`Hermes_Agent_CN_Desktop_1.1.1_amd64.deb` / `Hermes_Agent_CN_Desktop_1.1.1_amd64.AppImage`
+- macOS Apple Silicon（公证）：`Hermes_Agent_CN_Desktop_1.1.2_aarch64.dmg` / `Hermes.Agent.CN.Desktop_1.1.2_aarch64-macos-portable.zip`
+- macOS Intel（公证）：`Hermes_Agent_CN_Desktop_1.1.2_x64.dmg` / `Hermes.Agent.CN.Desktop_1.1.2_x64-macos-portable.zip`
+- Windows x64：`Hermes_Agent_CN_Desktop_1.1.2_x64-setup.exe` / `Hermes.Agent.CN.Desktop_1.1.2_x64-windows-portable.zip`
+- Linux x64：`Hermes_Agent_CN_Desktop_1.1.2_amd64.deb` / `Hermes_Agent_CN_Desktop_1.1.2_amd64.AppImage`
 
-以上四平台安装包均已预置 `Hermes-CN-Core`（`runtime-v1.0.3-cn.19`）与 `WanderMemory v0.2.1` 插件，安装后开箱即用，无需手动配置 Python 环境。
+以上四平台安装包均已预置 `Hermes-CN-Core`（`runtime-v1.0.3-cn.20`）与 `WanderMemory v0.2.1` 插件，安装后开箱即用，无需手动配置 Python 环境。
 
 ### 自建 HTTPS 模型服务刷新失败
 

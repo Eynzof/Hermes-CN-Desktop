@@ -1,7 +1,56 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2027-01-01",
+  "updatedAt": "2027-01-02",
   "releases": [
+    {
+      "version": "1.1.2",
+      "date": "2027-01-02",
+      "summary": "内置 1.0.3-cn.20 与 WanderMemory v0.2.1：3D 银河星图、豆包单 Key 原生全双工实时语音、内置浏览器离线可用、15 款编程 CLI、结构化气泡附件及全模型思考深度自适应。",
+      "kernelVersion": "1.0.3-cn.20",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Desktop/releases/tag/v1.1.2",
+      "items": [
+        {
+          "category": "feature",
+          "title": "个人记忆星图 3D 银河视图（WanderMemory）",
+          "description": "记忆星图升级 WebGL2 3D 银河漫游与星域层次展示，低配或无 WebGL2 环境自动平滑降级为 Canvas 2D 知识图谱。"
+        },
+        {
+          "category": "feature",
+          "title": "火山引擎豆包单 Key 原生全双工实时语音通话",
+          "description": "语音设置收口为单 API Key 接入，补齐原生双向音频通道与 16k/24k 音频管线，在对话页挂载实时语音通话控制条。"
+        },
+        {
+          "category": "feature",
+          "title": "内置浏览器自动化开箱即用与 15 款编程 CLI 支持",
+          "description": "内置社区内核直接集成浏览器自动化工具链免系统 Python；编程 Agent 扩展至 15 款主流与国内大厂 CLI，配齐官方品牌图标、紧凑双列卡片与 9 款离线委派技能。"
+        },
+        {
+          "category": "feature",
+          "title": "用户消息结构化附件卡片、拖入文件夹与大附件保护",
+          "description": "已发用户消息与输入框统一升级为结构化文件/文件夹/图片与长文本卡片，彻底清除气泡与侧栏原始附件标记；支持直接拖入本地文件夹发送，并将附件上限提升至图片 25 MB / 普通文件 50 MB（超限局部拒绝不误断内核连接）。"
+        },
+        {
+          "category": "feature",
+          "title": "多档案技能一键同步恢复与统计直达定位",
+          "description": "技能中心接通真实内置与精选技能同步，为非默认档案提供「一键恢复内置与精选技能」入口；技能统计「最常调用」与「调用排行」支持点击直跳对应技能并自动滚动定位。"
+        },
+        {
+          "category": "improvement",
+          "title": "全站通知横幅升级、PE 纯白锁死与官方社区群二维码",
+          "description": "统一重构全站顶部通知条与行内横幅；PE 离线救援模式锁定高对比纯白界面并新增热下发「社区交流群」页，应用内反馈弹窗同步内置官方四群二维码。"
+        },
+        {
+          "category": "improvement",
+          "title": "高密度本机环境折叠、侧栏智能体展开与局域网 HTTP 测速",
+          "description": "本机环境页路径默认折叠提升同屏密度，左侧智能体行支持直接展开历史对话，看板切换为全宽视图，模型测速与诊断支持本机及局域网 HTTP 端点，并同步更新桌面版自我介绍技能。"
+        },
+        {
+          "category": "fix",
+          "title": "全模型思考深度自适应与关键稳定性集中修复",
+          "description": "根治 DeepSeek V4.1 与自定义端点思考深度 400 报错并自动降级；解除已归档/旧凭据失效会话无法切换模型死锁；修复浏览器配置页慢加载、Windows 检索崩溃、旧 WebView2 缺 `URL.canParse`、弹窗长列表滚轮失效、MCP 长命令溢出、顶栏字母 `g` 切底及微信过期重连风暴。"
+        }
+      ]
+    },
     {
       "version": "1.1.1",
       "date": "2027-01-01",
@@ -341,6 +390,39 @@
     }
   ],
   "coreReleases": [
+    {
+      "version": "1.0.3-cn.20",
+      "date": "2027-01-02",
+      "summary": "内置浏览器离线全包可用、DeepSeek V4.1 与全模型思考深度自动降级、旧凭据会话解锁切模型、多档案技能同步接口、刹停微信重连风暴、9 款编程 CLI 委派技能与开源合规加固。",
+      "releaseUrl": "https://github.com/Eynzof/Hermes-CN-Core/releases/tag/runtime-v1.0.3-cn.20",
+      "items": [
+        {
+          "category": "feature",
+          "title": "内置浏览器工具链离线随包可用",
+          "description": "在四平台冻结运行时中直接集成浏览器自动化执行组件与检验探针，无需外部系统 Python 即可完成真实网页交互与截图回看。"
+        },
+        {
+          "category": "feature",
+          "title": "DeepSeek V4.1 与全模型思考深度自适应兼容",
+          "description": "自定义端点未设思考深度时不再强制注入 `medium`，精准识别各服务商思考深度 400 拒绝响应并自动去重降级与短期缓存。"
+        },
+        {
+          "category": "feature",
+          "title": "多档案技能同步接口、9 款编程 CLI 技能与自我介绍技能更新",
+          "description": "启动按档案自动补齐必选技能并新增 `POST /api/skills/sync` 恢复接口；新增 9 款主流与国内大厂编程 CLI 离线委派技能，并同步更新社区桌面版全量功能导览手册。"
+        },
+        {
+          "category": "improvement",
+          "title": "豆包单 API Key 支持、浏览器设置页提速与开源合规加固",
+          "description": "豆包实时语音与识别合成收口单 API Key 鉴权；消除非默认档案首次打开浏览器设置页触发全量内置插件冷扫卡顿；剔除非必要传递依赖并补齐第三方开源许可声明与打包门禁。"
+        },
+        {
+          "category": "fix",
+          "title": "旧凭据会话切模型解锁、刹停微信重连风暴与 Windows 检索修复",
+          "description": "允许已归档或原凭据失效对话安全切换至可用模型并脱敏透传切模型失败原因；内核层刹停微信等平台会话过期无限重连风暴，回迁切模型车道隔离与共享客户端保护，并修复 Windows `search_files` 进程组调用崩溃。"
+        }
+      ]
+    },
     {
       "version": "1.0.3-cn.19",
       "date": "2027-01-01",

@@ -153,9 +153,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Eynzof/Hermes-CN-Core
-          # Pin the latest published stable Core runtime (currently v1.0.3-cn.17;
+          # Pin the latest stable Core runtime (v1.0.3-cn.20;
           # bump when the next stable runtime tag is published).
-          ref: c45a3d901500227a1b087b18b59086647719827e
+          ref: 59c3d34741fb7b52382c680892a6d0cce2a74933
           path: Hermes-CN-Core
 
       - uses: pnpm/action-setup@v4

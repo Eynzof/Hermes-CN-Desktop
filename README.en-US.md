@@ -12,7 +12,7 @@ Hermes Agent CN Desktop is a desktop client from the Hermes Agent Chinese commun
 
 Official site and downloads: [desktop.hermesagent.org.cn](https://desktop.hermesagent.org.cn). The desktop app is part of the [Hermes Agent Chinese Community](https://hermesagent.org.cn) ecosystem, where the main site links to Chinese docs, practice guides, community entry points, and more ecosystem projects.
 
-> Current release: `v1.1.1` (bundling `runtime-v1.0.3-cn.19` and built-in `WanderMemory v0.2.1`). See [v1.1.1 release notes](./docs/release/notes/v1.1.1.md).
+> Current release: `v1.1.2` (bundling `runtime-v1.0.3-cn.20` and built-in `WanderMemory v0.2.1`). See [v1.1.2 release notes](./docs/release/notes/v1.1.2.md).
 
 ## ❤️ Sponsor
 
@@ -108,7 +108,7 @@ This repository is the desktop shell. The agent runtime and Dashboard source liv
 - **Bot Mode, Multi-Profile Isolation & Messaging Platforms**: isolated multi-profile agents with per-profile session drilldown, customizable avatars, persistent background gateway, and guided setup for Feishu, WeChat, WeCom, DingTalk, QQ Bot, and Telegram.
 - **Multi-Agent Group Chat, Swarm/Zerg & Native Kanban**: multi-role group chats with `@` handoffs, Swarm/Zerg orchestration and subagent continuation, `/goal` & `/loop` automation, and a native Kanban board with automatic agent claiming.
 - **Computer Use, Global Proxy, Embedded Terminal & Unified Previewer**: one-click `cua-driver` computer use via domestic mirrors, stack-aware global network proxy, unified CLI & right-rail terminal, lightweight workspace Git diff/commit panel, unified image/artifact previewer, automatic HEIC/HEIF conversion, cold-start progress & offline PE rescue mode, and mobile LAN web drawer layout.
-- **Bundled `1.0.3-cn.19` community core**: ships `Hermes-CN-Core` (`runtime-v1.0.3-cn.19`) with prompt-cache tool-surface freezing, convergence gates, signed Chinese community skills registry, single-step desktop+core updates with Ed25519 verification, and CNB mirror acceleration.
+- **Bundled `1.0.3-cn.20` community core**: ships `Hermes-CN-Core` (`runtime-v1.0.3-cn.20`) with prompt-cache tool-surface freezing, convergence gates, signed Chinese community skills registry, single-step desktop+core updates with Ed25519 verification, and CNB mirror acceleration.
 - **Agent-first UI**: turn-merged streaming chat, attachments, MCP tools, skills, memory, profiles, scheduled tasks with result notifications, favorite models, LaTeX/Mermaid rendering, `/analytics` usage views, and runtime health panels.
 - **Chinese model and platform ecosystem**: support for major cloud model providers (including Volcengine Ark) plus local deployments such as Ollama, vLLM, LM Studio, and llama.cpp; see the [Hermes Agent Chinese Community](https://hermesagent.org.cn) for more Chinese ecosystem content.
 - **Gateway connections and background operation**. Rust proxies REST and uploads and connects to `/api/ws`. Switching profiles keeps the connection open. Quitting the desktop or changing connection mode leaves the managed gateway running. Stop, restart and update actions coordinate a controlled shutdown.
@@ -117,14 +117,14 @@ This repository is the desktop shell. The agent runtime and Dashboard source liv
 
 Installers are available from the [desktop website](https://desktop.hermesagent.org.cn) and are also published on the [GitHub Releases](https://github.com/Eynzof/Hermes-CN-Desktop/releases) page.
 
-The current release (`v1.1.1`) includes all 4 platforms:
+The current release (`v1.1.2`) includes all 4 platforms:
 
-- macOS Apple Silicon (notarized): `Hermes_Agent_CN_Desktop_1.1.1_aarch64.dmg` / `Hermes.Agent.CN.Desktop_1.1.1_aarch64-macos-portable.zip`
-- macOS Intel (notarized): `Hermes_Agent_CN_Desktop_1.1.1_x64.dmg` / `Hermes.Agent.CN.Desktop_1.1.1_x64-macos-portable.zip`
-- Windows x64: `Hermes_Agent_CN_Desktop_1.1.1_x64-setup.exe` / `Hermes.Agent.CN.Desktop_1.1.1_x64-windows-portable.zip`
-- Linux x64: `Hermes_Agent_CN_Desktop_1.1.1_amd64.deb` / `Hermes_Agent_CN_Desktop_1.1.1_amd64.AppImage`
+- macOS Apple Silicon (notarized): `Hermes_Agent_CN_Desktop_1.1.2_aarch64.dmg` / `Hermes.Agent.CN.Desktop_1.1.2_aarch64-macos-portable.zip`
+- macOS Intel (notarized): `Hermes_Agent_CN_Desktop_1.1.2_x64.dmg` / `Hermes.Agent.CN.Desktop_1.1.2_x64-macos-portable.zip`
+- Windows x64: `Hermes_Agent_CN_Desktop_1.1.2_x64-setup.exe` / `Hermes.Agent.CN.Desktop_1.1.2_x64-windows-portable.zip`
+- Linux x64: `Hermes_Agent_CN_Desktop_1.1.2_amd64.deb` / `Hermes_Agent_CN_Desktop_1.1.2_amd64.AppImage`
 
-All four platform packages ship with `Hermes-CN-Core` (`runtime-v1.0.3-cn.19`) and `WanderMemory v0.2.1` pre-bundled for out-of-the-box setup.
+All four platform packages ship with `Hermes-CN-Core` (`runtime-v1.0.3-cn.20`) and `WanderMemory v0.2.1` pre-bundled for out-of-the-box setup.
 
 ## Requirements for development
 
