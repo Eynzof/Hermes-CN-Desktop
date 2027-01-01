@@ -1,5 +1,7 @@
 //! Shared Core WebSocket dialer. The same identity snapshot covers both attempts.
 //! Never publish a refreshed credential until its handshake succeeds.
+mod interactive;
+
 use crate::connection::ConnectionMode;
 use crate::error::{AppError, AppResult};
 use crate::process::dashboard::{
@@ -154,9 +156,11 @@ pub(crate) fn stale() -> AppError {
 
 pub type GatewayWebSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
+pub(crate) const TRANSCRIBE_STREAM_PATH: &str = "/api/audio/transcribe-stream";
+
 /// Another Core WebSocket on the same dashboard, opened with the gateway's own
 /// auth: `path` replaces `/api/ws` (any remote path prefix is kept) and `query`
-/// is appended after the credential. Used by the kanban events relay.
+/// is appended after the credential. Used by the kanban events and live voice relays.
 pub struct CoreSocket {
     pub path: &'static str,
     pub query: Vec<(String, String)>,
@@ -214,59 +218,24 @@ pub fn ws_http_status(err: &tokio_tungstenite::tungstenite::Error) -> Option<u16
 /// control-socket ticket (originless):
 /// - Main `/api/ws` (`socket == None`): `interactive` (`scope: "host"`) via
 ///   `Sec-WebSocket-Protocol: hermes-gateway-v1, hermes-gateway-ticket.<ticket>`.
-/// - Plugin sockets (`socket == Some(...)`): `native-http` via header
+/// - Audio uses the same subprotocol with the ticket minted for the selected home.
+/// - Plugin sockets: `native-http` via header
 ///   `X-Hermes-Gateway-Ticket: <ticket>` (matching Core `native_http.py::redeem_native_ws`).
 pub async fn connect_native_gateway_socket(
     native: &crate::process::gateway_control::NativeGatewayClient,
     socket: Option<&CoreSocket>,
 ) -> Result<GatewayWebSocket, CoreConnectError> {
-    use crate::process::gateway_control::{
-        build_native_gateway_ws_url, gateway_ws_subprotocol_header, GatewayTicketPurpose,
-        GATEWAY_WS_PROTOCOL,
-    };
+    use crate::process::gateway_control::{build_native_gateway_ws_url, GatewayTicketPurpose};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::header::{HeaderName, HeaderValue};
 
     let origin = &native.endpoint().api_origin;
     match socket {
-        None => {
-            let ticket = native
-                .mint_ticket(
-                    GatewayTicketPurpose::Interactive,
-                    None,
-                    Duration::from_secs(5),
-                )
-                .await
-                .map_err(|err| {
-                    CoreConnectError::from(AppError::GatewayWs(format!(
-                        "无法获取实时连接凭据：{err}"
-                    )))
-                })?;
-            let ws_url = build_native_gateway_ws_url(origin, "/api/ws", &[]).map_err(ws_error)?;
-            let mut req = ws_url.into_client_request().map_err(ws_error)?;
-            let subprotocol = gateway_ws_subprotocol_header(&ticket);
-            req.headers_mut().insert(
-                HeaderName::from_static("sec-websocket-protocol"),
-                HeaderValue::from_str(&subprotocol).map_err(ws_error)?,
-            );
-            let (ws, resp) = connect(req).await.map_err(|err| CoreConnectError {
-                http_status: ws_http_status(&err),
-                // Local native Gateway HTTP 401/403 (e.g. draining 1013
-                // rejected before accept, or restarting ticket store) is
-                // retryable — never surface OAuth AuthSessionExpired / 4401.
-                error: ws_error(err),
-            })?;
-            let echoed = resp
-                .headers()
-                .get("sec-websocket-protocol")
-                .and_then(|v| v.to_str().ok());
-            if echoed != Some(GATEWAY_WS_PROTOCOL) {
-                return Err(CoreConnectError::from(AppError::GatewayWs(
-                    "本地服务不支持所需的实时连接协议，请检查内核版本".into(),
-                )));
-            }
-            Ok(ws)
-        }
+        None
+        | Some(CoreSocket {
+            path: TRANSCRIBE_STREAM_PATH,
+            ..
+        }) => interactive::dial(native, socket).await,
         Some(plugin_socket) => {
             let profile = plugin_socket
                 .query
@@ -530,6 +499,22 @@ mod tests {
         assert!(next.export_cookies().is_empty());
         assert!(!crate::oauth_session::replace_current(&old, None));
         assert!(crate::oauth_session::replace_current(&next, None));
+    }
+
+    mod audio;
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn audio_upgrade_mints_interactive_for_the_session_home_and_checks_protocol() {
+        for profile in [None, Some("default"), Some("work")] {
+            audio::upgrade(profile, true)
+                .await
+                .expect("matching interactive grant");
+        }
+        let err = audio::upgrade(Some("work"), false)
+            .await
+            .expect_err("missing protocol echo");
+        assert_eq!(err.error.code(), "gateway_ws");
     }
 
     #[cfg(unix)]

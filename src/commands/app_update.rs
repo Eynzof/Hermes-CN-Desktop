@@ -1496,6 +1496,7 @@ fn detach_after_drain(state: &AppState) -> Result<(), String> {
         inner.detach();
         drop(inner);
         crate::commands::kanban_events::shutdown();
+        crate::commands::voice_live::shutdown();
     }
     Ok(())
 }

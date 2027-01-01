@@ -16,6 +16,9 @@ pub(crate) fn apply_profile_runtime_flags(
     inner: &mut crate::state::AppStateInner,
     sandbox_offline: bool,
 ) {
+    // Soft profile switches and restores keep the multiplexed main link,
+    // but a live call belongs exclusively to the previous profile.
+    crate::commands::voice_live::shutdown();
     inner.yolo_mode = false;
     if let Some(ref sandbox) = inner.preview_sandbox {
         sandbox.set_pure_offline(sandbox_offline);
@@ -122,6 +125,7 @@ pub(crate) async fn stop_current_dashboard(
 pub(crate) fn detach_dashboard(state: &AppState) -> Result<(), AppError> {
     state.inner.lock()?.detach();
     crate::commands::kanban_events::shutdown();
+    crate::commands::voice_live::shutdown();
     Ok(())
 }
 
