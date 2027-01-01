@@ -34,11 +34,60 @@
   color: var(--h-text);
 }
 
+.rosterGroup {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rosterGroup .rosterRow {
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 8px 4px;
+}
+
+.rosterGroup .rosterExpandBtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--h-radius-xs);
+  background: transparent;
+  color: var(--h-sidebar-fg-muted);
+  cursor: pointer;
+  transition:
+    color var(--h-duration-fast) var(--h-ease-standard),
+    background-color var(--h-duration-fast) var(--h-ease-standard);
+}
+
+.rosterGroup .rosterExpandBtn:hover,
+.rosterGroup .rosterExpandBtn:focus-visible {
+  color: var(--h-sidebar-fg-active);
+  background: var(--h-bg-chip);
+}
+
+.rosterChevron {
+  display: block;
+  flex: 0 0 auto;
+  transform-origin: center;
+  transform: rotate(0deg);
+  transition: transform var(--h-duration-slow) var(--h-ease-move);
+}
+
+.rosterChevron[data-open="true"] {
+  transform: rotate(90deg);
+}
+
 .rosterRowTrigger {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   padding: 0;
   border: 0;
@@ -52,7 +101,8 @@
 .rosterAvatar {
   flex: 0 0 auto;
   display: inline-flex;
-  padding-top: 4px;
+  align-items: center;
+  justify-content: center;
 }
 
 .rosterPreview {
@@ -124,6 +174,10 @@
   .rosterStatusDot[data-status="running"],
   .rosterStatusDot[data-status="waiting"] {
     animation: none;
+  }
+
+  .rosterChevron {
+    transition: none;
   }
 }
 

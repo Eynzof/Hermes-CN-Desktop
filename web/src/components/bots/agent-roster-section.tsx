@@ -1,13 +1,14 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "jotai";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { SessionSummary } from "@hermes/protocol";
-import { Popover } from "@hermes/shared-ui";
+import { Button, Popover } from "@hermes/shared-ui";
 import {
   AiModelIcon,
   AiSoulIcon,
   ChatEditIcon,
   ChatMoreIcon,
+  CtrlChevronRightIcon,
   CtrlPlusIcon,
   UiEyeOffIcon,
 } from "@hermes/icons";
@@ -29,13 +30,16 @@ import {
   rememberedAgentCanonicalSession,
   type Agent,
 } from "@/lib/bots/roster";
+import { sessionProfileOf } from "@/lib/session-profile";
 import { cliDelegationsBySessionAtom } from "@/stores/cli-delegations";
 import { subagentsBySessionAtom } from "@/stores/subagents";
+import { activeProfileAtom } from "@/stores/ui";
 import sidebar from "@/components/app-shell/workbench-sidebar.module.css";
 import menu from "@/components/session-actions/session-actions.module.css";
 import { AgentAvatar } from "./agent-avatar";
 import type { BlobMotionState } from "./blob-avatar";
 import { useAgentDialogs, type AgentDialogKind } from "./agent-profile-card";
+import { AgentSidebarSessions } from "./agent-sidebar-sessions";
 import s from "./bots.module.css";
 
 const IDLE_AGENT_VISUAL_STATE: SessionVisualState = {
@@ -233,7 +237,11 @@ function AgentRow({
   agent,
   active,
   opening,
+  expanded,
+  activeSessionId,
+  activeOwner,
   liveStatus,
+  onToggleExpand,
   onOpen,
   onHide,
   onEdit,
@@ -242,7 +250,11 @@ function AgentRow({
   agent: Agent;
   active: boolean;
   opening: boolean;
+  expanded: boolean;
+  activeSessionId: string | null;
+  activeOwner: string;
   liveStatus: AgentLiveStatus;
+  onToggleExpand: () => void;
   onOpen: () => void;
   onHide: () => void;
   onEdit: () => void;
@@ -250,6 +262,7 @@ function AgentRow({
   onDialog: (kind: AgentDialogKind) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const panelId = useId();
   const rowRef = useRef<HTMLDivElement | null>(null);
   const { visualState, runtimeSummary } = liveStatus;
   const blobState: BlobMotionState =
@@ -269,103 +282,139 @@ function AgentRow({
   const when = agentActivityText(agent.canonical?.lastActive ?? 0);
   return (
     <div
-      ref={rowRef}
-      className={sidebar.sessionRow}
-      data-active={active ? "true" : undefined}
-      data-visual-status={visualState.status}
+      className={s.rosterGroup}
+      data-agent-name={agent.name}
+      data-expanded={expanded ? "true" : "false"}
     >
-      <button
-        type="button"
-        className={s.rosterRowTrigger}
+      <div
+        ref={rowRef}
+        className={`${sidebar.sessionRow} ${s.rosterRow}`}
         data-active={active ? "true" : undefined}
         data-visual-status={visualState.status}
-        aria-busy={opening ? "true" : undefined}
-        onClick={onOpen}
-        title={`和 ${agent.label} 的常驻对话`}
       >
-        <span className={s.rosterAvatar}>
-          <AgentAvatar
-            agent={agent}
-            size={24}
-            tier="interactive"
-            state={blobState}
-            trackRef={rowRef}
+        <Button
+          variant="plain"
+          className={s.rosterExpandBtn}
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          aria-label={expanded ? `收起 ${agent.label} 的会话` : `展开 ${agent.label} 的会话`}
+          data-testid={`agent-sessions-toggle-${agent.name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleExpand();
+          }}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          <CtrlChevronRightIcon
+            size={12}
+            className={s.rosterChevron}
+            data-open={expanded ? "true" : "false"}
+            aria-hidden="true"
           />
-        </span>
-        <div className={sidebar.rowMain}>
-          <div className={sidebar.ttl}>
-            <span className={sidebar.ttlText}>{agent.label}</span>
-          </div>
-          <div className={sidebar.meta}>
-            {statusPresentation.showDot ? (
+        </Button>
+        <button
+          type="button"
+          className={s.rosterRowTrigger}
+          data-active={active ? "true" : undefined}
+          data-visual-status={visualState.status}
+          aria-busy={opening ? "true" : undefined}
+          onClick={onOpen}
+          title={`和 ${agent.label} 的常驻对话`}
+        >
+          <span className={s.rosterAvatar}>
+            <AgentAvatar
+              agent={agent}
+              size={24}
+              tier="interactive"
+              state={blobState}
+              trackRef={rowRef}
+            />
+          </span>
+          <div className={sidebar.rowMain}>
+            <div className={sidebar.ttl}>
+              <span className={sidebar.ttlText}>{agent.label}</span>
+            </div>
+            <div className={sidebar.meta}>
+              {statusPresentation.showDot ? (
+                <span
+                  className={s.rosterStatusDot}
+                  data-status={visualState.status}
+                  role="img"
+                  aria-label={statusPresentation.tooltip}
+                  title={statusPresentation.tooltip}
+                />
+              ) : null}
               <span
-                className={s.rosterStatusDot}
-                data-status={visualState.status}
-                role="img"
-                aria-label={statusPresentation.tooltip}
-                title={statusPresentation.tooltip}
-              />
-            ) : null}
-            <span
-              className={s.rosterPreview}
-              data-status-tone={statusPresentation.liveText ? visualState.status : undefined}
-            >
-              {preview}
-            </span>
-            {when ? <span className={s.rosterWhen}>{when}</span> : null}
+                className={s.rosterPreview}
+                data-status-tone={statusPresentation.liveText ? visualState.status : undefined}
+              >
+                {preview}
+              </span>
+              {when ? <span className={s.rosterWhen}>{when}</span> : null}
+            </div>
           </div>
-        </div>
-      </button>
-      <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            className={sidebar.rowMore}
-            aria-label={`${agent.label} 的操作`}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            <ChatMoreIcon size={16} />
-          </button>
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content
-            className={menu.rowMenu}
-            align="end"
-            side="bottom"
-            sideOffset={4}
-            role="menu"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <Popover.Close asChild>
-              <button type="button" role="menuitem" onClick={onHide}>
-                <UiEyeOffIcon size={12} /> 从侧栏隐藏
-              </button>
-            </Popover.Close>
-            <Popover.Close asChild>
-              <button type="button" role="menuitem" onClick={onEdit}>
-                <ChatEditIcon size={12} /> 编辑智能体
-              </button>
-            </Popover.Close>
-            <Popover.Close asChild>
-              <button type="button" role="menuitem" onClick={() => onDialog("soul")}>
-                <AiSoulIcon size={12} /> 编辑人格
-              </button>
-            </Popover.Close>
-            <Popover.Close asChild>
-              <button type="button" role="menuitem" onClick={() => onDialog("model")}>
-                <AiModelIcon size={12} /> 模型设置
-              </button>
-            </Popover.Close>
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
+        </button>
+        <Popover.Root open={menuOpen} onOpenChange={setMenuOpen}>
+          <Popover.Trigger asChild>
+            <button
+              type="button"
+              className={sidebar.rowMore}
+              aria-label={`${agent.label} 的操作`}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+            >
+              <ChatMoreIcon size={16} />
+            </button>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              className={menu.rowMenu}
+              align="end"
+              side="bottom"
+              sideOffset={4}
+              role="menu"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Popover.Close asChild>
+                <button type="button" role="menuitem" onClick={onHide}>
+                  <UiEyeOffIcon size={12} /> 从侧栏隐藏
+                </button>
+              </Popover.Close>
+              <Popover.Close asChild>
+                <button type="button" role="menuitem" onClick={onEdit}>
+                  <ChatEditIcon size={12} /> 编辑智能体
+                </button>
+              </Popover.Close>
+              <Popover.Close asChild>
+                <button type="button" role="menuitem" onClick={() => onDialog("soul")}>
+                  <AiSoulIcon size={12} /> 编辑人格
+                </button>
+              </Popover.Close>
+              <Popover.Close asChild>
+                <button type="button" role="menuitem" onClick={() => onDialog("model")}>
+                  <AiModelIcon size={12} /> 模型设置
+                </button>
+              </Popover.Close>
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      </div>
+      <AgentSidebarSessions
+        panelId={panelId}
+        profileName={agent.name}
+        label={agent.label}
+        canonical={agent.canonical}
+        expanded={expanded}
+        activeSessionId={activeSessionId}
+        activeOwner={activeOwner}
+        formatTime={agentActivityText}
+      />
     </div>
   );
 }
 
 /**
- * 侧栏的「智能体」一段：每个智能体一行，点开就是它的常驻对话。
+ * 侧栏的「智能体」一段：每个智能体一行，点开就是它的常驻对话，点击左侧箭头展开该档案的其他会话。
  * 还没有智能体时整段不显示，不用 Bot 模式的人侧栏和以前一样。
  */
 export function AgentRosterSection({
@@ -376,19 +425,61 @@ export function AgentRosterSection({
   showHeader?: boolean;
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { visible, hidden } = useAgents();
   const open = useOpenAgentChat();
   const update = useUpdateAgent();
   const dialogs = useAgentDialogs();
+  const globalActiveProfile = useAtomValue(activeProfileAtom) || "default";
   const summaryBySession = useAtomValue(chatSessionSummaryMapAtom);
   const subagentsBySession = useAtomValue(subagentsBySessionAtom);
   const cliDelegationsBySession = useAtomValue(cliDelegationsBySessionAtom);
+  const [expandedByAgent, setExpandedByAgent] = useState<Record<string, boolean>>({});
+  const lastAutoExpandedRef = useRef<string | null>(null);
+
+  const routeProfile = useMemo(
+    () => new URLSearchParams(location.search).get("profile")?.trim() || null,
+    [location.search],
+  );
+  const activeOwner = useMemo(() => {
+    if (routeProfile) return routeProfile;
+    if (activeSessionId) {
+      const remembered = sessionProfileOf(activeSessionId);
+      if (remembered) return remembered;
+    }
+    return globalActiveProfile;
+  }, [activeSessionId, globalActiveProfile, routeProfile]);
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      lastAutoExpandedRef.current = null;
+      return;
+    }
+    const owner = routeProfile || sessionProfileOf(activeSessionId);
+    if (!owner) return;
+    const target = visible.find(
+      (agent) => agent.name === owner && !isAgentChatActive(agent, activeSessionId),
+    );
+    if (!target) return;
+    const key = `${owner}:${activeSessionId}`;
+    if (lastAutoExpandedRef.current === key) return;
+    lastAutoExpandedRef.current = key;
+    setExpandedByAgent((prev) => (prev[owner] === true ? prev : { ...prev, [owner]: true }));
+  }, [activeSessionId, routeProfile, visible]);
+
   const visualInput = useMemo(
     () => ({ summaryBySession, subagentsBySession, cliDelegationsBySession }),
     [cliDelegationsBySession, subagentsBySession, summaryBySession],
   );
 
   if (visible.length === 0 && hidden.length === 0) return null;
+
+  const handleToggleAgent = (agentName: string) => {
+    setExpandedByAgent((prev) => ({
+      ...prev,
+      [agentName]: !prev[agentName],
+    }));
+  };
 
   return (
     <section className={sidebar.section} aria-label="智能体">
@@ -412,7 +503,11 @@ export function AgentRosterSection({
           agent={agent}
           active={isAgentChatActive(agent, activeSessionId)}
           opening={open.isPending && open.variables === agent.name}
+          expanded={Boolean(expandedByAgent[agent.name])}
+          activeSessionId={activeSessionId}
+          activeOwner={activeOwner}
           liveStatus={resolveAgentLiveStatus(agent, visualInput)}
+          onToggleExpand={() => handleToggleAgent(agent.name)}
           onOpen={() => open.mutate(agent.name)}
           onHide={() => update.mutate({ name: agent.name, patch: { hidden: true } })}
           onEdit={() => navigate(`/agents?edit=${encodeURIComponent(agent.name)}`)}

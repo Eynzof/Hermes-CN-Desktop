@@ -8,7 +8,6 @@ import { ContentActionStrip } from "@/components/page-layout/content-action-stri
 import { AgentAvatar, AgentBlobAvatar } from "@/components/bots/agent-avatar";
 import { AgentCreateDialog } from "@/components/bots/agent-create-dialog";
 import { AgentEditDialog } from "@/components/bots/agent-edit-dialog";
-import { AgentSessionsDropdown } from "@/components/bots/agent-sessions-dropdown";
 import { ProfileSoulDialog } from "@/components/profiles/profile-editors";
 import {
   modelChoiceKey,
@@ -245,13 +244,6 @@ function AgentItem({
           </div>
         )}
       </div>
-      <AgentSessionsDropdown
-        profileName={agent.name}
-        label={agent.label}
-        canonical={agent.canonical}
-        isAgent
-        agent={agent}
-      />
     </li>
   );
 }
@@ -308,12 +300,6 @@ function ProfileItem({
           </div>
         </div>
       </div>
-      <AgentSessionsDropdown
-        profileName={profile.name}
-        label={label}
-        canonical={null}
-        isAgent={false}
-      />
     </li>
   );
 }
