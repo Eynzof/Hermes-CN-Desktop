@@ -93,6 +93,9 @@ impl<'a> ArchiveWriter<'a> {
                     ..entry.manifest_entry.clone()
                 });
                 if quarantine {
+                    self.notices.warnings.push(format!(
+                        "无法确认「{rel}」的数据是否完整，已隔离，恢复时会跳过此文件。"
+                    ));
                     self.notices.omissions.push(BackupOmission {
                         path: rel.clone(),
                         reason: "无法确认数据完整，已单独保存".into(),
@@ -118,7 +121,11 @@ impl<'a> ArchiveWriter<'a> {
 
     fn database(&mut self, entry: &PlannedBackupEntry, home: &Path) -> AppResult<Companions> {
         let rel = &entry.manifest_entry.path;
-        let busy = Duration::from_millis(if rel == "state.db" { 5_000 } else { 2_000 });
+        let busy = Duration::from_millis(if rel.eq_ignore_ascii_case("state.db") {
+            5_000
+        } else {
+            2_000
+        });
         let attempt = || -> Result<_, String> {
             let dir = snapshot_directory(home).map_err(|e| e.to_string())?;
             let dest = dir.path().join("snapshot");
@@ -141,11 +148,7 @@ impl<'a> ArchiveWriter<'a> {
             }
             Err(err) => log::warn!("SQLite snapshot failed for {rel}: {err}"),
         }
-        if self.write_file(entry, fs::File::open(&entry.source_path), true, None)? {
-            self.notices.warnings.push(format!(
-                "无法确认「{rel}」的数据是否完整，恢复时会跳过此文件。"
-            ));
-        }
+        self.write_file(entry, fs::File::open(&entry.source_path), true, None)?;
         Ok(Companions::Quarantine)
     }
 
@@ -161,7 +164,8 @@ impl<'a> ArchiveWriter<'a> {
             includes_secrets: true,
             includes_sessions: self.stats.entries.iter().any(|entry| {
                 !entry.quarantined
-                    && (entry.path == "state.db" || entry.path.starts_with("sessions/"))
+                    && (entry.path.eq_ignore_ascii_case("state.db")
+                        || entry.path.starts_with("sessions/"))
             }),
             entries: std::mem::take(&mut self.stats.entries),
             completeness: Completeness::from_omissions(&omissions),
@@ -202,7 +206,7 @@ pub(super) fn write_backup_archive(
     // including extensionless databases detected by their SQLite header.
     let mut databases = BTreeMap::new();
     for omission in &writer.notices.omissions {
-        databases.insert(omission.path.clone(), Companions::Quarantine);
+        databases.insert(omission.path.to_ascii_lowercase(), Companions::Quarantine);
     }
     for entry in planned {
         let rel = &entry.manifest_entry.path;
@@ -213,7 +217,7 @@ pub(super) fn write_backup_archive(
                 .map_err(zip_error)?;
             writer.stats.entries.push(entry.manifest_entry.clone());
         } else if let Some(status) = sidecar_base(rel)
-            .and_then(|base| databases.get(base).copied())
+            .and_then(|base| databases.get(&base).copied())
             .or_else(|| {
                 // An orphaned home sidecar must never be installed next to a
                 // database created later. Nested plain-text .db fixtures are valid.
@@ -230,16 +234,16 @@ pub(super) fn write_backup_archive(
                 }
             }
         } else {
-            let database_name = matches!(
-                entry.source_path.extension().and_then(|s| s.to_str()),
-                Some("db" | "sqlite" | "sqlite3")
-            );
+            let folded = rel.to_ascii_lowercase();
+            let database_name = folded.ends_with(".db")
+                || folded.ends_with(".sqlite")
+                || folded.ends_with(".sqlite3");
             // Known home databases must never bypass SQLite just because the
             // header is damaged. A nested project may use .db for plain text.
-            let database = (database_name && (!rel.contains('/') || !rel.ends_with(".db")))
+            let database = (database_name && (!rel.contains('/') || !folded.ends_with(".db")))
                 || has_sqlite_header(&entry.source_path).unwrap_or(database_name);
             if database {
-                databases.insert(rel.clone(), writer.database(entry, home)?);
+                databases.insert(folded, writer.database(entry, home)?);
             } else {
                 writer.write_file(entry, fs::File::open(&entry.source_path), false, None)?;
             }
@@ -321,7 +325,9 @@ mod tests {
         assert_eq!(stats.total_bytes, 8);
         assert!(file.metadata().unwrap().len() < 4096);
         let dest = temp.path().join("restored");
-        let (manifest, restored) = extract_profile_backup_to_staging(&path, &dest).unwrap();
+        let (manifest, restored) =
+            extract_profile_backup_to_staging(&path, &dest, &BackupDataContract::embedded())
+                .unwrap();
         assert_eq!(manifest.completeness, Completeness::Degraded);
         assert_eq!(manifest.omissions[0].disposition, Disposition::Skipped);
         assert_eq!(manifest.omissions[0].path, "bad");

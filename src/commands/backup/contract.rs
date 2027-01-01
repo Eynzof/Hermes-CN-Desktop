@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::api_proxy::{api_request_from_state, ApiRequestInput};
+use crate::commands::api_proxy::{api_request_from_state_for_caller, ApiCaller, ApiRequestInput};
 use crate::state::AppState;
 
 const MAX_CONTRACT_BYTES: u64 = 512 * 1024;
@@ -53,7 +53,10 @@ impl BackupDataContract {
         Some(policy)
     }
 
-    pub(super) async fn fetch(app: &tauri::AppHandle, state: &AppState) -> Option<Self> {
+    pub(super) async fn fetch(
+        app: &tauri::AppHandle<impl tauri::Runtime>,
+        state: &AppState,
+    ) -> Option<Self> {
         // Rescue can export a home before a managed gateway has started.
         if state.inner.lock().ok()?.api_base_url.is_empty() {
             return None;
@@ -65,17 +68,33 @@ impl BackupDataContract {
             body: None,
             allow_model_endpoint: false,
         };
-        let response = tokio::time::timeout(
-            Duration::from_secs(2),
-            api_request_from_state(app, input, state),
-        )
-        .await
-        .ok()?
-        .ok()?;
+        let request =
+            api_request_from_state_for_caller(app, input, state, ApiCaller::NativeDesktop);
+        let response = match tokio::time::timeout(Duration::from_secs(2), request).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => {
+                log::warn!("Backup contract request failed: {error}");
+                return None;
+            }
+            Err(_) => {
+                log::warn!("Backup contract request timed out");
+                return None;
+            }
+        };
+        // Avoid logging the body: discovery data can contain personal paths.
         if !response.ok {
+            if response.status == 404 {
+                log::debug!("Core has no backup contract endpoint (HTTP 404)");
+            } else {
+                log::warn!("Backup contract request returned HTTP {}", response.status);
+            }
             return None;
         }
-        Self::parse(response.body.as_bytes())
+        let policy = Self::parse(response.body.as_bytes());
+        if policy.is_none() {
+            log::warn!("Core returned an invalid or incompatible backup contract");
+        }
+        policy
     }
 
     pub(super) fn load(root: &Path, fresh: Option<Self>) -> Self {
@@ -131,12 +150,12 @@ impl BackupDataContract {
     }
 
     pub(super) fn shared(&self, rel: &str) -> bool {
-        let name = rel.to_ascii_lowercase();
-        self.installation_shared_files
-            .contains(super::sidecar_base(&name).unwrap_or(&name))
+        let name = super::sidecar_base(rel).unwrap_or_else(|| rel.to_ascii_lowercase());
+        self.installation_shared_files.contains(&name)
     }
 
     pub(super) fn known_sidecar(&self, rel: &str) -> bool {
+        let rel = rel.to_ascii_lowercase();
         self.sqlite_sidecar_suffixes
             .iter()
             .any(|suffix| rel.ends_with(suffix))
@@ -216,6 +235,93 @@ mod tests {
             assert!(!policy.excludes(name, true));
         }
         assert!(!policy.excludes("cache/images/photo.jpg", false));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn native_gateway_ticket_fetches_static_contract_and_preserves_it_on_http_failure() {
+        use crate::process::gateway_control::{GatewayEndpoint, NativeGatewayClient};
+        use pretty_assertions::assert_eq;
+        use serde_json::{json, Value};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = base.join("gateway.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let server = MockServer::start().await;
+        let app = tauri::test::mock_app();
+        let endpoint: GatewayEndpoint = serde_json::from_value(json!({
+            "profile_id": base, "instance_id": "owner", "runtime_protocol": 1,
+            "api_origin": server.uri(), "capabilities": ["session-authority-v1"]
+        }))
+        .unwrap();
+        let state = AppState::new();
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.connection_mode = crate::connection::ConnectionMode::Managed;
+            inner.hermes_home = endpoint.profile_id.clone();
+            inner.hermes_home_base = endpoint.profile_id.clone();
+            inner.api_base_url = server.uri();
+            inner.native_gateway = Some(Arc::new(NativeGatewayClient::new(
+                endpoint,
+                None,
+                vec![],
+                vec![],
+            )));
+        }
+        let mut policy = BackupDataContract::embedded();
+        policy.secret_files.insert("new-secret".into());
+        let mut payload = serde_json::to_value(&policy).unwrap();
+        payload["profiles"] = json!([{"name":"private-profile"}]);
+
+        for status in [200, 403, 404] {
+            let _mock = Mock::given(method("GET"))
+                .and(path("/api/ops/backup-contract"))
+                .and(header("X-Hermes-Gateway-Ticket", "test-ticket"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(&payload))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let issue_ticket = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["verb"], "session-ticket");
+                assert_eq!(req["params"]["purpose"], "native-http");
+                assert_eq!(req["params"]["profile_id"], json!(base));
+                let response = json!({"protocol":1, "id":req["id"], "ok":true, "result":{
+                    "profile_id":base, "instance_id":"owner", "ticket":"test-ticket"
+                }});
+                stream
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+            };
+            let (_, fresh) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(
+                    issue_ticket,
+                    BackupDataContract::fetch(app.handle(), &state)
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(fresh.as_ref(), (status == 200).then_some(&policy));
+            assert_eq!(BackupDataContract::load(&base, fresh), policy);
+            let cached: Value =
+                serde_json::from_slice(&fs::read(base.join(CACHE)).unwrap()).unwrap();
+            assert_eq!(cached, serde_json::to_value(&policy).unwrap());
+        }
     }
 
     #[test]

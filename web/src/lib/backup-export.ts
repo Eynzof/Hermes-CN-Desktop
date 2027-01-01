@@ -8,8 +8,18 @@ export async function exportWithUiSettings(
 ): Promise<BackupExportResult> {
   const saved = await flushUiStore().then(() => true, () => false);
   const result = await exportProfile();
-  if (saved) return result;
-  return { ...result, warnings: [settingsWarning, ...result.warnings] };
+  const warnings = [...(result.warnings ?? [])];
+  if (!saved) warnings.unshift(settingsWarning);
+  // Earlier hosts may count quarantined files without listing them.
+  const listed = new Set(warnings.map((warning) => warning.match(/「(.+)」/)?.[1]));
+  for (const item of result.omissions ?? []) {
+    if (listed.has(item.path)) continue;
+    listed.add(item.path);
+    warnings.push(item.disposition === "salvaged"
+      ? `「${item.path}」已隔离，恢复时会跳过此文件。`
+      : `无法读取「${item.path}」，已跳过。`);
+  }
+  return { ...result, warnings };
 }
 
 export function exportWarning(result: BackupExportResult): string | null {

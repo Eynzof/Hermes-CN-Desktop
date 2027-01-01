@@ -127,7 +127,9 @@ fn single_profile_export_and_legacy_restore_keep_group_chat_at_installation_scop
         .all(|path| !path.contains("shared-state")));
     legacy_zip(&zip, None);
     let restored = tmp.path().join("restored");
-    let (manifest, stats) = extract_profile_backup_to_staging(&zip, &restored).unwrap();
+    let (manifest, stats) =
+        extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded())
+            .unwrap();
     assert_eq!(manifest.completeness, Completeness::Complete);
     assert_eq!(stats.top_level_entries, ["SOUL.md"]);
     assert!(stats.warnings.iter().any(|w| w.contains("跨档案群聊")));
@@ -149,7 +151,8 @@ fn zip64_streamed_hashes_are_verified_including_on_legacy_manifests() {
     let name_bytes = u16::from_le_bytes([archive[26], archive[27]]) as usize;
     assert_eq!(&archive[30 + name_bytes..32 + name_bytes], &[1, 0]);
     let dest = tmp.path().join("restored");
-    let (manifest, stats) = extract_profile_backup_to_staging(&zip, &dest).unwrap();
+    let (manifest, stats) =
+        extract_profile_backup_to_staging(&zip, &dest, &BackupDataContract::embedded()).unwrap();
     assert_eq!(
         manifest.entries[0].sha256,
         Some(format!("{:x}", Sha256::digest(&data)))
@@ -157,7 +160,12 @@ fn zip64_streamed_hashes_are_verified_including_on_legacy_manifests() {
     assert_eq!(stats.total_bytes, data.len() as u64);
     assert_eq!(fs::read(dest.join("large")).unwrap(), data);
     legacy_zip(&zip, Some(&"0".repeat(64)));
-    let err = extract_profile_backup_to_staging(&zip, &tmp.path().join("bad")).unwrap_err();
+    let err = extract_profile_backup_to_staging(
+        &zip,
+        &tmp.path().join("bad"),
+        &BackupDataContract::embedded(),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("清单不一致"));
 }
 
@@ -194,7 +202,105 @@ fn orphaned_home_journal_is_quarantined_even_when_the_base_file_disappears() {
     let stats = export_profile_backup_to_path(&home, "work", &zip).unwrap();
     assert_eq!(stats.omissions[0].disposition, Disposition::Salvaged);
     assert!(zip_names(&zip).contains(&"_salvage/state.db-journal".into()));
+    assert_eq!(
+        stats
+            .warnings
+            .iter()
+            .filter(|w| w.contains("「state.db-journal」") && w.contains("隔离"))
+            .count(),
+        1
+    );
+    assert_eq!(read_backup_manifest(&zip).unwrap().warnings, stats.warnings);
     let restored = tmp.path().join("staging");
-    extract_profile_backup_to_staging(&zip, &restored).unwrap();
+    extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded()).unwrap();
     assert!(!restored.join("state.db-journal").exists());
+}
+
+#[test]
+fn mixed_case_database_and_journals_have_one_disposition_per_file() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let zip = tmp.path().join("backup.zip");
+    let raw = [
+        "STATE.DB",
+        "state.db-WAL",
+        "State.Db-ShM",
+        "STATE.db-JOURNAL",
+        "Ui.SqLiTe",
+        "db.SQLITE3",
+    ];
+    for rel in raw {
+        write(&home.join(rel), "broken");
+    }
+    let stats = export_profile_backup_to_path(&home, "work", &zip).unwrap();
+    let names = zip_names(&zip);
+    assert_eq!(stats.omissions.len(), raw.len());
+    for rel in raw {
+        assert!(names.contains(&format!("_salvage/{rel}")), "{rel}");
+        assert!(!names.contains(&format!("profile/{rel}")));
+        assert_eq!(
+            stats
+                .warnings
+                .iter()
+                .filter(|w| w.contains(&format!("「{rel}」")))
+                .count(),
+            1
+        );
+    }
+    assert!(BackupDataContract::embedded().known_sidecar("ORPHAN.SQLITE3-WAL"));
+}
+
+#[test]
+fn mixed_case_companions_are_absorbed_even_if_they_sort_before_the_database() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let zip = tmp.path().join("backup.zip");
+    rusqlite::Connection::open(home.join("sTaTe.Db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE notes(v)")
+        .unwrap();
+    write(&home.join("STATE.DB-JOURNAL"), "");
+    let stats = export_profile_backup_to_path(&home, "work", &zip).unwrap();
+    assert_eq!(stats.file_count, 1);
+    assert!(stats.omissions.is_empty());
+    assert!(read_backup_manifest(&zip).unwrap().includes_sessions);
+    assert!(!zip_names(&zip)
+        .iter()
+        .any(|n| n.to_ascii_lowercase().ends_with("-journal")));
+}
+
+#[test]
+fn skipped_database_and_readable_companion_each_have_their_own_warning() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let path = tmp.path().join("backup.zip");
+    write(&home.join("state.db"), "broken");
+    write(&home.join("state.db-WAL"), "raw");
+    let contract = BackupDataContract::embedded();
+    let mut planned = Vec::new();
+    let mut notices = BackupNotices::default();
+    collect_backup_entries(
+        &home,
+        &home,
+        "work",
+        &path,
+        &mut planned,
+        &mut notices,
+        &contract,
+    )
+    .unwrap();
+    // Disappears after discovery, before the snapshot or raw copy can open it.
+    fs::remove_file(home.join("state.db")).unwrap();
+    let stats = replace_backup_file(&path, |file| {
+        write_backup_archive(file, &planned, "work", &home, notices, &contract)
+    })
+    .unwrap();
+    assert_eq!(stats.omissions.len(), 2);
+    assert_eq!(stats.omissions[0].disposition, Disposition::Skipped);
+    assert_eq!(stats.omissions[1].disposition, Disposition::Salvaged);
+    assert_eq!(stats.warnings.len(), 2);
+    assert!(stats.warnings[0].contains("「state.db」") && stats.warnings[0].contains("跳过"));
+    assert!(stats.warnings[1].contains("「state.db-WAL」") && stats.warnings[1].contains("隔离"));
+    assert!(zip_names(&path).contains(&"_salvage/state.db-WAL".into()));
 }

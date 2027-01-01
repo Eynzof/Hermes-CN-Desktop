@@ -280,12 +280,21 @@ pub(crate) async fn replace_runtime_with(
     preparing.validate()?;
     stop_managed_backend(state, lock).await?;
     preparing.validate()?;
-    let mut result = match candidate {
-        Replacement::Install(staged) => staged.publish(),
-        Replacement::LocalSource(record) | Replacement::Rollback(record) => {
-            runtime::publish_record(record)
+    // A started blocking task outlives cancellation of its caller. Retain
+    // the lifecycle and policy leases until publication has finished.
+    let publication_lock = lock.clone();
+    let policy = preparing.clone();
+    let mut result = runtime::publish_blocking(move || {
+        // Validate in the calling task, where the launch context is scoped.
+        let _leases = (publication_lock, policy);
+        match candidate {
+            Replacement::Install(staged) => staged.publish(),
+            Replacement::LocalSource(record) | Replacement::Rollback(record) => {
+                runtime::publish_record(record)
+            }
         }
-    };
+    })
+    .await;
     if (result.ok && start) || (!result.ok && running) {
         if let Err(err) = resume_after_install(state, lock, preparing).await {
             result.ok = false;

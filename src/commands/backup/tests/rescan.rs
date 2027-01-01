@@ -42,6 +42,15 @@ async fn restore(reply: Reply) {
     write(&base.join("config.yaml"), "model: test\n");
     let base = base.canonicalize().unwrap();
     if reply == Reply::Ready {
+        for name in [
+            "extra-secret",
+            "extra-store/deep/token",
+            "extra-shared",
+            "extra-shared-wal",
+        ] {
+            write(&base.join(name), "fixture");
+            fs::set_permissions(base.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+        }
         crate::ui_store::set_kv(
             &base.to_string_lossy(),
             crate::ui_store::UiStoreSetKvInput {
@@ -54,6 +63,23 @@ async fn restore(reply: Reply) {
     }
     let zip = tmp.path().join("backup.zip");
     export_profile_backup_to_path(&base, "work", &zip).unwrap();
+    if reply == Reply::Ready {
+        // Simulate a v1 cache populated by a newer Core. The restore must
+        // honor all three additions without needing the gateway to be online.
+        let mut policy = serde_json::to_value(BackupDataContract::embedded()).unwrap();
+        for (key, name) in [
+            ("secret_files", "extra-secret"),
+            ("credential_store_dirs", "extra-store"),
+            ("installation_shared_files", "extra-shared"),
+        ] {
+            policy[key].as_array_mut().unwrap().push(json!(name));
+        }
+        fs::write(
+            runtime::runtime_root().join("backup-contract.cache.json"),
+            serde_json::to_vec(&policy).unwrap(),
+        )
+        .unwrap();
+    }
     let target = base.join("profiles/restored-work");
     let socket = base.join("gateway.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -190,6 +216,20 @@ async fn restore(reply: Reply) {
         assert_eq!(inner.current_profile, "restored-work");
         assert_eq!(inner.profile_generation, 1);
         drop(inner);
+        assert!(!target.join("extra-shared").exists());
+        assert!(!target.join("extra-shared-wal").exists());
+        for (rel, mode) in [
+            ("extra-secret", 0o600),
+            ("extra-store", 0o700),
+            ("extra-store/deep", 0o700),
+            ("extra-store/deep/token", 0o600),
+        ] {
+            assert_eq!(
+                fs::metadata(target.join(rel)).unwrap().permissions().mode() & 0o777,
+                mode,
+                "{rel}"
+            );
+        }
         let ui = crate::ui_store::snapshot(&target.to_string_lossy()).unwrap();
         assert_eq!(
             ui.kv.get("hermes.active-profile"),

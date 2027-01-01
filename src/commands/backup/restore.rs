@@ -14,6 +14,7 @@ fn invalid_payload() -> AppError {
 pub(super) fn extract_profile_backup_to_staging(
     zip_path: &Path,
     staging: &Path,
+    contract: &BackupDataContract,
 ) -> AppResult<(BackupManifest, BackupArchiveStats)> {
     let file = fs::File::open(zip_path)?;
     let mut archive = ZipArchive::new(file).map_err(zip_error)?;
@@ -33,7 +34,6 @@ pub(super) fn extract_profile_backup_to_staging(
             return Err(invalid_payload());
         }
     }
-    let contract = BackupDataContract::embedded();
     fs::create_dir_all(staging)?;
     let staging_root = staging.canonicalize()?;
     #[cfg(unix)]
@@ -169,11 +169,13 @@ pub(super) fn extract_profile_backup_to_staging(
     Ok((manifest, stats))
 }
 
-pub(super) fn harden_secret_permissions(_target: &Path) -> AppResult<()> {
+pub(super) fn harden_secret_permissions(
+    _target: &Path,
+    _contract: &BackupDataContract,
+) -> AppResult<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let contract = BackupDataContract::embedded();
         fs::set_permissions(_target, fs::Permissions::from_mode(0o700))?;
         let mut dirs = vec![_target.to_path_buf()];
         while let Some(dir) = dirs.pop() {
@@ -186,12 +188,12 @@ pub(super) fn harden_secret_permissions(_target: &Path) -> AppResult<()> {
                 }
                 let rel =
                     path_to_zip_rel(path.strip_prefix(_target).map_err(|_| invalid_payload())?);
-                let private = contract.private(&rel);
+                let private = _contract.private(&rel);
                 if private {
                     let mode = if file_type.is_dir() { 0o700 } else { 0o600 };
                     fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
                 }
-                if file_type.is_dir() && (private || contract.has_private_descendants(&rel)) {
+                if file_type.is_dir() && (private || _contract.has_private_descendants(&rel)) {
                     dirs.push(path);
                 }
             }

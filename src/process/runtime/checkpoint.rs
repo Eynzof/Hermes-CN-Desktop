@@ -114,13 +114,21 @@ impl Budget {
             return Ok(());
         };
         fs::create_dir_all(parent)?;
-        let tmp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+        // Opening a WAL snapshot for verification may create sidecars.
+        // Publish the main database only and drop the entire scratch tree.
+        let dir = tempfile::tempdir_in(parent)?;
+        let tmp = dir.path().join("snapshot");
         let busy =
             Duration::from_millis(150).min(self.end.saturating_duration_since(Instant::now()));
         backup_sqlite::snapshot(src, &tmp, busy, Some(self.end), self.db)
             .map_err(io::Error::other)?;
         self.db = self.db.saturating_sub(fs::metadata(&tmp)?.len());
-        tmp.persist(dest)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::rename(&tmp, dest)?;
         self.copied += 1;
         Ok(())
     }
@@ -309,6 +317,24 @@ mod tests {
         assert_eq!(dirs.len(), KEEP);
         assert!(dirs[0].to_string_lossy().ends_with("-b-to-c"));
         assert!(dirs[1].to_string_lossy().ends_with("-c-to-d"));
+        // Opening a published WAL database in the assertions below can
+        // itself create sidecars, so inspect the untouched directories first.
+        let mut inspect = dirs.clone();
+        while let Some(dir) = inspect.pop() {
+            for item in fs::read_dir(dir).unwrap() {
+                let item = item.unwrap();
+                let name = item.file_name();
+                let name = name.to_string_lossy();
+                assert!(
+                    !name.starts_with(".tmp") && !name.ends_with("-wal") && !name.ends_with("-shm"),
+                    "unexpected checkpoint residue: {:?}",
+                    item.path()
+                );
+                if item.file_type().unwrap().is_dir() {
+                    inspect.push(item.path());
+                }
+            }
+        }
         let latest = &dirs[1];
         assert_eq!(fs::read(latest.join("active_profile")).unwrap(), b"work");
         for rel in ["", "profiles/work"] {
@@ -325,6 +351,14 @@ mod tests {
             }
         }
         for db in databases {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    fs::metadata(latest.join(db)).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
             let snapshot = Connection::open(latest.join(db)).unwrap();
             assert_eq!(
                 snapshot

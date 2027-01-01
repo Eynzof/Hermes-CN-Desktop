@@ -41,8 +41,11 @@ const RESTORED_CRON_PAUSED_REASON: &str =
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-fn sidecar_base(rel: &str) -> Option<&str> {
-    SIDECARS.iter().find_map(|suffix| rel.strip_suffix(suffix))
+fn sidecar_base(rel: &str) -> Option<String> {
+    let folded = rel.to_ascii_lowercase();
+    SIDECARS
+        .iter()
+        .find_map(|suffix| folded.strip_suffix(suffix).map(str::to_owned))
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -672,7 +675,9 @@ fn collect_backup_entries(
             }
             Err(err) => return Err(err.into()),
         };
-    children.sort_by_key(|entry| entry.file_name());
+    // Keep databases ahead of companions even when the spelling of the
+    // base differs (e.g. state.db and STATE.DB-WAL). Preserve archive names.
+    children.sort_by_cached_key(|entry| entry.file_name().to_ascii_lowercase());
 
     for entry in children {
         let name = entry.file_name();
@@ -1709,8 +1714,10 @@ where
         if staging_for_extract.exists() {
             fs::remove_dir_all(&staging_for_extract)?;
         }
+        // Use one policy for the entire restore, including final permissions.
+        let contract = BackupDataContract::load(&crate::process::runtime::runtime_root(), None);
         let (manifest, mut stats) =
-            extract_profile_backup_to_staging(&zip_for_extract, &staging_for_extract)?;
+            extract_profile_backup_to_staging(&zip_for_extract, &staging_for_extract, &contract)?;
         let paused_cron_jobs =
             prepare_staging_cron_jobs(&staging_for_extract, preserve_cron_enabled)?;
         if let Some(warn) =
@@ -1718,7 +1725,7 @@ where
         {
             stats.warnings.push(warn);
         }
-        harden_secret_permissions(&staging_for_extract)?;
+        harden_secret_permissions(&staging_for_extract, &contract)?;
         Ok::<_, AppError>((manifest, stats, paused_cron_jobs))
     })
     .await
@@ -2103,7 +2110,9 @@ mod tests {
             .iter()
             .any(|name| name.ends_with("-wal") || name.ends_with("-shm")));
         let staging = tmp.path().join("staging");
-        let (manifest, _) = extract_profile_backup_to_staging(&zip, &staging).unwrap();
+        let (manifest, _) =
+            extract_profile_backup_to_staging(&zip, &staging, &BackupDataContract::embedded())
+                .unwrap();
         assert!(manifest.includes_sessions);
         let target = tmp.path().join("profiles/restored");
         let marker = tmp.path().join("profiles/.deleted/restored");
@@ -2152,7 +2161,8 @@ mod tests {
         }
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
         let restored = tmp.path().join("restored");
-        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded())
+            .unwrap();
         for rel in PROFILE_RUNTIME_LOCKS.iter().chain(&dynamic) {
             assert!(!restored.join(rel).exists(), "{rel}");
         }
@@ -2191,7 +2201,8 @@ mod tests {
         }
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
         let restored = tmp.path().join("restored");
-        extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded())
+            .unwrap();
         assert!(stats
             .warnings
             .contains(&"数据库快照已包含已提交的数据，已跳过辅助文件（4 项）".to_owned()));
@@ -2240,7 +2251,9 @@ mod tests {
         }
         let stats = export_profile_backup_to_path(&home, "default", &zip).unwrap();
         let restored = tmp.path().join("restored");
-        let (manifest, imported) = extract_profile_backup_to_staging(&zip, &restored).unwrap();
+        let (manifest, imported) =
+            extract_profile_backup_to_staging(&zip, &restored, &BackupDataContract::embedded())
+                .unwrap();
         assert_eq!(manifest.schema_version, 1);
         assert_eq!(manifest.completeness, Completeness::Degraded);
         assert!(!manifest.includes_sessions);
@@ -2254,6 +2267,14 @@ mod tests {
                 .omissions
                 .iter()
                 .any(|o| o.path == rel && o.disposition == Disposition::Salvaged));
+            assert_eq!(
+                stats
+                    .warnings
+                    .iter()
+                    .filter(|w| w.contains(&format!("「{rel}」")))
+                    .count(),
+                1
+            );
             assert!(archive.by_name(&format!("profile/{rel}")).is_err());
             let mut bytes = String::new();
             archive
@@ -2378,7 +2399,8 @@ mod tests {
         export_profile_backup_to_path(&home, "default", &path).unwrap();
         only_archive();
         let restored = tmp.path().join("restored");
-        extract_profile_backup_to_staging(&path, &restored).unwrap();
+        extract_profile_backup_to_staging(&path, &restored, &BackupDataContract::embedded())
+            .unwrap();
         assert_eq!(fs::read(restored.join("notes")).unwrap(), b"second");
     }
 
@@ -2460,7 +2482,9 @@ mod tests {
         write(&home.join("sessions/session_1.json"), "{}\n");
         export_profile_backup_to_path(&home, "default", &zip).unwrap();
 
-        let (manifest, stats) = extract_profile_backup_to_staging(&zip, &staging).unwrap();
+        let (manifest, stats) =
+            extract_profile_backup_to_staging(&zip, &staging, &BackupDataContract::embedded())
+                .unwrap();
 
         assert_eq!(manifest.source_profile_name, "default");
         assert_eq!(
@@ -2500,8 +2524,12 @@ mod tests {
         zip.write_all(b"evil").unwrap();
         zip.finish().unwrap();
 
-        let err =
-            extract_profile_backup_to_staging(&zip_path, &tmp.path().join("staging")).unwrap_err();
+        let err = extract_profile_backup_to_staging(
+            &zip_path,
+            &tmp.path().join("staging"),
+            &BackupDataContract::embedded(),
+        )
+        .unwrap_err();
 
         assert!(err.to_string().contains("不安全路径") || err.to_string().contains("档案目录"));
     }
@@ -2559,7 +2587,7 @@ mod tests {
             )
             .unwrap();
         }
-        harden_secret_permissions(&target).unwrap();
+        harden_secret_permissions(&target, &BackupDataContract::embedded()).unwrap();
         for path in files {
             assert_eq!(mode(&target.join(path)), 0o600, "{path}");
         }
