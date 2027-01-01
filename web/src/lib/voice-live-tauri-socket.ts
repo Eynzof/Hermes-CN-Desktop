@@ -49,8 +49,49 @@ export class VoiceLiveNativeCommandMissingError extends Error {
 
 const WS_OPEN = 1;
 const WS_CLOSED = 3;
+const ABNORMAL_CLOSE_CODE = 1006;
+const DEFAULT_VOICE_LIVE_WS_PATH = "/api/audio/transcribe-stream?purpose=doubao-live";
 const BASE64_CHUNK_BYTES = 0x2000;
 let connectionSeq = 0;
+
+function normalizeProfileName(profile?: string | null): string | null {
+  if (typeof profile !== "string") return null;
+  const trimmed = profile.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Normalize `profile` once and guarantee any `profile=` query param on `wsPath`
+ * matches `input.profile` verbatim (required by Rust `VoiceLiveOpenInput::socket`).
+ */
+export function resolveTauriVoiceLiveTarget(
+  transportUrl: string | undefined,
+  profile?: string | null,
+): { wsPath: string; profile: string | null } {
+  const normalizedInput = normalizeProfileName(profile);
+  const raw = (transportUrl ?? "").trim() || DEFAULT_VOICE_LIVE_WS_PATH;
+  const normalizedRaw = raw.startsWith("/") ? raw : `/${raw}`;
+  const queryIndex = normalizedRaw.indexOf("?");
+  const pathname = queryIndex >= 0 ? normalizedRaw.slice(0, queryIndex) : normalizedRaw;
+  const params = new URLSearchParams(queryIndex >= 0 ? normalizedRaw.slice(queryIndex + 1) : "");
+  const existingProfile = normalizeProfileName(params.get("profile"));
+  params.delete("profile");
+
+  const baseQuery = params.toString();
+  const basePath = baseQuery ? `${pathname}?${baseQuery}` : pathname;
+  const wsPath = buildVoiceLiveWsPath(basePath, normalizedInput ?? existingProfile);
+
+  const finalQueryIndex = wsPath.indexOf("?");
+  const finalQueryProfile =
+    finalQueryIndex >= 0
+      ? normalizeProfileName(new URLSearchParams(wsPath.slice(finalQueryIndex + 1)).get("profile"))
+      : null;
+
+  return {
+    wsPath,
+    profile: finalQueryProfile ?? normalizedInput ?? existingProfile,
+  };
+}
 
 /**
  * Encode arbitrary binary bytes to standard Base64 without spreading large
@@ -130,10 +171,14 @@ export async function openTauriVoiceLiveSocket(
   const invokeFn: VoiceLiveTauriInvoke = deps?.invoke ?? invokeCommand;
   const listenFn: VoiceLiveTauriListen = deps?.listen ?? defaultListen;
   const connectionId = deps?.createConnectionId?.() ?? defaultConnectionId();
-  const wsPath = buildVoiceLiveWsPath(session.transport.url, profile);
+  const { wsPath, profile: resolvedProfile } = resolveTauriVoiceLiveTarget(
+    session.transport.url,
+    profile,
+  );
 
   let readyState = WS_OPEN;
   let closedEmitted = false;
+  let locallyClosed = false;
   let listenersCleaned = false;
   let pendingMessages: Array<string | ArrayBuffer> = [];
   let pendingCloseEvent: CloseEvent | null = null;
@@ -163,12 +208,15 @@ export async function openTauriVoiceLiveSocket(
     closedEmitted = true;
     readyState = WS_CLOSED;
     cleanupListeners();
-    const code = typeof payload.code === "number" && Number.isFinite(payload.code) ? payload.code : 1000;
+    const code =
+      typeof payload.code === "number" && Number.isFinite(payload.code)
+        ? payload.code
+        : ABNORMAL_CLOSE_CODE;
     const reason = typeof payload.reason === "string" ? payload.reason : "";
     const closeEvent = new CloseEvent("close", {
       code,
       reason,
-      wasClean: code === 1000 || code === 1005,
+      wasClean: code === 1000,
     });
     if (onCloseHandler) {
       onCloseHandler(closeEvent);
@@ -204,9 +252,11 @@ export async function openTauriVoiceLiveSocket(
     unlisteners.push(unlistenClosed);
 
     await invokeFn("voice_live_open", {
-      connectionId,
-      wsPath,
-      profile: profile ?? null,
+      input: {
+        connectionId,
+        wsPath,
+        profile: resolvedProfile,
+      },
     });
   } catch (error) {
     cleanupListeners();
@@ -231,11 +281,11 @@ export async function openTauriVoiceLiveSocket(
     },
     set onmessage(handler: ((ev: MessageEvent) => void) | null) {
       onMessageHandler = handler;
-      if (handler && pendingMessages.length > 0 && readyState !== WS_CLOSED) {
+      if (handler && pendingMessages.length > 0 && !locallyClosed) {
         const queued = pendingMessages;
         pendingMessages = [];
         for (const item of queued) {
-          if (readyState === WS_CLOSED || onMessageHandler !== handler) break;
+          if (locallyClosed || onMessageHandler !== handler) break;
           handler(new MessageEvent("message", { data: item }));
         }
       }
@@ -255,12 +305,17 @@ export async function openTauriVoiceLiveSocket(
     send(data: string | ArrayBuffer | ArrayBufferView | Blob) {
       if (readyState !== WS_OPEN) return;
       if (typeof data === "string") {
-        void invokeFn("voice_live_send_text", { connectionId, data }).catch(() => {});
+        void invokeFn("voice_live_send_text", {
+          input: { connectionId, data },
+        }).catch(() => {});
         return;
       }
       if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
         const pcmBase64 = bytesToBase64(toUint8Array(data));
-        void invokeFn("voice_live_send_audio", { connectionId, pcmBase64 }).catch(() => {});
+        if (!pcmBase64) return;
+        void invokeFn("voice_live_send_audio", {
+          input: { connectionId, pcmBase64 },
+        }).catch(() => {});
         return;
       }
       if (typeof Blob !== "undefined" && data instanceof Blob) {
@@ -269,19 +324,25 @@ export async function openTauriVoiceLiveSocket(
           .then((buffer) => {
             if (readyState !== WS_OPEN) return;
             const pcmBase64 = bytesToBase64(new Uint8Array(buffer));
-            return invokeFn("voice_live_send_audio", { connectionId, pcmBase64 });
+            if (!pcmBase64) return;
+            return invokeFn("voice_live_send_audio", {
+              input: { connectionId, pcmBase64 },
+            });
           })
           .catch(() => {});
       }
     },
     close(code = 1000, reason = "") {
       if (readyState === WS_CLOSED) return;
+      locallyClosed = true;
       closedEmitted = true;
       readyState = WS_CLOSED;
       pendingMessages = [];
       pendingCloseEvent = null;
       cleanupListeners();
-      void invokeFn("voice_live_close", { connectionId, code, reason }).catch(() => {});
+      void invokeFn("voice_live_close", {
+        input: { connectionId, code, reason },
+      }).catch(() => {});
     },
   };
 

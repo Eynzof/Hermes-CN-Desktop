@@ -436,4 +436,102 @@ describe("useVoiceLiveSession + LiveVoiceCallBar integration (H301)", () => {
     unmount();
     expect(onClearPlaybackQueue).toHaveBeenCalled();
   });
+
+  it("H340b R2: surfaces pre-close server error frames and classifies code:null Tauri drops as error instead of ended", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const listen = vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => {
+      handlers.set(event, handler);
+      return vi.fn();
+    }) as unknown as tauriSocket.VoiceLiveTauriListen;
+
+    vi.spyOn(transport, "postJSON").mockResolvedValue({
+      ok: true,
+      engine: "doubao-live",
+      session_id: "sess-r2",
+      expires_in: 60,
+      transport: {
+        type: "websocket",
+        url: "/api/audio/transcribe-stream?purpose=doubao-live",
+        format: "pcm_s16le",
+        input_sample_rate: 16000,
+        output_sample_rate: 24000,
+        channels: 1,
+      },
+    });
+
+    // Case A: Early server error frame followed immediately by code:null close before onmessage attaches
+    let attempt = 0;
+    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as { connectionId?: string } | undefined;
+      if (command === "voice_live_open" && input?.connectionId === "conn-r2-0") {
+        handlers.get("voice-live-text")!({
+          payload: {
+            connectionId: "conn-r2-0",
+            data: JSON.stringify({ type: "error", message: "火山引擎控制台尚未开通实时语音资源" }),
+          },
+        });
+        handlers.get("voice-live-closed")!({
+          payload: { connectionId: "conn-r2-0", code: null, reason: "语音连接异常中断" },
+        });
+      }
+      return undefined;
+    });
+
+    function Harness() {
+      const live = useVoiceLiveSession({
+        profile: "default",
+        openSocket: (session, prof) => {
+          const idx = attempt;
+          attempt += 1;
+          return tauriSocket.openTauriVoiceLiveSocket(session, prof, {
+            invoke,
+            listen,
+            createConnectionId: () => `conn-r2-${idx}`,
+          });
+        },
+      });
+      return (
+        <div>
+          <button type="button" onClick={() => void live.startCall()}>
+            发起通话
+          </button>
+          <span data-testid="live-status">{live.state.status}</span>
+          <LiveVoiceCallBar {...live.callBarProps} staticWaveform />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
+    const earlyErr = await screen.findByTestId("live-voice-call-error");
+    expect(earlyErr.textContent).toContain("火山引擎控制台尚未开通实时语音资源");
+    expect(screen.getByTestId("live-status").textContent).toBe("error");
+
+    // Case B: Mid-call transport crash (code: null) transitions to error, not ended
+    fireEvent.click(screen.getByRole("button", { name: "发起通话" }));
+    await waitFor(() => expect(attempt).toBe(2));
+    act(() => {
+      handlers.get("voice-live-text")!({
+        payload: {
+          connectionId: "conn-r2-1",
+          data: JSON.stringify({
+            type: "ready",
+            format: "pcm_s16le",
+            input_sample_rate: 16000,
+            output_sample_rate: 24000,
+            channels: 1,
+          }),
+        },
+      });
+    });
+    expect(screen.getByTestId("live-status").textContent).toBe("active");
+
+    act(() => {
+      handlers.get("voice-live-closed")!({
+        payload: { connectionId: "conn-r2-1", code: null, reason: "语音连接异常中断" },
+      });
+    });
+    expect(screen.getByTestId("live-status").textContent).toBe("error");
+    expect(screen.getByTestId("live-voice-call-error").textContent).toContain("实时语音连接意外中断");
+  });
 });

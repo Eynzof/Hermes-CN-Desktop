@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveVoiceCallBarProps } from "@/components/voice/live-voice-call-bar";
 import { isDemoMode } from "@/demo/flag";
-import { openDemoVoiceLiveSocket } from "@/demo/voice-live-socket";
 import { runtime } from "@/lib/runtime";
 import {
   buildGatewayWebappSubprotocols,
@@ -79,6 +78,7 @@ async function defaultOpenVoiceLiveSocket(
   profile?: string | null,
 ): Promise<VoiceLiveSocketLike> {
   if (isDemoMode()) {
+    const { openDemoVoiceLiveSocket } = await import("@/demo/voice-live-socket");
     return openDemoVoiceLiveSocket(session);
   }
   if (isTauriNativeSurface()) {
